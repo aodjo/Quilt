@@ -133,6 +133,7 @@ interface Props {
 }
 interface Pending {
   action: DbMutation;
+  pairedDelete: boolean;
   resolve: (value: DbData) => void;
   reject: (error: unknown) => void;
 }
@@ -392,7 +393,7 @@ function DatabasePanel({
     const inFlight = new Set(pending.current.map((entry) => mutationIdentity(entry.action)));
     for (const action of [
       ...failed.current.filter((action) => !inFlight.has(mutationIdentity(action))),
-      ...pending.current.map((entry) => entry.action),
+      ...pending.current.filter((entry) => !entry.pairedDelete).map((entry) => entry.action),
     ]) {
       // Keep the saved layout visible while a layout change awaits confirmation or retry.
       if (action.type === 'database.propertyVisibility' ||
@@ -522,7 +523,9 @@ function DatabasePanel({
   const choices = useDatabaseChoices(data, workspaceId);
   const sendMutation = (action: DbMutation): Promise<DbData> =>
     new Promise((resolve, reject) => {
-      pending.current.push({ action, resolve, reject });
+      const pairedDelete = action.type === 'property.delete' && !!base.current?.schema.properties.some((property) =>
+        property.id === action.id && property.relation?.inversePropertyId);
+      pending.current.push({ action, pairedDelete, resolve, reject });
       publish();
       if (running.current) return;
       running.current = true;
@@ -547,7 +550,7 @@ function DatabasePanel({
           } catch (error) {
             pending.current.shift();
             // History and staged buttons own their retries and feedback.
-            if (entry.action.type === 'row.history' || entry.action.type === 'property.relationInverse' ||
+            if (entry.pairedDelete || entry.action.type === 'row.history' || entry.action.type === 'property.relationInverse' ||
                 (entry.action.type === 'property.add' && entry.action.inverseName !== undefined) ||
                 (entry.action.type === 'row.runButton' && entry.action.phase)) {
               publish();
@@ -1804,7 +1807,8 @@ function DatabasePanel({
         />
       )}
       {canConfigure && propertyToDelete && (
-        <DatabaseViewActionDialog mode="deleteProperty" label={propertyToDelete.name}
+        <DatabaseViewActionDialog mode={propertyToDelete.relation?.inversePropertyId ? 'deletePairedProperty' : 'deleteProperty'}
+          label={propertyToDelete.name}
           onConfirm={() => mutate({ type: 'property.delete', id: propertyToDelete.id })}
           onClose={() => setPropertyToDelete(undefined)} />
       )}

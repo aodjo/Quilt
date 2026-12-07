@@ -141,6 +141,7 @@ export function PropertyEditor({
   const targetProperties = targetData?.schema.properties;
   const inversePropertyId = property?.relation?.inversePropertyId;
   const inverseProperty = targetProperties?.find(({ id }) => id === inversePropertyId);
+  const inverseUnavailable = !!inversePropertyId && !!targetData && !inverseProperty;
   const sourceName = data.title || t('common.untitled');
   const newInverseName = t('dbx.property.relationInverseDefault', { name: sourceName }).slice(0, MAX_DATABASE_PROPERTY_NAME_LENGTH);
   const inverseEnabled = inverseDraft === undefined ? !!inversePropertyId : inverseDraft !== null;
@@ -148,7 +149,7 @@ export function PropertyEditor({
   const stagedInverseName = typeof inverseDraft === 'string' ? inverseDraft.trim() || (newRelation ? newInverseName : '') : inverseDraft;
   const storedInverseName = inversePropertyId ? inverseProperty?.name : null;
   const requestedInverse = stagedInverseName === storedInverseName ? undefined : stagedInverseName;
-  const canConfigureInverse = showRelationInverse && !!targetData &&
+  const canConfigureInverse = showRelationInverse && !inverseUnavailable && !!targetData &&
     (targetData.permission === 'full' || targetData.permission === 'edit') && !structureLockedFor(targetData, actorId);
   const dateTargets = useMemo(() => databaseCalendarDateProperties(targetProperties ?? []), [targetProperties]);
   const canRollupDateRange = dateTargets.some(({ id }) => id === targetPropertyId);
@@ -694,6 +695,7 @@ export function PropertyEditor({
                     {t(newRelation ? 'dbx.property.relationInverseAdd' : 'dbx.property.relationInverse')}
                     <span className="qdb-column-switch" aria-hidden="true" />
                   </button>
+                  {inverseUnavailable && <p role="status" className="qdb-property-help">{t('dbx.property.relationInverseUnavailable')}</p>}
                   {inverseEnabled && (inverseProperty || inverseDraft !== undefined) && (
                     <label>
                       {t(newRelation ? 'dbx.property.relationInverseNewName' : 'dbx.property.relationInverseName')}
@@ -788,7 +790,7 @@ export function PropertyEditor({
           )}
           {confirmDelete && (
             <div className="qdb-property-delete-confirm">
-              <p>{t('dbx.property.confirmDelete')}</p>
+              <p>{t(inversePropertyId ? 'dbx.property.confirmPairedDelete' : 'dbx.property.confirmDelete')}</p>
               <button
                 type="button"
                 className="qdb-property-danger"

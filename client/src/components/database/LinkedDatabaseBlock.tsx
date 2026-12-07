@@ -320,13 +320,16 @@ export function LinkedDatabaseBlock({
   const currentRow = peek?.sourceId === loadedSourceId ? (data.rows.find(({ id }) => id === peek.row.id) ??
     (peek.expectedRevision !== undefined && data.revision < peek.expectedRevision ? peek.row : undefined)) : undefined;
   const isCurrent = () => mounted.current && api.getWorkspaceId() === workspaceId.current;
-  const createRelatedPage = async (rowId: string, propertyId: string, body: api.DbRelationCreateRequest) => {
-    const created = await api.createDatabaseRelationPage(loadedSourceId, rowId, propertyId, body, workspaceId.current);
+  const acceptSourceSnapshot = (source: api.DbData) => {
     if (!isCurrent()) return;
-    setResult((previous) => previous?.sourceId === loadedSourceId && created.data.revision >= previous.data.revision
-      ? { ...previous, data: { ...created.data, views: previous.data.views, defaultViewId: previous.data.defaultViewId } }
+    setResult((previous) => previous?.sourceId === loadedSourceId && source.revision >= previous.data.revision
+      ? { ...previous, data: { ...source, views: previous.data.views, defaultViewId: previous.data.defaultViewId } }
       : previous);
     void refresh.current();
+  };
+  const createRelatedPage = async (rowId: string, propertyId: string, body: api.DbRelationCreateRequest) => {
+    const created = await api.createDatabaseRelationPage(loadedSourceId, rowId, propertyId, body, workspaceId.current);
+    acceptSourceSnapshot(created.data);
   };
   const openFullRow = async (pageId: string, navigationId?: string) => {
     await context.refreshPages();
@@ -761,7 +764,8 @@ export function LinkedDatabaseBlock({
           onClose={() => setPropertyEditor(undefined)} />
       )}
       {canEditSchema && propertyToDelete && (
-        <DatabaseViewActionDialog mode="deleteProperty" label={propertyToDelete.name}
+        <DatabaseViewActionDialog mode={propertyToDelete.relation?.inversePropertyId ? 'deletePairedProperty' : 'deleteProperty'}
+          label={propertyToDelete.name}
           onConfirm={() => editSourceProperty({ type: 'property.delete', id: propertyToDelete.id })}
           onClose={() => setPropertyToDelete(undefined)} />
       )}
@@ -789,6 +793,18 @@ export function LinkedDatabaseBlock({
           copyPath={settings.anchor ? databaseHostId ? `/${encodeURIComponent(databaseHostId)}?view=${encodeURIComponent(linkId)}`
             : linkedDatabaseViewPath(loadedSourceId, linkId) : undefined}
           onManageSources={onManageSources}
+          propertyManagement={canEditSchema ? {
+            pageId: loadedSourceId,
+            currentData: data,
+            onEdit: (property) => setPropertyEditor({ property }),
+            onCreate: () => setPropertyEditor({}),
+            onRestore: (updated, id) => {
+              if (!isCurrent()) return;
+              acceptSourceSnapshot(updated);
+              const property = updated.schema.properties.find((entry) => entry.id === id);
+              if (property) setPropertyEditor({ property });
+            },
+          } : undefined}
           showTemplateDefault={
             canEdit &&
             (!!settings.data.templates?.length || settings.data.views[0].defaultTemplateId !== undefined)

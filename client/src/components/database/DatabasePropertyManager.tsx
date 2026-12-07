@@ -9,6 +9,7 @@ import { DatabaseViewActionDialog } from './DatabaseViewActionDialog';
 
 export interface DatabasePropertyManagement {
   pageId: string;
+  currentData?: DbData;
   onEdit: (property: DbProperty) => void;
   onCreate: () => void;
   onRestore: (data: DbData, propertyId: string) => void;
@@ -150,7 +151,7 @@ export function DatabasePropertyManager({ pageId, data, onEdit, onCreate, onRest
                     type="button"
                     data-restore-deleted-property=""
                     aria-label={t('dbx.deletedProperties.restore', { name: property.name })}
-                    title={t('dbx.deletedProperties.restore', { name: property.name })}
+                    title={t('page.actions.undo')}
                     disabled={busy || loadFailed}
                     onClick={() => void restore(property)}
                   ><Undo2 size={15} aria-hidden="true" /></button>

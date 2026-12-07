@@ -884,7 +884,7 @@ export function ViewSettings({
             );
           })}
         {tab === 'editProperties' && propertyManagement && (
-          <DatabasePropertyManager data={data} {...propertyManagement} />
+          <DatabasePropertyManager {...propertyManagement} data={propertyManagement.currentData ?? data} />
         )}
         {tab !== 'editProperties' && (error || invalidGroupRange) && (
           <p role="alert" className="qdb-error">

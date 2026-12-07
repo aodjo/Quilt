@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n';
 import './row-hierarchy.css';
 
 interface Props {
-  mode: 'rename' | 'delete' | 'deleteForm' | 'deleteProperty' | 'purgeProperty' | 'purgeProperties' | 'removeSorts';
+  mode: 'rename' | 'delete' | 'deleteForm' | 'deleteProperty' | 'deletePairedProperty' | 'purgeProperty' | 'purgeProperties' | 'removeSorts';
   label: string;
   onConfirm: (name: string) => Promise<unknown>;
   onClose: () => void;
@@ -19,6 +19,9 @@ const destructiveActions = {
   },
   deleteProperty: {
     title: 'dbx.property.delete', description: 'dbx.property.confirmDelete', confirm: 'dbx.property.deleteConfirm',
+  },
+  deletePairedProperty: {
+    title: 'dbx.property.delete', description: 'dbx.property.confirmPairedDelete', confirm: 'dbx.property.deleteConfirm',
   },
   purgeProperty: {
     title: 'dbx.deletedProperties.purgeTitle', description: 'dbx.deletedProperties.purgeDescription', confirm: 'dbx.deletedProperties.confirmPurge',

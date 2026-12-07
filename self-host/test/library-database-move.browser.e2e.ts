@@ -11,7 +11,7 @@ import { chromium, type Locator } from 'playwright';
 import { parseContent } from '../../client/src/lib/editor/serialization';
 import { createWorkspace } from '../../worker/src/db/workspaces';
 import { EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
-import type { DbData, DbMutation, DbTimelineScale, DbView } from '../../worker/src/lib/database-types';
+import type { DbData, DbDeletedProperty, DbMutation, DbTimelineScale, DbView } from '../../worker/src/lib/database-types';
 import type { LibraryMoveResult, LibraryNestedMoveHistoryRequest, LibraryNestedMoveHistoryResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
 import type { AppEnv, Page } from '../../worker/src/types';
@@ -3857,6 +3857,199 @@ try {
   assert.equal(linkedOrder[linkedOrder.indexOf(inversePropertyId) + 1], anchoredId);
   assert.deepEqual(sourceAfterAnchored.views.find(({ type }) => type === 'table')?.propertyOrder, [...originalNativeOrder, anchoredId]);
   console.log('Verified an atomically created reciprocal relation retains its linked column placement and independent source order.');
+
+  stage = 'deleting two-way properties only after both databases authorize the change';
+  const pairedRecoverySource = await makePage('양방향 속성 복구 원본', { type: 'database' });
+  const pairedRecoveryAuthorId = 'paired-recovery-author';
+  database.sqlite.prepare('INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at) VALUES (?,?,?,?,1,1,1)')
+    .run(pairedRecoveryAuthorId, pairedRecoveryAuthorId, '복구 검증 대상 소유자', `${pairedRecoveryAuthorId}@example.test`);
+  database.sqlite.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,?,'member',1)")
+    .run(workspace.id, pairedRecoveryAuthorId);
+  const pairedRecoveryAuthor = await signIn(pairedRecoveryAuthorId);
+  const pairedRecoveryTarget = await makePage('양방향 속성 복구 대상', { type: 'database' }, pairedRecoveryAuthor);
+  const pairedSourceApi = `/api/database/${pairedRecoverySource.id}`;
+  const pairedTargetApi = `/api/database/${pairedRecoveryTarget.id}`;
+  await request(`${pageApi(pairedRecoveryTarget.id)}/sharing/people`, 'POST', { email: 'owner@example.test', permission: 'edit' }, pairedRecoveryAuthor);
+  const peerPermission = (permission: 'view' | 'edit') => request(`${pageApi(pairedRecoveryTarget.id)}/sharing/people/owner`,
+    'PUT', { permission }, pairedRecoveryAuthor);
+  const mutatePair = (api: string, action: DbMutation) => request<DbData>(`${api}/mutate`, 'POST', action);
+  const readPropertyArchive = async (api: string) => (await request<{ properties: DbDeletedProperty[] }>(`${api}/deleted-properties`)).properties;
+  const pairForward = { id: 'archive-pair-forward', name: '삭제할 양방향 속성', type: 'relation',
+    relation: { databaseId: pairedRecoveryTarget.id } } as const;
+  const pairReverseName = '함께 복구할 반대쪽 속성';
+  const pairSourceRow = 'archive-pair-source-row';
+  const pairTargetRow = 'archive-pair-target-row';
+  const pairExtraTargetRow = 'archive-pair-extra-target-row';
+  const pairedNoteId = 'archive-pair-unrelated-note';
+  const initializedPair = await mutatePair(pairedSourceApi, { type: 'property.add', property: pairForward, inverseName: pairReverseName });
+  const pairReverseId = initializedPair.schema.properties.find(({ id }) => id === pairForward.id)?.relation?.inversePropertyId;
+  assert.ok(pairReverseId);
+  await mutatePair(pairedSourceApi, { type: 'property.add', property: { id: pairedNoteId, name: '복구와 독립된 메모', type: 'text' } });
+  await mutatePair(pairedTargetApi, { type: 'row.add', row: { id: pairTargetRow,
+    cells: { title: '반대쪽 원본 행' }, createdAt: now, updatedAt: now } });
+  await mutatePair(pairedTargetApi, { type: 'row.add', row: { id: pairExtraTargetRow,
+    cells: { title: '반대쪽 복구 전에 연결할 행' }, createdAt: now, updatedAt: now } });
+  await mutatePair(pairedSourceApi, { type: 'row.add', row: { id: pairSourceRow,
+    cells: { title: '양방향 원본 행', [pairForward.id]: [pairTargetRow], [pairedNoteId]: '처음 쓴 메모' }, createdAt: now, updatedAt: now } });
+
+  const openPairColumnMenu = async (name: string) => {
+    await page.getByRole('button', { name: `${name} 속성 편집`, exact: true }).click();
+    return page.locator('.qdb-column-menu:popover-open');
+  };
+  const pairDeleteResponse = (api: string) => page.waitForResponse((entry) => new URL(entry.url()).pathname === `${api}/mutate` &&
+    entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'property.delete');
+  const pairColumn = page.locator(`.qdb-table td[data-property-id="${pairForward.id}"]`);
+  const pairDeleteDialog = page.getByRole('dialog', { name: '속성 삭제', exact: true });
+  const pairDeleteConfirm = pairDeleteDialog.getByRole('button', { name: '삭제', exact: true });
+  await peerPermission('view');
+  await page.goto(`${origin}/${pairedRecoverySource.id}`);
+  await (await openPairColumnMenu(pairForward.name)).getByRole('button', { name: '속성 삭제', exact: true }).click();
+  await pairDeleteDialog.getByText('이 속성과 양방향으로 연결된 속성을 함께 삭제합니다. 삭제한 속성에서 각각 복원할 수 있습니다.', { exact: true }).waitFor();
+  const [blockedPairDelete] = await Promise.all([pairDeleteResponse(pairedSourceApi), pairDeleteConfirm.click()]);
+  assert.equal(blockedPairDelete.status(), 403);
+  await pairDeleteDialog.getByRole('alert').waitFor();
+  assert.equal(await pairColumn.count(), 1);
+  assert.deepEqual(await readPropertyArchive(pairedSourceApi), []);
+  assert.equal((await request<DbData>(pairedTargetApi)).schema.properties.some(({ id }) => id === pairReverseId), true);
+
+  await peerPermission('edit');
+  let releasePairedDelete!: () => void;
+  const confirmPairedDelete = new Promise<void>((resolve) => { releasePairedDelete = resolve; });
+  await page.route(`**${pairedSourceApi}/mutate`, async (route) => {
+    await confirmPairedDelete;
+    await route.continue();
+  }, { times: 1 });
+  const pairedDelete = pairDeleteResponse(pairedSourceApi);
+  try {
+    await pairDeleteConfirm.click();
+    assert.equal(await pairColumn.count(), 1);
+  } finally {
+    releasePairedDelete();
+  }
+  const removedPair = await pairedDelete;
+  assert.ok(removedPair.ok(), await removedPair.text());
+  await pairDeleteDialog.waitFor({ state: 'hidden' });
+  await pairColumn.waitFor({ state: 'hidden' });
+  const [forwardArchive] = await readPropertyArchive(pairedSourceApi);
+  const [reverseArchive] = await readPropertyArchive(pairedTargetApi);
+  assert.equal(forwardArchive.id, pairForward.id);
+  assert.equal(reverseArchive.id, pairReverseId);
+  assert.notEqual(forwardArchive.deletionId, reverseArchive.deletionId);
+  assert.equal((await request<DbData>(pairedTargetApi)).schema.properties.some(({ id }) => id === pairReverseId), false);
+
+  stage = 'restoring only the selected property from the linked database property manager';
+  await mutatePair(pairedSourceApi, { type: 'row.update', id: pairSourceRow, cells: { [pairedNoteId]: '삭제 중에 바꾼 메모' } });
+  const pairedRecoveryLink = crypto.randomUUID();
+  await request(`/api/database/${linkHost.id}/linked-sources`, 'POST', { id: pairedRecoveryLink, sourceId: pairedRecoverySource.id });
+  await page.goto(`${origin}/${linkHost.id}?view=${pairedRecoveryLink}`);
+  const pairedSettings = page.getByRole('dialog', { name: '보기 설정', exact: true });
+  const openPairArchive = async () => {
+    await page.getByRole('button', { name: '보기 설정', exact: true }).click();
+    await pairedSettings.getByRole('button', { name: '속성 편집', exact: true }).click();
+    await pairedSettings.locator('[data-deleted-properties-toggle]').click();
+  };
+  const pairedArchiveRow = (id: string) => pairedSettings.locator(`[data-deleted-property-id="${id}"]`);
+  const restoreArchivedProperty = async (api: string, property: DbDeletedProperty) => {
+    const [restored] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${api}/deleted-properties/${property.deletionId}/restore` &&
+        entry.request().method() === 'POST'),
+      pairedArchiveRow(property.id).locator('[data-restore-deleted-property]').click(),
+    ]);
+    return restored;
+  };
+  await openPairArchive();
+  await peerPermission('view');
+  const restoredProperty = await restoreArchivedProperty(pairedSourceApi, forwardArchive);
+  assert.ok(restoredProperty.ok(), await restoredProperty.text());
+  const restoreEditor = page.getByRole('dialog', { name: '속성 편집', exact: true });
+  await restoreEditor.getByRole('textbox', { name: '이름', exact: true }).waitFor();
+  assert.equal(await restoreEditor.getByRole('textbox', { name: '이름', exact: true }).inputValue(), pairForward.name);
+  const restoredPairSwitch = restoreEditor.getByRole('switch', { name: '양방향 관계형', exact: true });
+  await restoreEditor.getByText('반대쪽 속성이 복원되면 양방향 연결이 다시 동기화됩니다.', { exact: true }).waitFor();
+  assert.equal(await restoredPairSwitch.getAttribute('aria-checked'), 'true');
+  assert.equal(await restoredPairSwitch.isDisabled(), true);
+  await restoreEditor.getByRole('button', { name: '취소', exact: true }).click();
+  await pairedArchiveRow(pairForward.id).waitFor({ state: 'hidden' });
+  await pairedSettings.locator('header').getByRole('button', { name: '닫기', exact: true }).click();
+  await pairColumn.getByText('반대쪽 원본 행', { exact: true }).waitFor();
+  const restoredForward = await request<DbData>(pairedSourceApi);
+  assert.equal(restoredForward.schema.properties.find(({ id }) => id === pairForward.id)?.relation?.inversePropertyId, pairReverseId);
+  assert.deepEqual(restoredForward.rows.find(({ id }) => id === pairSourceRow)?.cells[pairForward.id], [pairTargetRow]);
+  assert.equal(restoredForward.rows.find(({ id }) => id === pairSourceRow)?.cells[pairedNoteId], '삭제 중에 바꾼 메모');
+  assert.deepEqual(await readPropertyArchive(pairedSourceApi), []);
+  assert.equal((await request<DbData>(pairedTargetApi)).schema.properties.some(({ id }) => id === pairReverseId), false);
+
+  await pairColumn.getByRole('button', { name: pairForward.name, exact: true }).click();
+  const [pendingInverseEdit] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${pairedSourceApi}/mutate` &&
+      entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.update'),
+    page.getByRole('dialog', { name: pairForward.name, exact: true })
+      .getByRole('option', { name: '반대쪽 복구 전에 연결할 행', exact: true }).click(),
+  ]);
+  assert.ok(pendingInverseEdit.ok(), await pendingInverseEdit.text());
+  assert.deepEqual((await request<DbData>(pairedSourceApi)).rows.find(({ id }) => id === pairSourceRow)?.cells[pairForward.id],
+    [pairTargetRow, pairExtraTargetRow]);
+  await peerPermission('edit');
+  assert.deepEqual(await readPropertyArchive(pairedTargetApi), [reverseArchive]);
+  await pairedRecoveryAuthor.close();
+
+  stage = 'recovering a self-relation from either separately listed property';
+  const selfArchiveDatabase = await makePage('같은 표 안에서 복구할 양방향 관계', { type: 'database' });
+  const selfArchiveApi = `/api/database/${selfArchiveDatabase.id}`;
+  const forwardSelf = { id: 'archive-self-forward', name: '같은 표의 원본 관계', type: 'relation',
+    relation: { databaseId: selfArchiveDatabase.id } } as const;
+  const selfPair = await mutatePair(selfArchiveApi, { type: 'property.add', property: forwardSelf, inverseName: '같은 표의 반대 관계' });
+  const reverseSelfId = selfPair.schema.properties.find(({ id }) => id === forwardSelf.id)?.relation?.inversePropertyId;
+  assert.ok(reverseSelfId);
+  const selfArchiveSourceRow = 'archive-self-source-row';
+  const selfArchiveTargetRow = 'archive-self-target-row';
+  for (const [id, title] of [[selfArchiveSourceRow, '복구 후 링크를 만들 행'], [selfArchiveTargetRow, '복구 후 연결할 행']]) {
+    await mutatePair(selfArchiveApi, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
+  }
+  await page.goto(`${origin}/${selfArchiveDatabase.id}`);
+  await (await openPairColumnMenu(forwardSelf.name)).getByRole('button', { name: '속성 편집', exact: true }).click();
+  await restoreEditor.getByRole('button', { name: '속성 삭제', exact: true }).click();
+  const inlinePairConfirmation = restoreEditor.locator('.qdb-property-delete-confirm');
+  await inlinePairConfirmation.getByText('이 속성과 양방향으로 연결된 속성을 함께 삭제합니다. 삭제한 속성에서 각각 복원할 수 있습니다.', { exact: true }).waitFor();
+  const [selfDeletion] = await Promise.all([
+    pairDeleteResponse(selfArchiveApi), inlinePairConfirmation.getByRole('button', { name: '삭제', exact: true }).click(),
+  ]);
+  assert.ok(selfDeletion.ok(), await selfDeletion.text());
+  await restoreEditor.waitFor({ state: 'hidden' });
+  const archivedSelf = await readPropertyArchive(selfArchiveApi);
+  assert.deepEqual(new Set(archivedSelf.map(({ id }) => id)), new Set([forwardSelf.id, reverseSelfId]));
+  const restoreReverseSelf = archivedSelf.find(({ id }) => id === reverseSelfId);
+  const restoreForwardSelf = archivedSelf.find(({ id }) => id === forwardSelf.id);
+  assert.ok(restoreReverseSelf && restoreForwardSelf);
+  await openPairArchive();
+  await pairedArchiveRow(forwardSelf.id).waitFor();
+  const restoredSelf = await restoreArchivedProperty(selfArchiveApi, restoreReverseSelf);
+  assert.ok(restoredSelf.ok(), await restoredSelf.text());
+  await restoreEditor.getByText('반대쪽 속성이 복원되면 양방향 연결이 다시 동기화됩니다.', { exact: true }).waitFor();
+  await restoreEditor.getByRole('button', { name: '취소', exact: true }).click();
+  await pairedArchiveRow(reverseSelfId).waitFor({ state: 'hidden' });
+  await pairedArchiveRow(forwardSelf.id).waitFor();
+  assert.deepEqual(await readPropertyArchive(selfArchiveApi), [restoreForwardSelf]);
+  assert.equal((await request<DbData>(selfArchiveApi)).schema.properties.some(({ id }) => id === forwardSelf.id), false);
+  const completedSelf = await restoreArchivedProperty(selfArchiveApi, restoreForwardSelf);
+  assert.ok(completedSelf.ok(), await completedSelf.text());
+  await restoredPairSwitch.and(page.locator('button:enabled')).waitFor();
+  await restoreEditor.getByRole('button', { name: '취소', exact: true }).click();
+  await pairedArchiveRow(forwardSelf.id).waitFor({ state: 'hidden' });
+  await pairedSettings.locator('header').getByRole('button', { name: '닫기', exact: true }).click();
+  await page.locator(`tr[data-row-id="${selfArchiveSourceRow}"]`).getByRole('button', { name: forwardSelf.name, exact: true }).click();
+  const [newSelfLink] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${selfArchiveApi}/mutate` &&
+      entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.update'),
+    page.getByRole('dialog', { name: forwardSelf.name, exact: true }).getByRole('option', { name: '복구 후 연결할 행', exact: true }).click(),
+  ]);
+  assert.ok(newSelfLink.ok(), await newSelfLink.text());
+  const selfAfterRecovery = await request<DbData>(selfArchiveApi);
+  assert.equal(selfAfterRecovery.schema.properties.find(({ id }) => id === forwardSelf.id)?.relation?.inversePropertyId, reverseSelfId);
+  assert.equal(selfAfterRecovery.schema.properties.find(({ id }) => id === reverseSelfId)?.relation?.inversePropertyId, forwardSelf.id);
+  assert.deepEqual(selfAfterRecovery.rows.find(({ id }) => id === selfArchiveTargetRow)?.cells[reverseSelfId], [selfArchiveSourceRow]);
+  assert.deepEqual(await readPropertyArchive(selfArchiveApi), []);
+  console.log('Verified paired deletion, individual source and self-relation restoration, and synchronous links after restoring both properties.');
 
   assert.deepEqual(runtimeErrors, []);
 
