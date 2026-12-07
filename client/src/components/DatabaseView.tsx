@@ -189,7 +189,7 @@ function mutationIdentity(action: DbMutation) {
     case 'view.chart.group.visibility':
       target = JSON.stringify([action.axis, action.propertyId, action.dateBucket, action.key]);
       break;
-    case 'view.row.move': target = action.rowId; break;
+    case 'view.row.move': target = action.rowId ?? JSON.stringify(action.rowIds); break;
     case 'view.column.resize':
     case 'view.timeline.column.move':
     case 'view.timeline.column.aggregate': target = action.propertyId; break;
@@ -1134,12 +1134,13 @@ function DatabasePanel({
   }
   const updateViewDraft = (patch: Partial<Pick<DbView, 'filters' | 'sorts'>>) =>
     setViewDrafts((current) => ({ ...current, [view.id]: { ...current[view.id], ...patch } }));
-  const reorderTableRow = async (rowId: string, beforeId: string | null, clearSorts: boolean) => {
+  const reorderTableRow = async (rowIds: string[], beforeId: string | null, clearSorts: boolean) => {
     if (!clearSorts) {
-      await mutate({ type: 'view.row.move', id: view.id, rowId, beforeId });
+      const rows = rowIds.length === 1 ? { rowId: rowIds[0]! } : { rowIds };
+      await mutate({ type: 'view.row.move', id: view.id, ...rows, beforeId });
       return;
     }
-    const rowOrder = databaseViewRowOrder(data, view, rowId, beforeId, true);
+    const rowOrder = databaseViewRowOrder(data, view, rowIds, beforeId, true);
     if (!rowOrder) return;
     await mutate({
       type: 'view.update', id: view.id, patch: { sorts: [], rowOrder },

@@ -55,6 +55,16 @@ export function useTableRowSelection(
     setStored({ ...blank(context), included: new Map(placements.map(({ row, groupKey }) => [row.id, groupKey ?? null])) });
   };
 
+  const relocateRows = (rowIds: readonly string[], group: Group) => {
+    setStored((current) => {
+      if (current?.context !== context) return current;
+      const matching = selectedRows(current, candidates);
+      const included = new Map(current.included);
+      for (const id of rowIds) if (matching.has(id)) included.set(id, group);
+      return { ...current, included };
+    });
+  };
+
   const toggleRow = (placement: Placement, range: boolean) => {
     if (!enabled) return;
     setStored((stored) => {
@@ -110,6 +120,6 @@ export function useTableRowSelection(
     return count === 0 ? false : count === members.length ? true : 'mixed';
   };
 
-  return { enabled, desktop, ids, explicitOnly: !active?.groups.size, replaceRows, toggleRow, toggleScope,
+  return { enabled, desktop, ids, explicitOnly: !active?.groups.size, replaceRows, relocateRows, toggleRow, toggleScope,
     scopeChecked, clear: () => setStored(undefined) };
 }

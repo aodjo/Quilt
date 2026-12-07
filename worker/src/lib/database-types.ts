@@ -758,7 +758,8 @@ export type DbMutation =
       hidden: boolean;
     }
   | { type: 'view.conditionalColor'; id: string; operation: DbConditionalColorOperation }
-  | { type: 'view.row.move'; id: string; rowId: string; beforeId: string | null }
+  | ({ type: 'view.row.move'; id: string; beforeId: string | null } &
+      ({ rowId: string; rowIds?: never } | { rowId?: never; rowIds: string[] }))
   | { type: 'view.timeline.column.move'; id: string; propertyId: string; targetId: string; side: 'before' | 'after' }
   | { type: 'view.timeline.column.aggregate'; id: string; propertyId: string; aggregation: DbViewAggregation | '' }
   | { type: 'view.column.resize'; id: string; propertyId: string; width: number }

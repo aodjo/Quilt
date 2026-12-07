@@ -3547,17 +3547,19 @@ export function applyDatabaseMutation(
     }
     case 'view.row.move': {
       const target = findView(action.id);
-      const row = findRow(action.rowId);
+      const rowIds = action.rowIds === undefined ? [findRow(action.rowId).id] : normalizeBulkDatabaseRowIds(action.rowIds);
       if (target.sorts.length) fail('Clear the view sort before reordering rows');
-      if (action.beforeId === row.id) return data;
+      const selected = new Set(rowIds);
       const before = action.beforeId === null ? null : findRow(action.beforeId).id;
       const order = [...new Set([...(target.rowOrder ?? []), ...data.rows.map((entry) => entry.id)])];
-      const from = order.indexOf(row.id);
-      const to = before === null ? order.length : order.indexOf(before);
-      if (from === to || from + 1 === to) return data;
-      order.splice(from, 1);
-      order.splice(to > from ? to - 1 : to, 0, row.id);
-      target.rowOrder = order;
+      const moving = order.filter((key) => selected.has(key));
+      if (moving.length !== selected.size) fail('Row not found');
+      if (before !== null && selected.has(before)) return data;
+      const stationary = order.filter((key) => !selected.has(key));
+      const to = before === null ? stationary.length : stationary.indexOf(before);
+      stationary.splice(to, 0, ...moving);
+      if (stationary.every((key, index) => key === order[index])) return data;
+      target.rowOrder = stationary;
       break;
     }
     case 'view.timeline.column.move':

@@ -419,8 +419,8 @@ export function LinkedDatabaseBlock({
       await refresh.current();
     });
   };
-  const reorderLinkedRow = async (rowId: string, beforeId: string | null, clearSorts = false) => {
-    const rowOrder = databaseViewRowOrder(data, selectedView, rowId, beforeId, clearSorts);
+  const reorderLinkedRow = async (rowIds: string | string[], beforeId: string | null, clearSorts = false) => {
+    const rowOrder = databaseViewRowOrder(data, selectedView, rowIds, beforeId, clearSorts);
     if (!rowOrder) return;
     if (!await changeLinkedView({ rowOrder, ...(clearSorts && { sorts: [] }) })) {
       if (clearSorts) throw new Error(t('dbx.saveFailed'));

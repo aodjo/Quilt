@@ -11168,6 +11168,57 @@ try {
   assert.deepEqual(linkedGroupState.data.views[0]?.rowOrder, originalGroupOrder);
   assert.equal((await groupedSourceState()).rows.find(({ id }) => id === originalGroupOrder[1])?.cells[groupMovePropertyId], 'completed');
   console.log('Verified: dropping rows into empty and populated groups saves their status without editing the view order or sorts');
+
+  stage = 'dragging selected rows together across and within table groups';
+  const [moveAlpha, moveBravo] = originalGroupOrder;
+  const moveCharlie = 'group-move-charlie';
+  const moveDelta = 'group-move-delta';
+  for (const [id, title] of [[moveCharlie, 'Charlie'], [moveDelta, 'Delta']]) {
+    await mutate({ type: 'row.add', row: {
+      id, cells: { title, [groupMovePropertyId]: 'working' }, createdAt: groupMoveStamp, updatedAt: groupMoveStamp,
+    } }, groupMoveSource.id);
+  }
+  const groupRowSelection = (table: Locator, id: string) => table.locator(`tr[data-row-id="${id}"]`).getByRole('checkbox');
+  await page.reload();
+  await groupRowSelection(linkedTable, moveAlpha).check();
+  await groupRowSelection(linkedTable, moveBravo).check();
+  const groupBulkUpdate = page.waitForResponse((response) => response.url().endsWith(`${groupMoveApi}/mutate`) &&
+    response.request().postDataJSON()?.type === 'row.paste');
+  await dragTableRowBefore(linkedTable, moveBravo, moveCharlie);
+  assert.equal((await groupBulkUpdate).status(), 200);
+  const workingTableGroup = (table: Locator) => table.locator('tbody[data-group-key]').filter({
+    has: page.locator('.qdb-group-row').getByText('이동 작업 중', { exact: true }),
+  });
+  await groupRowSelection(workingTableGroup(linkedTable), moveBravo).waitFor();
+  await page.waitForFunction(() => ['group-move-alpha', 'group-move-bravo'].every((id) =>
+    document.querySelector(`tr[data-row-id="${id}"]`)?.getAttribute('aria-selected') === 'true'));
+  assert.deepEqual(await tableRowIds(workingTableGroup(linkedTable)), [moveAlpha, moveBravo, moveCharlie, moveDelta]);
+  assert.equal(await removeSortDialog.count(), 0);
+  const afterBulkMove = await request<{ data: DbData }>(owner, groupMoveLinkApi);
+  assert.deepEqual(afterBulkMove.data.views[0]?.sorts, tableSort);
+  assert.deepEqual(afterBulkMove.data.views[0]?.rowOrder, originalGroupOrder);
+
+  await page.goto(`${origin}/${groupMoveSource.id}`);
+  await groupRowSelection(mainTable, moveDelta).check();
+  await groupRowSelection(mainTable, moveBravo).check();
+  await dragTableRowBefore(mainTable, moveDelta, moveAlpha);
+  await removeSortDialog.getByRole('button', { name: t('dbx.table.removeSortsConfirm'), exact: true }).click();
+  await removeSortDialog.waitFor({ state: 'detached' });
+  await page.reload();
+  await workingTableGroup(mainTable).locator(`tr[data-row-id="${moveDelta}"]`).waitFor();
+  assert.deepEqual(await tableRowIds(workingTableGroup(mainTable)), [moveBravo, moveDelta, moveAlpha, moveCharlie]);
+  assert.deepEqual((await groupedSourceState()).views[0]?.sorts, []);
+  await groupRowSelection(mainTable, moveCharlie).check();
+  await groupRowSelection(mainTable, moveAlpha).check();
+  const multiTableOrder = page.waitForResponse((response) => response.url().endsWith(`${groupMoveApi}/mutate`) &&
+    response.request().postDataJSON()?.type === 'view.row.move');
+  await dragTableRowBefore(mainTable, moveCharlie, moveBravo);
+  assert.equal((await multiTableOrder).status(), 200);
+  await page.reload();
+  await workingTableGroup(mainTable).locator(`tr[data-row-id="${moveDelta}"]`).waitFor();
+  assert.deepEqual(await tableRowIds(workingTableGroup(mainTable)), [moveAlpha, moveCharlie, moveBravo, moveDelta]);
+  assert.deepEqual((await request<{ data: DbData }>(owner, groupMoveLinkApi)).data.views[0]?.sorts, tableSort);
+  console.log('Verified: selected row drags retain selection on reclassification and keep relative row order after reordering');
   await page.goto(`${origin}/${sourcesHost.id}`);
 
   stage = 'choosing and dismissing a view when connecting an existing source';

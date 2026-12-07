@@ -52,7 +52,7 @@ export interface TableRowDragHandle {
   onDragEnd: DragEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
 }
-export type ReorderTableRow = (rowId: string, beforeId: string | null, clearSorts: boolean) => Promise<unknown>;
+export type ReorderTableRow = (rowIds: string[], beforeId: string | null, clearSorts: boolean) => Promise<unknown>;
 const TABLE_ROW_DRAG = 'application/x-quilt-table-row';
 
 interface Props {
@@ -294,11 +294,11 @@ export function TableGrid({
   const [rowContextMenu, setRowContextMenu] = useState<{
     scope: string; x: number; y: number; origin: HTMLElement | null;
   }>();
-  const draggingRow = useRef<{ scope: string; key: string }>(null);
+  const draggingRow = useRef<{ scope: string; key: string; keys: string[]; selected: boolean }>(null);
   const [rowDrop, setRowDrop] = useState<
     { kind: 'row'; key: string; side: 'before' | 'after' } | { kind: 'group'; key: string }
   >();
-  const [sortedDrop, setSortedDrop] = useState<{ scope: string; rowId: string; beforeId: string | null }>();
+  const [sortedDrop, setSortedDrop] = useState<{ scope: string; rowIds: string[]; beforeId: string | null }>();
   const [clipboardBusy, setClipboardBusy] = useState(false);
   const [clipboardError, setClipboardError] = useState('');
   const [pasteSelection, setPasteSelection] = useState<PasteSelection>();
@@ -379,23 +379,38 @@ export function TableGrid({
     const drag = draggingRow.current;
     return drag?.scope === reorderScope ? placements[placementIndexes.get(drag.key) ?? -1] : undefined;
   };
+  const draggedPlacements = () => (draggingRow.current?.keys ?? []).flatMap((key) => placements[placementIndexes.get(key) ?? -1] ?? []);
   const clearRowDrag = () => {
     draggingRow.current = null;
     setRowDrop(undefined);
   };
-  const movePlacement = (source: RowPlacement, target: RowPlacement, side: 'before' | 'after') => {
+  const movePlacement = (source: RowPlacement, target: RowPlacement, side: 'before' | 'after', dragged = [source]) => {
     if (!onReorderRow || readOnly || !siblingPlacement(source, target)) return;
+    const selected = new Set(dragged.map(({ key }) => key));
+    if (selected.has(target.key)) return;
     const siblings = placements.filter((placement) => siblingPlacement(source, placement));
-    const from = siblings.indexOf(source), anchor = siblings.indexOf(target);
-    const to = anchor + Number(side === 'after');
-    if (from < 0 || anchor < 0 || to === from || to === from + 1) return;
-    const beforeId = siblings[to]?.row.id ?? null;
-    if (confirmReorderSorts || view.sorts.length) setSortedDrop({ scope: reorderScope, rowId: source.row.id, beforeId });
-    else void onReorderRow(source.row.id, beforeId, false).catch(() => undefined);
+    const stationary = siblings.filter(({ key }) => !selected.has(key));
+    const moving = siblings.filter(({ key }) => selected.has(key));
+    const index = stationary.indexOf(target) + Number(side === 'after');
+    const beforeId = stationary[index]?.row.id ?? null;
+    stationary.splice(index, 0, ...moving);
+    if (stationary.every((placement, position) => placement === siblings[position])) return;
+    const rowIds = moving.map(({ row }) => row.id);
+    if (confirmReorderSorts || view.sorts.length) setSortedDrop({ scope: reorderScope, rowIds, beforeId });
+    else void onReorderRow(rowIds, beforeId, false).catch(() => undefined);
   };
   const dragHandle = (placement: RowPlacement): TableRowDragHandle => ({
     onDragStart: (event) => {
-      draggingRow.current = { scope: reorderScope, key: placement.key };
+      const selected = selection.ids.size > 0;
+      const moving = new Map([[placement.row.id, placement]]);
+      if (selected) {
+        for (const candidate of placements) {
+          if (candidate.row.id === placement.row.id || !selection.ids.has(candidate.row.id)) continue;
+          if (!moving.has(candidate.row.id) || candidate.groupKey === placement.groupKey) moving.set(candidate.row.id, candidate);
+        }
+        if (!selection.ids.has(placement.row.id)) selection.toggleRow(placement, false);
+      }
+      draggingRow.current = { scope: reorderScope, key: placement.key, keys: [...moving.values()].map(({ key }) => key), selected };
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData(TABLE_ROW_DRAG, placement.key);
     },
@@ -574,7 +589,7 @@ export function TableGrid({
       columns: properties.filter(({ id }) => id === position.propertyId),
     };
   };
-  const writeClipboardChange = async (action: DbBulkRowMutation) => {
+  const writeTableCellChanges = async (action: DbBulkRowMutation) => {
     if (!onBulkMutate || !selection.enabled || clipboardPending.current || fill.busy) return;
     clipboardPending.current = true;
     setClipboardBusy(true);
@@ -593,7 +608,7 @@ export function TableGrid({
     if (!Object.keys(cells).length) return;
     const ids = new Set(rectangle.rows.map(({ row }) => row.id));
     const updates = [...ids].map((id) => ({ id, cells }));
-    if (updates.length) void writeClipboardChange({ type: 'row.paste', requestId: crypto.randomUUID(), updates });
+    if (updates.length) void writeTableCellChanges({ type: 'row.paste', requestId: crypto.randomUUID(), updates });
   };
   const copyCells = (event: ClipboardEvent<HTMLDivElement>, cut = false) => {
     if (!selection.desktop || selectedRows.length || currentInteraction.current?.editing || fill.range?.dragging ||
@@ -641,7 +656,7 @@ export function TableGrid({
       databaseId: databaseId ?? snapshotId, data, choices,
     });
     if (!result) return;
-    void writeClipboardChange(result.action).then((saved) => {
+    void writeTableCellChanges(result.action).then((saved) => {
       if (!saved) return;
       onRevealPasteRows?.(result.rowIds, result.appendCount);
       setPasteSelection({ context: cellSelectionContext, revision: saved.revision, origin: position, groupKey: first.groupKey,
@@ -908,7 +923,7 @@ export function TableGrid({
       onContextMenu={hasRowActions ? (event) => openTableRowMenu(event, placement) : undefined}
       onDragOver={onReorderRow && !readOnly ? (event) => {
         const moved = draggedPlacement();
-        if (!moved || moved.key === key || !siblingPlacement(moved, placement)) {
+        if (!moved || draggingRow.current?.keys.includes(key) || !siblingPlacement(moved, placement)) {
           if (draggingRow.current && rowDrop?.kind === 'row') setRowDrop(undefined);
           return;
         }
@@ -921,12 +936,13 @@ export function TableGrid({
       } : undefined}
       onDrop={onReorderRow && !readOnly ? (event) => {
         const moved = draggedPlacement();
-        if (!moved || moved.key === key || !siblingPlacement(moved, placement) ||
+        if (!moved || draggingRow.current?.keys.includes(key) || !siblingPlacement(moved, placement) ||
             event.dataTransfer.getData(TABLE_ROW_DRAG) !== moved.key) return;
         event.preventDefault();
+        const moving = draggedPlacements();
         clearRowDrag();
         const rect = event.currentTarget.getBoundingClientRect();
-        movePlacement(moved, placement, event.clientY < rect.top + rect.height / 2 ? 'before' : 'after');
+        movePlacement(moved, placement, event.clientY < rect.top + rect.height / 2 ? 'before' : 'after', moving);
       } : undefined}
     >
       {hasRowActions && <td role="presentation" className={rowHandleClass}>
@@ -1265,7 +1281,7 @@ export function TableGrid({
     <>
     {sortedDrop?.scope === reorderScope && onReorderRow && !readOnly && (
       <DatabaseViewActionDialog mode="removeSorts" label=""
-        onConfirm={() => onReorderRow(sortedDrop.rowId, sortedDrop.beforeId, true)}
+        onConfirm={() => onReorderRow(sortedDrop.rowIds, sortedDrop.beforeId, true)}
         onClose={() => setSortedDrop(undefined)} />
     )}
     {selection.enabled && onBulkMutate && (
@@ -1353,8 +1369,20 @@ export function TableGrid({
                   const value = groupDropValue(moved, group);
                   if (value === undefined) return;
                   event.preventDefault();
+                  const selected = draggingRow.current?.selected;
+                  const moving = draggedPlacements();
                   clearRowDrag();
-                  onUpdate?.(moved.row, groupProperty, value);
+                  if (!selected) {
+                    onUpdate?.(moved.row, groupProperty, value);
+                    return;
+                  }
+                  const updates = moving.flatMap((placement) => {
+                    const value = groupDropValue(placement, group);
+                    return value === undefined ? [] : [{ id: placement.row.id, cells: { [groupProperty.id]: value } }];
+                  });
+                  void writeTableCellChanges({ type: 'row.paste', requestId: crypto.randomUUID(), updates }).then((saved) => {
+                    if (saved) selection.relocateRows(updates.map(({ id }) => id), group.key);
+                  });
                 } : undefined}>
                 <tr className="qdb-group-row">
                   <td colSpan={columnCount}>

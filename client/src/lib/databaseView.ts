@@ -246,15 +246,17 @@ export function visibleRows(
     return 0;
   });
 }
-export function databaseViewRowOrder(data: DbData, view: DbView, rowId: string, beforeId: string | null, keepSortedOrder = false) {
+export function databaseViewRowOrder(data: DbData, view: DbView, rowIds: string | readonly string[], beforeId: string | null, keepSortedOrder = false) {
   const rows = keepSortedOrder
     ? visibleRows(data, { ...view, filters: [], chartSlices: [] }).map(({ id }) => id)
     : [...new Set([...(view.rowOrder ?? []), ...data.rows.map(({ id }) => id)])];
-  if (rowId === beforeId || !rows.includes(rowId)) return;
-  const order = rows.filter((id) => id !== rowId);
+  const selected = new Set(typeof rowIds === 'string' ? [rowIds] : rowIds);
+  const moving = rows.filter((id) => selected.has(id));
+  if (!moving.length || moving.length !== selected.size || (beforeId !== null && selected.has(beforeId))) return;
+  const order = rows.filter((id) => !selected.has(id));
   const index = beforeId === null ? order.length : order.indexOf(beforeId);
   if (index < 0) return;
-  order.splice(index, 0, rowId);
+  order.splice(index, 0, ...moving);
   return order;
 }
 
