@@ -11074,25 +11074,44 @@ try {
     assert.equal((await transition).status(), 200);
     await page.locator(`[data-database-history-status][data-database-history-direction="${direction}"]`).waitFor();
   };
-  await page.evaluate(() => {
-    const setDragImage = DataTransfer.prototype.setDragImage;
-    DataTransfer.prototype.setDragImage = function (image, x, y) {
-      document.documentElement.dataset.tableDragPreview = JSON.stringify({
-        rowId: image.getAttribute('data-row-id'),
-        cells: Array.from(image.querySelectorAll('td[data-property-id]'), (cell) => cell.textContent?.trim()),
-      });
-      DataTransfer.prototype.setDragImage = setDragImage;
-      setDragImage.call(this, image, x, y);
-    };
-  });
+  const dragPreview = page.locator('.qdb-table-row-drag-preview');
+  const startTableRowDrag = async (table: Locator, from: string) => {
+    const dragSource = table.locator(`tr[data-row-id="${from}"]`);
+    await dragSource.hover();
+    const handle = await dragSource.getByRole('button', { name: t('dbx.rowActions'), exact: true }).boundingBox();
+    assert.ok(handle);
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + handle.width / 2 + 14, handle.y + handle.height / 2, { steps: 4 });
+    await dragPreview.waitFor();
+  };
+  stage = 'showing row contents beneath the pointer and cancelling without a move';
+  await startTableRowDrag(mainTable, 'source-hidden');
+  const previewRow = dragPreview.locator('[data-table-drag-preview-row="source-hidden"]');
+  await previewRow.locator('[data-property-id="title"]').getByText('숨길 업무', { exact: true }).waitFor();
+  await previewRow.locator('[data-property-id="source-note"]').getByText('공유된 메모', { exact: true }).waitFor();
+  const initialPreviewPosition = await dragPreview.boundingBox();
+  assert.ok(initialPreviewPosition);
+  const beforeTitle = await mainTable.locator('tr[data-row-id="source-visible"] [data-property-id="title"]').boundingBox();
+  assert.ok(beforeTitle);
+  await page.mouse.move(beforeTitle.x + 30, beforeTitle.y + 3, { steps: 6 });
+  await page.mouse.move(beforeTitle.x + 31, beforeTitle.y + 3);
+  const movedPreviewPosition = await dragPreview.boundingBox();
+  assert.ok(movedPreviewPosition && movedPreviewPosition.x > initialPreviewPosition.x &&
+    movedPreviewPosition.y < initialPreviewPosition.y);
+  assert.deepEqual(await tableRowIds(mainTable), ['source-visible', 'source-hidden']);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await dragPreview.waitFor({ state: 'detached' });
+  assert.deepEqual(await tableRowIds(mainTable), ['source-visible', 'source-hidden']);
+
+  stage = 'dropping the table row and confirming removal of a saved sort';
   const manualMove = page.waitForResponse((response) => response.url().endsWith(`${tasksSourceApi}/mutate`) &&
     response.request().postDataJSON()?.type === 'view.row.move');
   await dragTableRowBefore(mainTable, 'source-hidden', 'source-visible');
   assert.equal((await manualMove).status(), 200);
-  const dragPreview = JSON.parse(await page.locator('html').getAttribute('data-table-drag-preview') ?? 'null');
-  assert.equal(dragPreview?.rowId, 'source-hidden');
-  assert.ok(dragPreview?.cells[0]?.includes('숨길 업무'));
-  assert.equal(dragPreview?.cells[1], '공유된 메모');
+  await dragPreview.waitFor({ state: 'detached' });
+  console.log('Verified: table row titles and property values follow the pointer, with cleanup after cancellation and drop');
   await tableHistory(mainTable, tasksSourceApi, 'undo');
   assert.deepEqual(await tableRowIds(mainTable), ['source-visible', 'source-hidden']);
   await tableHistory(mainTable, tasksSourceApi, 'redo');
@@ -11263,6 +11282,12 @@ try {
   assert.deepEqual((await groupedSourceState()).views[0]?.sorts, []);
   await groupRowSelection(mainTable, moveCharlie).check();
   await groupRowSelection(mainTable, moveAlpha).check();
+  await startTableRowDrag(mainTable, moveCharlie);
+  assert.deepEqual(await dragPreview.locator('[data-table-drag-preview-row]').evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute('data-table-drag-preview-row'))), [moveCharlie, moveAlpha]);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await dragPreview.waitFor({ state: 'detached' });
   const multiTableOrder = page.waitForResponse((response) => response.url().endsWith(`${groupMoveApi}/mutate`) &&
     response.request().postDataJSON()?.type === 'view.row.move');
   await dragTableRowBefore(mainTable, moveCharlie, moveBravo);

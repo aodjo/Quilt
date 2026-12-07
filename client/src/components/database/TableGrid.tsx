@@ -33,6 +33,7 @@ import { DatabaseViewActionDialog } from './DatabaseViewActionDialog';
 import { useTableRowSelection } from './useTableRowSelection';
 import { useTableCellSelection, type TableCellPosition as Position } from './useTableCellSelection';
 import { planTableClipboardPaste } from './tableClipboardPaste';
+import { showTableRowDragPreview } from './tableRowDragPreview';
 import { SubItemToggle } from './SubItemToggle';
 import { RowDiscussionMarker } from './RowDiscussionMarker';
 import type { DatabaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
@@ -302,6 +303,7 @@ export function TableGrid({
     scope: string; x: number; y: number; origin: HTMLElement | null;
   }>();
   const draggingRow = useRef<{ scope: string; key: string; keys: string[]; selected: boolean }>(null);
+  const dismissRowDragPreview = useRef<() => void>(undefined);
   const [rowDrop, setRowDrop] = useState<
     { kind: 'row'; key: string; side: 'before' | 'after' } | { kind: 'group' | 'sub-item'; key: string }
   >();
@@ -378,6 +380,7 @@ export function TableGrid({
   }
   const rowSelectionScope = `${scope}:${selectionContext}`;
   const reorderScope = JSON.stringify([rowSelectionScope, view.sorts, confirmReorderSorts]);
+  useEffect(() => () => dismissRowDragPreview.current?.(), [reorderScope]);
   const selection = useTableRowSelection(rowSelectionScope, canBulkMutate, selectionCandidates, placements);
   const rowsById = selection.ids.size ? new Map(data.rows.map((row) => [row.id, row])) : undefined;
   const selectedRows = [...selection.ids].flatMap((id) => rowsById?.get(id) ?? []);
@@ -444,6 +447,8 @@ export function TableGrid({
   };
   const clearRowDrag = () => {
     draggingRow.current = null;
+    dismissRowDragPreview.current?.();
+    dismissRowDragPreview.current = undefined;
     setRowDrop(undefined);
   };
   const movePlacement = (source: RowPlacement, target: RowPlacement, side: 'before' | 'after', dragged = [source], groupChange?: TableRowGroupChange) => {
@@ -479,13 +484,18 @@ export function TableGrid({
         }
         if (!selection.ids.has(placement.row.id)) selection.toggleRow(placement, false);
       }
-      draggingRow.current = { scope: reorderScope, key: placement.key, keys: [...moving.values()].map(({ key }) => key), selected };
+      const movingKeys = new Set([...moving.values()].map(({ key }) => key));
+      draggingRow.current = { scope: reorderScope, key: placement.key, keys: [...movingKeys], selected };
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData(TABLE_ROW_DRAG, placement.key);
-      const row = event.currentTarget.closest('tr[data-row-id]');
+      const row = event.currentTarget.closest<HTMLTableRowElement>('tr[data-row-id]');
       if (row) {
-        const { left, top } = row.getBoundingClientRect();
-        event.dataTransfer.setDragImage(row, Math.max(0, event.clientX - left), Math.max(0, event.clientY - top));
+        const otherRows = placements.flatMap(({ key }) => {
+          if (key === placement.key || !movingKeys.has(key)) return [];
+          return cells.current.get(key)?.values().next().value?.closest<HTMLTableRowElement>('tr[data-row-id]') ?? [];
+        });
+        dismissRowDragPreview.current?.();
+        dismissRowDragPreview.current = showTableRowDragPreview(event, row, otherRows);
       }
     },
     onDragEnd: clearRowDrag,

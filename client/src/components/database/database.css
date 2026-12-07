@@ -1151,6 +1151,29 @@
 }
 .qdb-table .qdb-row-handle-cell .qdb-row-actions[draggable='true'] { cursor: grab; }
 .qdb-table .qdb-row-handle-cell .qdb-row-actions[draggable='true']:active { cursor: grabbing; }
+.qdb-table-row-drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  overflow: hidden;
+  pointer-events: none;
+}
+.qdb-table-row-drag-overlay > canvas {
+  position: absolute;
+  inset: 0 auto auto 0;
+}
+.qdb-table.qdb-table-row-drag-preview {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--bg-primary);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 24%), 0 0 0 1px var(--border-color);
+  opacity: 0.95;
+}
+.qdb-table-row-drag-preview .qdb-row-handle-cell .qdb-row-actions { opacity: 1; }
 .qdb-table tr[data-table-row-insert='before'] > td { box-shadow: inset 0 2px var(--accent); }
 .qdb-table tr[data-table-row-insert='after'] > td { box-shadow: inset 0 -2px var(--accent); }
 .qdb-table tbody[data-table-group-drop] > :is(.qdb-group-row, .qdb-new-row) > td {
