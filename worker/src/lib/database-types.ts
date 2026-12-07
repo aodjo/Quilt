@@ -683,6 +683,16 @@ export type DbTableRowGroupMove = {
   historyId?: string;
 };
 
+export type DbTableRowParentMove = {
+  type: 'view.row.parentMove';
+  id: string;
+  rowIds: string[];
+  parentRowId: string | null;
+  beforeId: string | null;
+  expectedRevision: number;
+  historyId?: never;
+};
+
 export type DbMutation =
   | { type: 'database.lock'; scope: 'everyone' | 'personal'; locked: boolean }
   | { type: 'database.rowLayout.reset' }
@@ -773,6 +783,7 @@ export type DbMutation =
       ({ rowId: string; rowIds?: never } | { rowId?: never; rowIds: string[] }))
   | { type: 'view.row.order'; id: string; rowOrder: string[]; expectedSorts: DbSort[]; historyId?: string }
   | DbTableRowGroupMove
+  | DbTableRowParentMove
   | { type: 'view.timeline.column.move'; id: string; propertyId: string; targetId: string; side: 'before' | 'after' }
   | { type: 'view.timeline.column.aggregate'; id: string; propertyId: string; aggregation: DbViewAggregation | '' }
   | { type: 'view.column.resize'; id: string; propertyId: string; width: number }
@@ -780,10 +791,10 @@ export type DbMutation =
   | { type: 'view.move'; id: string; beforeId: string | null }
   | { type: 'view.delete'; id: string };
 
-export type DbTableRowOrderMutation = Extract<DbMutation, { type: 'view.row.move' | 'view.row.order' | 'view.row.groupMove' }>;
+export type DbTableRowOrderMutation = Extract<DbMutation, { type: 'view.row.move' | 'view.row.order' | 'view.row.groupMove' | 'view.row.parentMove' }>;
 
 export function isDatabaseTableRowOrderMutation(action: DbMutation): action is DbTableRowOrderMutation {
-  return action?.type === 'view.row.move' || action?.type === 'view.row.order' || action?.type === 'view.row.groupMove';
+  return action?.type === 'view.row.move' || action?.type === 'view.row.order' || action?.type === 'view.row.groupMove' || action?.type === 'view.row.parentMove';
 }
 
 export type DbBulkRowMutation = Extract<DbMutation, {

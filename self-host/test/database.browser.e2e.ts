@@ -11335,6 +11335,87 @@ try {
   assert.deepEqual(await tableRowIds(workingTableGroup(linkedTable)), [moveAlpha, moveBravo, moveCharlie, moveDelta]);
   assert.deepEqual((await groupedSourceState()).views[0]?.rowOrder, sourceMixedOrder);
   console.log('Verified: mixed table row drags commit group and order together in native and linked views, preserve sorting, and reject stale linked moves');
+
+  stage = 'moving table branches between the root and expanded sub-item rows';
+  const dragSubItems = await create('하위 항목 드래그 검증');
+  const dragSubItemsApi = `/api/database/${dragSubItems.id}`;
+  const getDragSubItems = () => request<DbData>(owner, dragSubItemsApi);
+  await mutate({ type: 'database.subItems', enabled: true }, dragSubItems.id);
+  for (const [id, title, parentRowId] of [
+    ['drag-parent-a', 'Alpha'], ['drag-parent-b', 'Bravo'], ['drag-branch', 'Charlie'], ['drag-descendant', 'Delta', 'drag-branch'],
+  ]) await mutate({ type: 'row.add', row: {
+    id, cells: { title }, createdAt: groupMoveStamp, updatedAt: groupMoveStamp, ...(parentRowId && { parentRowId }),
+  } }, dragSubItems.id);
+  const subItemDropRow = (table: Locator, id: string) => table.locator(`tr[data-add-subitem-for="${id}"]`);
+  const openSubItemDropRow = async (table: Locator, id: string) => {
+    const toggle = table.locator(`tr[data-row-id="${id}"] button.qdb-subitem-toggle`);
+    await toggle.waitFor();
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    await subItemDropRow(table, id).waitFor();
+  };
+  const dragToSubItemDropRow = async (table: Locator, id: string, parentId: string) => {
+    await table.locator(`tr[data-row-id="${id}"]`).hover();
+    await groupMoveHandle(table, id).dragTo(subItemDropRow(table, parentId).getByRole('button'));
+  };
+  const waitForNativeParentMove = () => page.waitForResponse((response) => response.url().endsWith(`${dragSubItemsApi}/mutate`) &&
+    response.request().postDataJSON()?.type === 'view.row.parentMove');
+  await page.goto(`${origin}/${dragSubItems.id}`);
+  await openSubItemDropRow(mainTable, 'drag-parent-a');
+  const nesting = waitForNativeParentMove();
+  await dragToSubItemDropRow(mainTable, 'drag-branch', 'drag-parent-a');
+  assert.equal((await nesting).status(), 200);
+  await page.reload();
+  const branchRow = (table: Locator) => table.locator('tr[data-row-id="drag-branch"]');
+  const descendantRow = (table: Locator) => table.locator('tr[data-row-id="drag-descendant"]');
+  await descendantRow(mainTable).waitFor();
+  assert.equal(await branchRow(mainTable).getAttribute('data-subitem-depth'), '1');
+  assert.equal(await descendantRow(mainTable).getAttribute('data-subitem-depth'), '2');
+  const promoting = waitForNativeParentMove();
+  await dragTableRowBefore(mainTable, 'drag-branch', 'drag-parent-b');
+  assert.equal((await promoting).status(), 200);
+  await page.reload();
+  await descendantRow(mainTable).waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-a', 'drag-branch', 'drag-descendant', 'drag-parent-b']);
+  assert.equal(await branchRow(mainTable).getAttribute('data-subitem-depth'), '0');
+
+  stage = 'nesting table rows without clearing a linked sort or moving the source view order';
+  const dragSubItemsHost = await create('하위 항목 드래그 연결 보기');
+  const dragSubItemsLink = crypto.randomUUID();
+  const dragSubItemsLinkApi = `/api/database/linked/${dragSubItemsLink}`;
+  await request(owner, `/api/database/${dragSubItemsHost.id}/linked-sources`, 'POST', {
+    id: dragSubItemsLink, sourceId: dragSubItems.id,
+  });
+  const linkedDragView = await request<{ data: DbData; viewRevision: string }>(owner, dragSubItemsLinkApi);
+  await request(owner, dragSubItemsLinkApi, 'PATCH', {
+    view: { ...linkedDragView.data.views[0], sorts: tableSort }, viewRevision: linkedDragView.viewRevision,
+  });
+  const dragSourceOrder = (await getDragSubItems()).views[0]?.rowOrder;
+  await page.goto(`${origin}/${dragSubItemsHost.id}?view=${dragSubItemsLink}`);
+  await openSubItemDropRow(linkedTable, 'drag-parent-b');
+  const linkedNesting = page.waitForResponse((response) => response.url().endsWith(`${dragSubItemsLinkApi}/row-move`));
+  await dragToSubItemDropRow(linkedTable, 'drag-branch', 'drag-parent-b');
+  assert.equal((await linkedNesting).status(), 200);
+  await page.reload();
+  await descendantRow(linkedTable).waitFor();
+  assert.equal(await branchRow(linkedTable).getAttribute('data-subitem-depth'), '1');
+  assert.equal(await descendantRow(linkedTable).getAttribute('data-subitem-depth'), '2');
+  assert.equal(await removeSortDialog.count(), 0);
+  const linkedAfterNesting = await request<{ data: DbData }>(owner, dragSubItemsLinkApi);
+  assert.deepEqual(linkedAfterNesting.data.views[0]?.sorts, tableSort);
+  assert.deepEqual((await getDragSubItems()).views[0]?.rowOrder, dragSourceOrder);
+  const forbiddenNesting = await owner.request.post(`${origin}${dragSubItemsApi}/mutate`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { type: 'view.row.parentMove', id: 'default', rowIds: ['drag-parent-b'], beforeId: null,
+      parentRowId: 'drag-descendant', expectedRevision: (await getDragSubItems()).revision },
+  });
+  assert.equal(forbiddenNesting.status(), 400);
+  await openSubItemDropRow(linkedTable, 'drag-parent-a');
+  const addedFromSlot = page.waitForResponse((response) => response.url().endsWith(`${dragSubItemsApi}/mutate`) &&
+    response.request().postDataJSON()?.type === 'row.add');
+  await subItemDropRow(linkedTable, 'drag-parent-a').getByRole('button').click();
+  assert.equal((await addedFromSlot).status(), 200);
+  assert.ok((await getDragSubItems()).rows.some(({ parentRowId }) => parentRowId === 'drag-parent-a'));
+  console.log('Verified: nesting, promoting, in-place sub-item creation, branch preservation, and sorted linked moves');
   await page.goto(`${origin}/${sourcesHost.id}`);
 
   stage = 'choosing and dismissing a view when connecting an existing source';

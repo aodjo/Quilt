@@ -10,7 +10,7 @@ import type {
   DbView,
 } from '../../lib/api';
 import { nextDatabaseStatusCheckboxValue } from '../../../../worker/src/lib/database-status';
-import type { DbBulkRowMutation, DbTableRowGroupMove } from '../../../../worker/src/lib/database-types';
+import type { DbBulkRowMutation, DbTableRowGroupMove, DbTableRowParentMove } from '../../../../worker/src/lib/database-types';
 import { MAX_LIBRARY_MOVE_PAGES } from '../../../../worker/src/lib/library-move-types';
 import { canCommentOnProperty, supportsPropertyComments } from '../../../../worker/src/lib/database-property-comments';
 import { aggregate, rowValue, seedNewTablePasteRow, valueText } from '../../lib/databaseView';
@@ -22,7 +22,7 @@ import {
   groupBucketCellValue,
   groupBuckets,
 } from '../../lib/databaseGrouping';
-import type { SubItemOutline } from '../../lib/databaseSubItems';
+import type { SubItemEntry, SubItemOutline } from '../../lib/databaseSubItems';
 import { allowedCellAggregations } from '../../lib/databaseCells';
 import { CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
 import type { RunDatabaseRowButton } from './DatabaseButtonCell';
@@ -53,6 +53,7 @@ export interface TableRowDragHandle {
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
 }
 export type TableRowGroupChange = Pick<DbTableRowGroupMove, 'propertyId' | 'updates'>;
+export type TableRowParentMove = Pick<DbTableRowParentMove, 'rowIds' | 'parentRowId' | 'beforeId'>;
 export type ReorderTableRow = (rowIds: string[], beforeId: string | null, clearSorts: boolean, groupChange?: TableRowGroupChange) => Promise<unknown>;
 const TABLE_ROW_DRAG = 'application/x-quilt-table-row';
 
@@ -72,6 +73,7 @@ interface Props {
   propertyIcon: (type: string) => string;
   actions: (row: DbRow, dragHandle?: TableRowDragHandle) => ReactNode;
   onReorderRow?: ReorderTableRow;
+  onReparentRows?: (move: TableRowParentMove) => Promise<unknown>;
   confirmReorderSorts?: boolean;
   columnActions?: TableColumnActions;
   onOpenRow?: (row: DbRow) => void;
@@ -83,7 +85,7 @@ interface Props {
   onMoveRows?: (rows: DbRow[]) => void;
   canMoveRow?: (row: DbRow) => boolean;
   onRevealPasteRows?: (ids: string[], appended: number) => void;
-  onAdd?: (cells?: Record<string, DbValue>) => Promise<DbRow | undefined>;
+  onAdd?: (cells?: Record<string, DbValue>, parentRowId?: string) => Promise<DbRow | undefined>;
   onProperty?: (property: DbProperty) => void;
   onAddProperty?: (anchor: HTMLElement) => void;
   onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
@@ -256,6 +258,7 @@ export function TableGrid({
   propertyIcon,
   actions,
   onReorderRow,
+  onReparentRows,
   confirmReorderSorts,
   columnActions,
   onOpenRow,
@@ -290,6 +293,7 @@ export function TableGrid({
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollWidth, setScrollWidth] = useState(0);
   const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [openedSubItems, setOpenedSubItems] = useState<Set<string>>(() => new Set());
   const [bulkEditRequest, setBulkEditRequest] = useState<string>();
   const [bulkDeleteRequest, setBulkDeleteRequest] = useState<string>();
   const [rowContextMenu, setRowContextMenu] = useState<{
@@ -297,7 +301,7 @@ export function TableGrid({
   }>();
   const draggingRow = useRef<{ scope: string; key: string; keys: string[]; selected: boolean }>(null);
   const [rowDrop, setRowDrop] = useState<
-    { kind: 'row'; key: string; side: 'before' | 'after' } | { kind: 'group'; key: string }
+    { kind: 'row'; key: string; side: 'before' | 'after' } | { kind: 'group' | 'sub-item'; key: string }
   >();
   const [sortedDrop, setSortedDrop] = useState<{ scope: string; rowIds: string[]; beforeId: string | null }>();
   const [clipboardBusy, setClipboardBusy] = useState(false);
@@ -312,6 +316,20 @@ export function TableGrid({
     ? view.groupSettings ?? undefined
     : undefined;
   const scope = JSON.stringify([view.id, groupProperty?.id, groupSettings?.mode ?? 'exact']);
+  const canOpenEmptySubItems = !!outline && !!onAdd && !readOnly;
+  const subItemScope = (id: string) => JSON.stringify([view.id, id]);
+  const subItemsExpanded = ({ row, childCount }: SubItemEntry) => !outline?.collapsed.has(row.id) &&
+    (childCount > 0 || openedSubItems.has(subItemScope(row.id)));
+  const toggleSubItems = (entry: SubItemEntry) => {
+    const expanded = subItemsExpanded(entry), id = entry.row.id;
+    if (expanded !== !!outline?.collapsed.has(id)) outline?.toggle(id);
+    setOpenedSubItems((current) => {
+      const next = new Set(current), key = subItemScope(id);
+      if (expanded) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
   const groupIdentity = (key: string) => JSON.stringify([scope, key]);
   const isCollapsed = (key: string) => collapsed.includes(groupIdentity(key));
   const place = (row: DbRow, groupKey?: string): RowPlacement => ({
@@ -386,6 +404,28 @@ export function TableGrid({
     return drag?.scope === reorderScope ? placements[placementIndexes.get(drag.key) ?? -1] : undefined;
   };
   const draggedPlacements = () => (draggingRow.current?.keys ?? []).flatMap((key) => placements[placementIndexes.get(key) ?? -1] ?? []);
+  const hierarchyRows = outline && onReparentRows && !readOnly ? new Map(data.rows.map((row) => [row.id, row])) : undefined;
+  const parentMove = (parentRowId: string | null, beforeId: string | null): TableRowParentMove | undefined => {
+    if (!hierarchyRows) return;
+    const dragged = draggedPlacements(), selected = new Set(dragged.map(({ row }) => row.id));
+    const hasSelectedAncestor = (id?: string | null) => {
+      for (; id; id = hierarchyRows.get(id)?.parentRowId) if (selected.has(id)) return true;
+      return false;
+    };
+    if (!dragged.length || hasSelectedAncestor(parentRowId) || (beforeId !== null && selected.has(beforeId))) return;
+    const branchKeys = new Set(dragged.filter(({ row }) => !hasSelectedAncestor(row.parentRowId)).map(({ key }) => key));
+    return { parentRowId, beforeId, rowIds: placements.filter(({ key }) => branchKeys.has(key)).map(({ row }) => row.id) };
+  };
+  const parentMoveBeside = (target: RowPlacement, side: 'before' | 'after') => {
+    if (!hierarchyRows) return;
+    const dragged = draggedPlacements(), parentId = target.row.parentRowId ?? null;
+    if (!dragged.some(({ row }) => (row.parentRowId ?? null) !== parentId) || dragged.some(({ row }) => row.id === target.row.id)) return;
+    if (parentId && !outline?.entries.has(parentId)) return;
+    const selected = new Set(dragged.map(({ row }) => row.id));
+    const anchor = side === 'before' ? target : placements.slice((placementIndexes.get(target.key) ?? -1) + 1)
+      .find((placement) => siblingPlacement(target, placement) && !selected.has(placement.row.id));
+    return parentMove(parentId, anchor?.row.id ?? null);
+  };
   const reorderDrop = (source: RowPlacement, target: RowPlacement) => {
     const moving = draggedPlacements();
     if (moving.some(({ row }) => row.id === target.row.id)) return;
@@ -567,13 +607,13 @@ export function TableGrid({
         }),
       );
   };
-  const add = async (initialCells?: Record<string, DbValue>, groupKey?: string) => {
+  const add = async (initialCells?: Record<string, DbValue>, groupKey?: string, parentRowId?: string) => {
     if (!onAdd || addingLock.current) return;
     addingLock.current = true;
     setAdding(true);
     const previousInteraction = currentInteraction.current;
     try {
-      const row = await onAdd(initialCells);
+      const row = await onAdd(initialCells, parentRowId);
       if (row && currentInteraction.current === previousInteraction)
         setNewRow({ id: row.id, scope, groupKey });
     } finally {
@@ -951,32 +991,40 @@ export function TableGrid({
       data-table-row-insert={rowDrop?.kind === 'row' && rowDrop.key === key &&
         draggingRow.current?.scope === reorderScope ? rowDrop.side : undefined}
       onContextMenu={hasRowActions ? (event) => openTableRowMenu(event, placement) : undefined}
-      onDragOver={onReorderRow && !readOnly ? (event) => {
+      onDragOver={(onReorderRow || onReparentRows) && !readOnly ? (event) => {
         const moved = draggedPlacement();
-        if (!moved || !reorderDrop(moved, placement)) {
+        const rect = event.currentTarget.getBoundingClientRect();
+        const side = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+        if (!moved || (!parentMoveBeside(placement, side) && !reorderDrop(moved, placement))) {
           if (draggingRow.current && rowDrop?.kind === 'row') setRowDrop(undefined);
           return;
         }
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
-        const rect = event.currentTarget.getBoundingClientRect();
-        const side = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
         if (rowDrop?.kind !== 'row' || rowDrop.key !== key || rowDrop.side !== side)
           setRowDrop({ kind: 'row', key, side });
       } : undefined}
-      onDrop={onReorderRow && !readOnly ? (event) => {
+      onDrop={(onReorderRow || onReparentRows) && !readOnly ? (event) => {
         const moved = draggedPlacement();
         if (!moved || event.dataTransfer.getData(TABLE_ROW_DRAG) !== moved.key) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        const side = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+        const hierarchyMove = parentMoveBeside(placement, side);
+        if (hierarchyMove && onReparentRows) {
+          event.preventDefault();
+          clearRowDrag();
+          void onReparentRows(hierarchyMove).catch(() => undefined);
+          return;
+        }
         const plan = reorderDrop(moved, placement);
         if (!plan) return;
         event.preventDefault();
         clearRowDrag();
-        const rect = event.currentTarget.getBoundingClientRect();
-        movePlacement(moved, placement, event.clientY < rect.top + rect.height / 2 ? 'before' : 'after', plan.moving, plan.groupChange);
+        movePlacement(moved, placement, side, plan.moving, plan.groupChange);
       } : undefined}
     >
       {hasRowActions && <td role="presentation" className={rowHandleClass}>
-        {actions(row, !readOnly && (onReorderRow || canChangeRowGroup(placement)) ? dragHandle(placement) : undefined)}
+        {actions(row, !readOnly && (onReorderRow || onReparentRows || canChangeRowGroup(placement)) ? dragHandle(placement) : undefined)}
       </td>}
       {properties.map((property, columnIndex) => {
         const position = { placementKey: key, propertyId: property.id },
@@ -991,8 +1039,8 @@ export function TableGrid({
         const statusCheckbox = statusDisplay === 'checkbox';
         const value = rowValue(data, row, property);
         const entry = title ? outline?.entries.get(row.id) : undefined;
-        const expandable = !!entry?.childCount;
-        const expanded = !outline?.collapsed.has(row.id);
+        const expandable = !!entry && (entry.childCount > 0 || canOpenEmptySubItems);
+        const expanded = !!entry && subItemsExpanded(entry);
         const name = String(row.cells[property.id] ?? '') || t('common.untitled');
         const propertyColor = colors?.properties.has(property.id);
         const color = propertyColor ? colors?.properties.get(property.id) : colors?.row;
@@ -1081,7 +1129,7 @@ export function TableGrid({
               ) {
                 event.preventDefault();
                 event.stopPropagation();
-                if (expanded !== (event.key === 'ArrowRight')) outline?.toggle(row.id);
+                if (entry && expanded !== (event.key === 'ArrowRight')) toggleSubItems(entry);
                 return;
               }
               if (
@@ -1162,7 +1210,8 @@ export function TableGrid({
                   depth={entry.depth}
                   count={entry.childCount}
                   expanded={expanded}
-                  onToggle={() => outline.toggle(row.id)}
+                  allowEmpty={canOpenEmptySubItems}
+                  onToggle={() => toggleSubItems(entry)}
                 />
               )}
               {title && onOpenRow && (
@@ -1257,23 +1306,67 @@ export function TableGrid({
       <td className="qdb-table-spacer" />
     </tr>;
   };
-  const renderAddRow = (initialCells?: Record<string, DbValue>, groupKey?: string) =>
-    !readOnly &&
-    onAdd && (
-      <tr className="qdb-new-row">
+  const renderAddRow = (initialCells?: Record<string, DbValue>, groupKey?: string, parent?: RowPlacement) => {
+    if (readOnly || !onAdd) return null;
+    const depth = parent ? outline?.entries.get(parent.row.id)?.depth ?? 0 : undefined;
+    return (
+      <tr key={parent ? `add-child:${parent.key}` : undefined}
+        className={`qdb-new-row${parent ? ' qdb-new-subitem-row' : ''}`}
+        data-add-subitem-for={parent?.row.id}
+        data-subitem-drop={parent && rowDrop?.kind === 'sub-item' && rowDrop.key === parent.key || undefined}
+        onDragOver={parent && hierarchyRows ? (event) => {
+          if (!draggedPlacement() || !parentMove(parent.row.id, null)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'move';
+          if (rowDrop?.kind !== 'sub-item' || rowDrop.key !== parent.key) setRowDrop({ kind: 'sub-item', key: parent.key });
+        } : undefined}
+        onDragLeave={parent ? (event) => {
+          if (rowDrop?.kind === 'sub-item' && rowDrop.key === parent.key &&
+              (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))) setRowDrop(undefined);
+        } : undefined}
+        onDrop={parent && onReparentRows ? (event) => {
+          const moved = draggedPlacement();
+          if (!moved || event.dataTransfer.getData(TABLE_ROW_DRAG) !== moved.key) return;
+          const move = parentMove(parent.row.id, null);
+          if (!move) return;
+          event.preventDefault();
+          clearRowDrag();
+          void onReparentRows(move).catch(() => undefined);
+        } : undefined}>
         <td colSpan={columnCount}>
           <button
             type="button"
             className="qdb-add-row"
             disabled={adding}
-            onClick={() => void add(initialCells, groupKey)}
+            style={depth === undefined ? undefined : { marginInlineStart: rowHandleWidth + Math.min(depth + 1, 6) * 13 + 24 }}
+            onClick={() => void add(initialCells, groupKey, parent?.row.id)}
           >
             <Plus size={15} />
-            {t('dbx.newRow')}
+            {t(parent ? 'dbx.subItems.add' : 'dbx.newRow')}
           </button>
         </td>
       </tr>
     );
+  };
+  const renderPlacements = (section: RowPlacement[]) => {
+    if (!outline || !canOpenEmptySubItems) return section.map(renderRow);
+    const rendered: ReactNode[] = [];
+    const parents: Array<{ placement: RowPlacement; depth: number }> = [];
+    const closeBranches = (depth: number) => {
+      while (parents.length && parents[parents.length - 1]!.depth >= depth) {
+        const { placement } = parents.pop()!;
+        rendered.push(renderAddRow(undefined, placement.groupKey, placement));
+      }
+    };
+    for (const placement of section) {
+      const entry = outline.entries.get(placement.row.id);
+      closeBranches(entry?.depth ?? 0);
+      rendered.push(renderRow(placement));
+      if (entry && subItemsExpanded(entry)) parents.push({ placement, depth: entry.depth });
+    }
+    closeBranches(0);
+    return rendered;
+  };
   const renderSummary = (sectionRows: DbRow[]) =>
     hasSummary && (
       <tr className="qdb-summary-row">
@@ -1302,11 +1395,15 @@ export function TableGrid({
       </tr>
     );
   const visibleGroupCount = sortedGroups.filter(({ key }) => !isCollapsed(key)).length;
-  const rowCount = grouped && sortedGroups.length
+  const subItemAddCount = canOpenEmptySubItems ? placements.filter(({ row }) => {
+    const entry = outline?.entries.get(row.id);
+    return entry && subItemsExpanded(entry);
+  }).length : 0;
+  const rowCount = (grouped && sortedGroups.length
     ? placements.length +
       sortedGroups.length +
       visibleGroupCount * (1 + Number(!!onAdd && !readOnly) + Number(hasSummary))
-    : placements.length + 1 + Number(!!onAdd && !readOnly) + Number(grouped || hasSummary);
+    : placements.length + 1 + Number(!!onAdd && !readOnly) + Number(grouped || hasSummary)) + subItemAddCount;
   return (
     <>
     {sortedDrop?.scope === reorderScope && onReorderRow && !readOnly && (
@@ -1431,7 +1528,7 @@ export function TableGrid({
                   </td>
                 </tr>
                 {expanded && renderHeader(group.key)}
-                {expanded && group.placements.map(renderRow)}
+                {expanded && renderPlacements(group.placements)}
                 {expanded && (!group.bucket || initialCells) && renderAddRow(initialCells, group.key)}
                 {expanded && renderSummary(group.rows)}
               </tbody>
@@ -1444,7 +1541,7 @@ export function TableGrid({
                 <td colSpan={columnCount} className="qdb-empty">{t('dbx.group.noneVisible')}</td>
               </tr>
             )}
-            {placements.map(renderRow)}
+            {renderPlacements(placements)}
             {renderAddRow()}
           </tbody>
         )}

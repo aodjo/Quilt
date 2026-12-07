@@ -294,6 +294,10 @@
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+.qdb-subitem-toggle-empty { opacity: 0; }
+.qdb-table tr:hover .qdb-subitem-toggle-empty,
+.qdb-subitem-toggle-empty:focus-visible,
+.qdb-subitem-toggle-empty[aria-expanded='true'] { opacity: 1; }
 .qdb-view-link-status.qdb-history-error {
   border-color: var(--danger);
   color: var(--danger);
@@ -1151,6 +1155,9 @@
 .qdb-table tr[data-table-row-insert='after'] > td { box-shadow: inset 0 -2px var(--accent); }
 .qdb-table tbody[data-table-group-drop] > :is(.qdb-group-row, .qdb-new-row) > td {
   background-color: color-mix(in srgb, var(--accent) 12%, var(--bg-primary));
+}
+.qdb-table tr[data-subitem-drop] > td {
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 .qdb-value-cell,
 .qdb-title-cell {

@@ -193,6 +193,7 @@ function mutationIdentity(action: DbMutation) {
     case 'view.row.move': target = action.rowId ?? JSON.stringify(action.rowIds); break;
     case 'view.row.order': break;
     case 'view.row.groupMove': target = JSON.stringify(action.rowIds); break;
+    case 'view.row.parentMove': target = JSON.stringify(action.rowIds); break;
     case 'view.column.resize':
     case 'view.timeline.column.move':
     case 'view.timeline.column.aggregate': target = action.propertyId; break;
@@ -1439,6 +1440,8 @@ function DatabasePanel({
             : undefined
         }
         onReorderTableRow={canConfigure && !archivedOnly ? reorderTableRow : undefined}
+        onReparentTableRows={canConfigure && data.subItemsEnabled && !archivedOnly ? (move) =>
+          mutate({ type: 'view.row.parentMove', id: view.id, expectedRevision: data.revision, ...move }) : undefined}
         confirmTableReorderSorts={!!savedView?.sorts.length}
         onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
         onTimelineTableVisibility={

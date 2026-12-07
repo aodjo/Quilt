@@ -2002,7 +2002,7 @@ async function reorderLinkedTableRows(c: Context<AppEnv>) {
     const rowHistory = history && { ...history, changed: !!diff?.viewOrder, diff };
     if (!await commit(db, source, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), {
       linkedViewWrite: { id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId },
-      editorId: actorId, trackRowEdits: body.action.type === 'view.row.groupMove', rowHistory,
+      editorId: actorId, trackRowEdits: body.action.type === 'view.row.groupMove' || body.action.type === 'view.row.parentMove', rowHistory,
     })) {
       const previous = await previousResult();
       if (previous) return c.json({ success: true, rowHistory: previous });
@@ -3345,9 +3345,10 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
         children.push({ pageId: row.pageId, row, content: '', sourcePageId: original.pageId });
       }
     }
+    const movedRows = action.type === 'view.row.groupMove' || action.type === 'view.row.parentMove';
     const isBulk = action.type === 'row.bulkUpdate' || action.type === 'row.bulkDelete' ||
-      action.type === 'row.bulkDuplicate' || action.type === 'row.paste' || action.type === 'view.row.groupMove';
-    const trackRowEdits = action.type === 'view.row.groupMove' || (action.type.startsWith('row.') && action.type !== 'row.move' &&
+      action.type === 'row.bulkDuplicate' || action.type === 'row.paste' || movedRows;
+    const trackRowEdits = movedRows || (action.type.startsWith('row.') && action.type !== 'row.move' &&
       action.type !== 'row.delete' && action.type !== 'row.bulkDelete');
     let rowHistory: DatabaseCommitOptions['rowHistory'];
     if (historyIntent) {

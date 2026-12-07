@@ -47,7 +47,7 @@ import type { RunDatabaseRowButton } from './DatabaseButtonCell';
 import { useI18n } from '../../i18n';
 import './database.css';
 import './conditional-color.css';
-import { TableGrid, type ReorderTableRow, type TablePropertyComments, type TableRowDragHandle } from './TableGrid';
+import { TableGrid, type ReorderTableRow, type TablePropertyComments, type TableRowDragHandle, type TableRowParentMove } from './TableGrid';
 import { TimelineGrid } from './TimelineGrid';
 import { DatabaseChart, type ChartGroupVisibilityChange } from './DatabaseChart';
 import type { LinkedDestination } from './ChartDrilldown';
@@ -95,6 +95,7 @@ interface Props {
   onMoveTimelineRow?: (rowId: string, beforeId: string | null) => void;
   onMoveBoardRow?: (rowId: string, beforeId: string | null) => void;
   onReorderTableRow?: ReorderTableRow;
+  onReparentTableRows?: (move: TableRowParentMove) => Promise<unknown>;
   confirmTableReorderSorts?: boolean;
   onChangeGroups?: (axis: 'group' | 'subgroup', settings: DbGroupSettings) => void;
   onMoveTimelineColumn?: (propertyId: string, targetId: string, side: 'before' | 'after') => void;
@@ -103,7 +104,7 @@ interface Props {
   onSaveChartDrilldown?: (id: string, slice: DbChartSlice) => Promise<void>;
   chartDestinations?: LinkedDestination[];
   onSaveChartDrilldownToPage?: (id: string, pageId: string, slice: DbChartSlice) => Promise<void>;
-  onAdd?: (cells?: Record<string, DbValue>, mode?: 'inline' | 'page') => Promise<DbRow | undefined>;
+  onAdd?: (cells?: Record<string, DbValue>, mode?: 'inline' | 'page', options?: { parentRowId?: string }) => Promise<DbRow | undefined>;
   onProperty?: (property: DbProperty) => void;
   onAddProperty?: (anchor: HTMLElement) => void;
   onDelete?: (row: DbRow) => void;
@@ -245,6 +246,7 @@ export function DatabaseSurface({
   onMoveTimelineRow,
   onMoveBoardRow,
   onReorderTableRow,
+  onReparentTableRows,
   confirmTableReorderSorts,
   onChangeGroups,
   onMoveTimelineColumn,
@@ -750,6 +752,7 @@ export function DatabaseSurface({
         propertyIcon={propertyTypeIcon}
         actions={(row, dragHandle) => actions(row, true, true, dragHandle)}
         onReorderRow={onReorderTableRow}
+        onReparentRows={onReparentTableRows}
         confirmReorderSorts={confirmTableReorderSorts}
         columnActions={columnActions}
         onOpenRow={onOpenRow}
@@ -774,9 +777,9 @@ export function DatabaseSurface({
         onUpload={onUpload}
         onAdd={
           onAdd
-            ? async (cells) => {
+            ? async (cells, parentRowId) => {
                 setLimit((value) => Math.max(value, rows.length + 1));
-                return onAdd(cells, 'inline');
+                return onAdd(cells, 'inline', { parentRowId });
               }
             : undefined
         }

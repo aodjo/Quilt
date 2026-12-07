@@ -131,7 +131,7 @@ export function LinkedDatabaseBlock({
     ? JSON.stringify([workspaceId.current, sourceId, actorId]) : undefined;
   const history = useDatabaseRowHistory(historyKey, (action) => {
     if (!sourceId) return Promise.reject(new DOMException('Database changed', 'AbortError'));
-    if (result && isDatabaseTableRowOrderMutation(action) && action.historyId) {
+    if (result && isDatabaseTableRowOrderMutation(action) && (action.historyId || action.type === 'view.row.parentMove')) {
       return api.moveLinkedTableRows(action, result.viewRevision).then(({ rowHistory }) => ({ ...result.data, rowHistory }));
     }
     return api.mutateDatabase(sourceId, action, workspaceId.current);
@@ -607,6 +607,16 @@ export function LinkedDatabaseBlock({
             : undefined
         }
         onReorderTableRow={!readOnly && result.canConfigure ? reorderLinkedRow : undefined}
+        onReparentTableRows={canEditHierarchy && canConfigure ? async (move) => {
+          setError('');
+          try {
+            await mutate({ type: 'view.row.parentMove', id: linkId, expectedRevision: data.revision, ...move });
+          } catch (cause) {
+            setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
+          } finally {
+            await refresh.current();
+          }
+        } : undefined}
         confirmTableReorderSorts={!!sharedView.sorts.length}
         onDependencyChange={
           canEdit && data.dependencies

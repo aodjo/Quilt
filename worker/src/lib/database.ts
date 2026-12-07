@@ -3546,6 +3546,40 @@ export function applyDatabaseMutation(
       data.views[data.views.indexOf(target)] = updated;
       break;
     }
+    case 'view.row.parentMove': {
+      const target = findView(action.id);
+      if (target.type !== 'table' || !data.subItemsEnabled) fail('A table with sub-items is required');
+      if (data.revision !== action.expectedRevision)
+        throw new DatabaseTableRowGroupMoveConflictError('The database changed. Refresh before moving the rows.');
+      const rowIds = normalizeBulkDatabaseRowIds(action.rowIds), selected = new Set(rowIds);
+      const parent = action.parentRowId === null ? undefined : findRow(action.parentRowId);
+      const before = action.beforeId === null ? undefined : findRow(action.beforeId);
+      if (before && (before.parentRowId !== parent?.id || selected.has(before.id))) fail('Invalid row placement');
+      const byId = new Map(data.rows.map((row) => [row.id, row]));
+      for (let ancestor = parent; ancestor; ancestor = ancestor.parentRowId ? byId.get(ancestor.parentRowId) : undefined)
+        if (selected.has(ancestor.id)) fail('A row cannot become its own descendant');
+      let changed = false;
+      for (const rowId of rowIds) {
+        const row = byId.get(rowId) ?? fail('Row not found');
+        if (row.parentRowId === parent?.id) continue;
+        if (parent) row.parentRowId = parent.id;
+        else delete row.parentRowId;
+        row.updatedAt = stamp;
+        if (actorId) row.updatedBy = actorId;
+        changed = true;
+      }
+      if (!target.sorts.length) {
+        const order = [...new Set([...(target.rowOrder ?? []), ...byId.keys()])];
+        const stationary = order.filter((key) => !selected.has(key));
+        stationary.splice(before ? stationary.indexOf(before.id) : stationary.length, 0, ...rowIds);
+        if (!stationary.every((key, index) => key === order[index])) {
+          target.rowOrder = stationary;
+          changed = true;
+        }
+      }
+      if (!changed) return data;
+      break;
+    }
     case 'view.row.order': {
       const target = findView(action.id);
       if (target.type !== 'table') fail('Table view required');
