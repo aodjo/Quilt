@@ -278,16 +278,31 @@ try {
   const newPropertyName = addPropertyPicker.getByRole('textbox', { name: t('dbx.property.name'), exact: true });
   await newPropertyName.waitFor();
   assert.equal(await newPropertyName.evaluate((input) => input === document.activeElement), true);
-  assert.equal(await addPropertyPicker.locator('[data-property-type]').count(), 21);
+  const expectedPickerTypes = [
+    ['text', 'text-align-start'], ['number', 'hash'],
+    ['select', 'circle-chevron-down'], ['multi_select', 'list'],
+    ['status', 'loader'], ['date', 'calendar-days'],
+    ['person', 'users-round'], ['file', 'paperclip'],
+    ['checkbox', 'square-check'], ['url', 'link-2'],
+    ['phone_number', 'phone'], ['email', 'at-sign'],
+    ['relation', 'arrow-up-right'], ['rollup', 'layers'],
+    ['formula', 'sigma'], ['button', 'mouse-pointer-click'],
+    ['unique_id', 'list-ordered'], ['place', 'map-pin'],
+    ['created_time', 'calendar-clock'], ['last_edited_time', 'history'],
+    ['created_by', 'user-round-plus'], ['last_edited_by', 'user-round-pen'],
+  ] as const;
+  const pickerOptions = addPropertyPicker.locator('button[data-property-type]:enabled');
+  assert.deepEqual(
+    await pickerOptions.evaluateAll((options) => options.map((option) => option.getAttribute('data-property-type'))),
+    expectedPickerTypes.map(([type]) => type),
+  );
   const pickerTypeIcons = addPropertyPicker.locator('[data-property-type] .qdb-property-type-icon > svg');
   const iconShapes = await pickerTypeIcons.evaluateAll((icons) => icons.map((icon) => icon.innerHTML));
-  assert.equal(new Set(iconShapes).size, 21, 'Each property type should have a distinct icon');
-  for (const [type, icon] of [
-    ['file', 'paperclip'], ['url', 'link-2'], ['phone_number', 'phone'], ['email', 'at-sign'],
-    ['rollup', 'layers'], ['formula', 'sigma'], ['button', 'mouse-pointer-click'],
-    ['created_by', 'user-round-plus'], ['last_edited_by', 'user-round-pen'],
-  ]) {
-    assert.equal(await addPropertyPicker.locator(`[data-property-type="${type}"] svg.lucide-${icon}`).count(), 1, type);
+  assert.equal(new Set(iconShapes).size, expectedPickerTypes.length, 'Each property type should have a distinct icon');
+  for (const [type, icon] of expectedPickerTypes) {
+    const option = addPropertyPicker.getByRole('button', { name: t(`dbx.property.type.${type}`), exact: true });
+    assert.equal(await option.getAttribute('data-property-type'), type);
+    assert.equal(await option.locator(`svg.lucide-${icon}[aria-hidden="true"]`).count(), 1, type);
   }
   await newPropertyName.fill('설명');
   const textType = addPropertyPicker.locator('[data-property-type="text"]');
@@ -300,8 +315,17 @@ try {
   await addPropertyPicker.screenshot({ path: join(root, '.playwright-mcp/database-property-picker-light.png') });
   await addPropertyPicker.getByRole('button', { name: t('dbx.header.searchTypes'), exact: true }).click();
   const typeSearch = addPropertyPicker.getByRole('searchbox', { name: t('dbx.header.searchTypes'), exact: true });
+  for (const query of ['장소', 'place']) {
+    await typeSearch.fill(query);
+    assert.equal(await pickerOptions.count(), 1);
+    const place = addPropertyPicker.getByRole('button', { name: '장소', exact: true });
+    assert.equal(await place.getAttribute('data-property-type'), 'place');
+    await typeSearch.press('ArrowDown');
+    assert.equal(await place.evaluate((option) => option === document.activeElement), true);
+    await typeSearch.focus();
+  }
   await typeSearch.fill(t('dbx.property.type.text'));
-  assert.equal(await addPropertyPicker.locator('[data-property-type]').count(), 1);
+  assert.equal(await pickerOptions.count(), 1);
   assert.equal(await newPropertyName.inputValue(), '설명');
   await typeSearch.press('Enter');
   await addPropertyPicker.waitFor({ state: 'hidden' });
