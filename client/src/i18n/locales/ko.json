@@ -1729,7 +1729,7 @@
   "dbx.cell.unavailableRelation": "접근할 수 없는 페이지",
   "dbx.cell.relationSearch": "연결된 페이지 검색",
   "dbx.cell.relationConnectOrCreate": "페이지 연결 또는 생성",
-  "dbx.cell.relationCreate": "{name} 페이지 생성",
+  "dbx.cell.relationCreate": "새 {name} 페이지 생성",
   "dbx.cell.relationCreateFailed": "연결할 페이지를 생성하지 못했습니다.",
   "dbx.cell.relationSelected": "선택함",
   "dbx.cell.relationReplace": "선택 변경",

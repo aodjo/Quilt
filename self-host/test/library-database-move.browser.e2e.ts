@@ -3313,11 +3313,14 @@ try {
 
   stage = 'creating and linking a native relation page while keeping the picker open';
   const relationCreateApi = `${relationPickerApi}/row/${relationPickerItem}/relation/${relationPickerProperty.id}/create`;
-  const createOption = (name: string) => relationDialog.getByRole('option', { name: `${name} 페이지 생성`, exact: true });
+  const createOption = (name: string) => relationDialog.getByRole('option', { name: `새 ${name} 페이지 생성`, exact: true });
   const firstCreatedTitle = '선택기에서 만든 첫 연결 페이지';
   const firstSourceUrl = page.url();
   let interruptedRequest: unknown;
   let interruptedRowId: string | undefined;
+  await relationSearch.fill(alphaRelation.title);
+  await relationDialog.getByRole('option').filter({ has: page.getByText(alphaRelation.title, { exact: true }) }).waitFor();
+  await createOption(alphaRelation.title).waitFor();
   await page.route(`**${relationCreateApi}`, async (route) => {
     interruptedRequest = route.request().postDataJSON();
     const saved = await route.fetch();
