@@ -1,6 +1,9 @@
 import { structureLockedFor } from '../lib/database';
+import { databaseRowValue } from '../lib/database-chart';
+import { databaseGroupMembers } from '../lib/database-grouping';
 import { linkedViewForCurrentSchema } from '../lib/database-linked';
 import type { DatabaseRowViewPlacement } from '../lib/database-row-move-types';
+import { databaseRowTransferGroup } from '../lib/database-row-transfer-group';
 import { databaseRowTransferTitleFilter, databaseRowTransferTitleMatches } from '../lib/database-row-transfer-title';
 import type { DbData, DbRow, DbView } from '../lib/database-types';
 import type { DatabaseSnapshot } from './database-row-move';
@@ -65,12 +68,20 @@ async function readPlacement(
   const saved = linked ? JSON.parse(linked.viewJson) as DbView : target.data.views.find(({ id }) => id === request.viewId);
   if (!saved || saved.id !== request.viewId || saved.type !== 'table') return;
   const view = linked ? linkedViewForCurrentSchema(saved, target.data) : saved;
+  const requestedGroup = 'rowId' in request ? request.group : undefined;
+  if (view.groupBy || requestedGroup) {
+    const property = databaseRowTransferGroup(target.data, view);
+    if (!row || !requestedGroup || property?.id !== requestedGroup.propertyId ||
+      view.groupSettings?.hidden?.includes(requestedGroup.key) ||
+      !databaseGroupMembers(property, databaseRowValue(target.data, row, property))
+        .some(({ key }) => key === requestedGroup.key)) return;
+  }
   const titleContains = databaseRowTransferTitleFilter(target.data, view);
   const requestedTitleContains = 'rowId' in request ? request.titleContains : undefined;
   const titlePropertyId = titleContains ? target.data.schema.properties.find(({ type }) => type === 'title')?.id : undefined;
   if ((request.position === 'last' && (view.sorts.length || view.filters.length)) || (view.filters.length && !titleContains) ||
     requestedTitleContains !== titleContains || view.chartSlices?.length ||
-    view.groupBy || view.subGroupBy || view.subItemsFilter === 'children') return;
+    view.subGroupBy || view.subItemsFilter === 'children') return;
   if (titleContains && (!row || !titlePropertyId ||
     !databaseRowTransferTitleMatches(page?.title ?? String(row.cells[titlePropertyId] ?? ''), titleContains))) return;
 
@@ -82,7 +93,7 @@ async function readPlacement(
     .bind(...(anchorValues && page ? [...anchorValues, page.createdAt, ...(titleContains ? [page.title] : [])] : []),
       ...(linkedGuard?.values ?? []))] : [];
 
-  return { anchor, linked, linkedHost, preconditions, saved, view, titleContains, titlePropertyId };
+  return { anchor, linked, linkedHost, preconditions, saved, view, titleContains, titlePropertyId, requestedGroup };
 }
 
 function placementWrite(
@@ -121,7 +132,7 @@ export async function planDatabaseRowViewPlacement(
   if (placement.position === 'last' && target.data.rows.length) return;
   const current = await readPlacement(db, context, placement, expected);
   if (!current) return;
-  const { view, saved, linked, linkedHost, anchor, titleContains, titlePropertyId } = current;
+  const { view, saved, linked, linkedHost, anchor, titleContains, titlePropertyId, requestedGroup } = current;
   // Descendants that come along with a row have no independently targeted drop.
   if (titleContains && added.some(({ parentRowId }) => parentRowId)) return;
   const incoming = titleContains && titlePropertyId ? added.map((row) => {
@@ -133,7 +144,11 @@ export async function planDatabaseRowViewPlacement(
     const title = String(row.cells[titlePropertyId] ?? '');
     return title.length > 1000 || !databaseRowTransferTitleMatches(title, titleContains);
   })) return;
-  const result = planLibraryDatabasePlacement(data, incoming, placement, view, stamp, new Map());
+  // The drop targets a position in the view without rewriting the transferred group value.
+  const result = requestedGroup && 'rowId' in placement
+    ? planLibraryDatabasePlacement(data, incoming, { ...placement, group: undefined },
+      { ...view, groupBy: undefined, groupSettings: undefined }, stamp, new Map())
+    : planLibraryDatabasePlacement(data, incoming, placement, view, stamp, new Map());
   if (!result?.view.rowOrder) return;
   const rows = linked ? [...data.rows, ...incoming] : result.rows;
   const snapshot: StoredDatabaseRowViewPlacement = {
