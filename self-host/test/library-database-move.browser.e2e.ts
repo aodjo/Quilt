@@ -634,9 +634,16 @@ try {
   await saveBody(timelineBarDoc, timelineBarBody);
   await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
   const timelineChart = page.locator('.qdb-timeline-chart');
+  const timelineScroll = page.locator('.qdb-timeline-scroll');
+  const chartGeometry = () => timelineScroll.evaluate((element) => ({
+    left: element.scrollLeft,
+    visible: element.clientWidth - (element.querySelector('.qdb-timeline-table')?.clientWidth ?? 0),
+  }));
   const timelineTrack = (id: string) => timelineChart.locator(`.qdb-timeline-row[data-row-id="${id}"] .qdb-timeline-track`);
+  const bar = timelineTrack(timelineAnchorId).locator('.qdb-timeline-bar');
+  await bar.waitFor();
   const emptyTimelineGroup = timelineChart.locator(`.qdb-timeline-group[data-group-key='${groupKey('drop-ready')}']`);
-  const groupTimelineResponse = await dragDocumentTo(timelineGroupDoc, emptyTimelineGroup);
+  const groupTimelineResponse = await dragDocumentTo(timelineGroupDoc, emptyTimelineGroup, undefined, (await chartGeometry()).left + 36);
   assert.deepEqual(groupTimelineResponse.request().postDataJSON(), {
     ids: [timelineGroupDoc.id], destination: { kind: 'database', databaseId: timelineDatabase.id },
     placement: { viewId: timelineViewId, position: 'last', group: { propertyId: status.id, key: groupKey('drop-ready') } },
@@ -646,7 +653,6 @@ try {
   assert.ok(timelineGroupRow);
   await timelineTrack(timelineGroupRow.rowId).getByText('날짜 없음', { exact: true }).waitFor();
 
-  const bar = timelineTrack(timelineAnchorId).locator('.qdb-timeline-bar');
   await bar.waitFor();
   const track = timelineTrack(timelineAnchorId);
   const [trackBounds, barBounds] = await Promise.all([track.boundingBox(), bar.boundingBox()]);
@@ -706,9 +712,12 @@ try {
   const openedTimelineRow = (await request<DbData>(timelineApi)).rows.find(({ id }) => id === timelineBarRow.rowId);
   assert.equal(openedTimelineRow?.cells[timelineStart.id] ?? null, null);
 
-  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00+09:00'));
+  await page.clock.setFixedTime(new Date('2026-12-07T12:30:00+09:00'));
   await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
-  await page.locator('.qdb-timeline-scroll').evaluate((element) => { element.style.width = '730px'; });
+  await timelineScroll.evaluate((element) => {
+    element.style.width = '730px';
+    return new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
   const scheduleTimelineRow = async (document: Page, id: string) => {
     const [response] = await Promise.all([
       page.waitForResponse((entry) => new URL(entry.url()).pathname === `${timelineApi}/mutate` &&
@@ -722,6 +731,13 @@ try {
     return scheduled.cells;
   };
 
+  const beforeTimelineAdvance = await chartGeometry();
+  await page.getByRole('button', { name: '다음 기간', exact: true }).click();
+  const afterTimelineAdvance = await chartGeometry();
+  assert.ok(Math.abs(afterTimelineAdvance.left - beforeTimelineAdvance.left - beforeTimelineAdvance.visible / 2) < 2,
+    `advance geometry: ${JSON.stringify({ beforeTimelineAdvance, afterTimelineAdvance })}`);
+  await page.getByRole('button', { name: '이전 기간', exact: true }).click();
+  assert.ok(Math.abs((await chartGeometry()).left - beforeTimelineAdvance.left) < 2);
   await page.getByRole('button', { name: '다음 기간', exact: true }).click();
   await timelineTrigger(3).click();
   await timelineSearch.fill('빈 트랙');
@@ -729,7 +745,7 @@ try {
   assert.equal(await timelinePicker.getByRole('listitem').count(), 1);
   const scheduledWeek = await scheduleTimelineRow(timelineTrackDoc, timelineTrackRow.rowId);
   assert.equal(scheduledWeek[status.id], 'drop-active');
-  assert.equal(scheduledWeek[timelineStart.id], '2026-12-16');
+  assert.equal(scheduledWeek[timelineStart.id], '2026-12-08');
   assert.equal(scheduledWeek[timelineEnd.id] ?? null, null);
   await timelineTrack(timelineTrackRow.rowId).locator('.qdb-timeline-bar').waitFor();
   await timelineTrigger(2).waitFor();
@@ -761,7 +777,7 @@ try {
   await page.locator('.qdb-timeline-controls').getByRole('button', { name: '오늘', exact: true }).click();
   await timelineTrigger(1).click();
   const scheduledDay = await scheduleTimelineRow(timelineBarDoc, timelineBarRow.rowId);
-  assert.equal(scheduledDay[timelineStart.id], '2026-12-07T09:30/2026-12-07T12:30');
+  assert.equal(scheduledDay[timelineStart.id], '2026-12-07T10:30/2026-12-07T13:30');
   assert.equal(scheduledDay[timelineEnd.id] ?? null, null);
   await timelinePicker.getByRole('status').getByText('표시할 항목이 없습니다.', { exact: true }).waitFor();
   await timelineSearch.press('Escape');

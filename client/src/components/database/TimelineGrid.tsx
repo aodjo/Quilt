@@ -86,48 +86,36 @@ function changeDates(start: string, end: string, mode: EditMode, delta: number) 
   return { start: nextStart, end: nextEnd };
 }
 
+const ZOOM_PIXELS_PER_DAY = {
+  hours: 7000, day: 1250, week: 180, biweek: 80, month: 40, quarter: 12, year: 5, fiveYears: 1,
+};
+const AXIS_BUFFER = 4200;
+
 function timelineWindow(anchor: number, scale: Scale) {
-  const date = new Date(anchor);
-  const day = Math.floor(anchor / DAY) * DAY;
-  if (scale === 'hours') {
-    const start = Math.floor(anchor / (6 * HOUR)) * (6 * HOUR);
-    return Array.from({ length: 25 }, (_, index) => start + index * QUARTER_HOUR);
+  const pixelsPerDay = ZOOM_PIXELS_PER_DAY[scale];
+  const radius = (AXIS_BUFFER / pixelsPerDay) * DAY;
+  const limit = anchor + radius;
+  const date = new Date(anchor - radius);
+  const ticks: number[] = [];
+  if (scale === 'quarter' || scale === 'year' || scale === 'fiveYears') {
+    date.setUTCDate(1);
+    date.setUTCHours(0, 0, 0, 0);
+    if (scale === 'fiveYears') date.setUTCMonth(0);
+    while (date.getTime() < limit) {
+      ticks.push(date.getTime());
+      date.setUTCMonth(date.getUTCMonth() + (scale === 'fiveYears' ? 12 : 1));
+    }
+    ticks.push(date.getTime());
+  } else {
+    const step = scale === 'hours' ? QUARTER_HOUR : scale === 'day' ? HOUR : DAY;
+    let time = Math.floor(date.getTime() / step) * step;
+    while (time < limit) {
+      ticks.push(time);
+      time += step;
+    }
+    ticks.push(time);
   }
-  if (scale === 'biweek') {
-    const monday = 4 * DAY;
-    const start = monday + Math.floor((day - monday) / (14 * DAY)) * (14 * DAY);
-    return Array.from({ length: 15 }, (_, index) => start + index * DAY);
-  }
-  if (scale === 'day' || scale === 'week') {
-    const start = scale === 'day' ? day : day - ((date.getUTCDay() + 6) % 7) * DAY;
-    const count = scale === 'day' ? 24 : 7;
-    const step = scale === 'day' ? HOUR : DAY;
-    return Array.from({ length: count + 1 }, (_, index) => start + index * step);
-  }
-  date.setUTCDate(1);
-  date.setUTCHours(0, 0, 0, 0);
-  if (scale === 'month') {
-    const start = date.getTime();
-    date.setUTCMonth(date.getUTCMonth() + 1);
-    const days = (date.getTime() - start) / DAY;
-    return Array.from({ length: days + 1 }, (_, index) => start + index * DAY);
-  }
-  if (scale === 'fiveYears') {
-    const year = date.getUTCFullYear();
-    date.setUTCFullYear(year - (year % 5), 0);
-    return Array.from({ length: 6 }, () => {
-      const tick = date.getTime();
-      date.setUTCFullYear(date.getUTCFullYear() + 1);
-      return tick;
-    });
-  }
-  const month = date.getUTCMonth();
-  date.setUTCMonth(scale === 'year' ? 0 : month - (month % 3));
-  return Array.from({ length: scale === 'year' ? 13 : 4 }, () => {
-    const tick = date.getTime();
-    date.setUTCMonth(date.getUTCMonth() + 1);
-    return tick;
-  });
+  return ticks;
 }
 
 function initialScheduleRange(scale: Scale, position: number, first: number, last: number) {
@@ -199,10 +187,7 @@ export function TimelineGrid({
   onDependencyChange,
 }: Props) {
   const { t, locale } = useI18n();
-  const [period, setPeriod] = useState(() => ({
-    anchor: localCoordinate(new Date()),
-    focus: false,
-  }));
+  const [axisAnchor, setAxisAnchor] = useState(() => localCoordinate(new Date()));
   const [scale, setScale] = useState<Scale>('week');
   const [localTableVisibility, setLocalTableVisibility] = useState<boolean>();
   const [extraRows, setExtraRows] = useState({ limit: 0, extra: 0 });
@@ -224,6 +209,9 @@ export function TimelineGrid({
   const [draft, setDraft] = useState<{ placementId: string; start: string; end: string }>();
   const scroll = useRef<HTMLDivElement>(null);
   const chart = useRef<HTMLDivElement>(null);
+  const centerTime = useRef(axisAnchor);
+  const requestedCenter = useRef<number>(undefined);
+  const measuredWindow = useRef<{ first: number; last: number; visibleWidth: number }>(undefined);
   const canEditDependencies = !!data.dependencies && !!onDependencyChange;
   const dependency = useTimelineDependencies(
     chart,
@@ -243,7 +231,7 @@ export function TimelineGrid({
   const endProperty = data.schema.properties.find(
     (property) => property.id === view.timelineEndProperty && property.id !== startProperty?.id,
   );
-  const ticks = timelineWindow(period.anchor, scale);
+  const ticks = timelineWindow(axisAnchor, scale);
   const first = ticks[0];
   const last = ticks[ticks.length - 1];
   const percentage = (time: number) => ((time - first) / (last - first)) * 100;
@@ -277,7 +265,6 @@ export function TimelineGrid({
     day: 'numeric',
     year: 'numeric',
   });
-  const heading = dateFormat.formatRange(new Date(first), new Date(last - HOUR));
   const positions = rows.map((row) => {
     const [start, rangeEnd] = splitDatabaseDate(
       startProperty && rowValue(data, row, startProperty),
@@ -535,7 +522,27 @@ export function TimelineGrid({
         side: previous ? 'before' : 'after',
       });
   };
-  const minWidth = Math.max(560, (ticks.length - 1) * 40);
+  const minWidth = Math.round(((last - first) / DAY) * ZOOM_PIXELS_PER_DAY[scale]);
+  const focusTime = (time: number) => {
+    const container = scroll.current;
+    if (container && viewport && time > first && time < last) {
+      const offset = ((time - first) / (last - first)) * viewport.width;
+      const visibleWidth = viewport.right - viewport.left;
+      if (offset >= visibleWidth / 2 && offset <= viewport.width - visibleWidth / 2) {
+        container.scrollLeft = offset - visibleWidth / 2;
+        return;
+      }
+    }
+    requestedCenter.current = time;
+    setAxisAnchor(time);
+  };
+  const moveViewport = (direction: number) => {
+    const container = scroll.current;
+    if (!container) return;
+    const tableWidth = container.querySelector('.qdb-timeline-table')?.clientWidth ?? 0;
+    const visibleWidth = container.clientWidth - tableWidth;
+    container.scrollLeft += direction * (visibleWidth / 2);
+  };
   useLayoutEffect(() => {
     const container = scroll.current;
     const axis = container?.querySelector('.qdb-timeline-axis');
@@ -543,13 +550,30 @@ export function TimelineGrid({
     if (!container || !axis) return;
     const measure = () => {
       const width = axis.clientWidth;
+      const visibleWidth = Math.min(width, Math.max(0, container.clientWidth - (table?.clientWidth ?? 0)));
+      if (!width || !visibleWidth) return;
+      const previous = measuredWindow.current;
+      if (!previous || requestedCenter.current !== undefined || previous.first !== first ||
+          previous.last !== last || previous.visibleWidth !== visibleWidth) {
+        const time = requestedCenter.current ?? centerTime.current;
+        container.scrollLeft = ((time - first) / (last - first)) * width - visibleWidth / 2;
+        measuredWindow.current = { first, last, visibleWidth };
+        requestedCenter.current = undefined;
+      }
       const left = Math.max(0, container.scrollLeft);
-      const right = Math.min(width, left + container.clientWidth - (table?.clientWidth ?? 0));
+      const right = Math.min(width, left + visibleWidth);
+      centerTime.current = first + ((left + right) / (2 * width)) * (last - first);
       setViewport((previous) =>
         previous?.left === left && previous.right === right && previous.width === width
           ? previous
           : { left, right, width },
       );
+      if (!pointer.current && requestedCenter.current === undefined &&
+          Math.min(left, width - right) < visibleWidth &&
+          width > visibleWidth * 4 && Math.abs(centerTime.current - axisAnchor) > (last - first) / 4) {
+        requestedCenter.current = centerTime.current;
+        setAxisAnchor(centerTime.current);
+      }
     };
     const observer = new ResizeObserver(measure);
     observer.observe(container);
@@ -561,20 +585,11 @@ export function TimelineGrid({
       observer.disconnect();
       container.removeEventListener('scroll', measure);
     };
-  }, [showTable, minWidth, tableWidth]);
-  useLayoutEffect(() => {
-    const container = scroll.current;
-    const axis = container?.querySelector('.qdb-timeline-axis');
-    if (!container || !axis) return;
-    const listWidth = container.querySelector('.qdb-timeline-table')?.clientWidth ?? 0;
-    const offset = (period.anchor - first) / (last - first);
-    container.scrollLeft = period.focus
-      ? Math.max(0, axis.clientWidth * offset - (container.clientWidth - listWidth) / 2)
-      : 0;
-  }, [period, first, last]);
+  }, [axisAnchor, first, last, showTable, tableWidth]);
   const axisWidth = viewport?.width || minWidth;
   const visibleStart = viewport ? first + (viewport.left / axisWidth) * (last - first) : first;
   const visibleEnd = viewport ? first + (viewport.right / axisWidth) * (last - first) : last;
+  const heading = dateFormat.formatRange(new Date(visibleStart), new Date(visibleEnd - 1));
   const undated = startProperty ? summaryRows.filter((row) => !splitDatabaseDate(rowValue(data, row, startProperty))[0]) : [];
   const scheduleRow = onScheduleRow && startProperty?.type === 'date' && (!endProperty || endProperty.type === 'date')
     ? (row: DbRow) => {
@@ -665,20 +680,20 @@ export function TimelineGrid({
         <button
           type="button"
           aria-label={t('dbx.timeline.previous')}
-          onClick={() => setPeriod({ anchor: first - 1, focus: false })}
+          onClick={() => moveViewport(-1)}
         >
           <ChevronLeft size={16} />
         </button>
         <button
           type="button"
-          onClick={() => setPeriod({ anchor: localCoordinate(new Date()), focus: true })}
+          onClick={() => focusTime(localCoordinate(new Date()))}
         >
           {t('dbx.today')}
         </button>
         <button
           type="button"
           aria-label={t('dbx.timeline.next')}
-          onClick={() => setPeriod({ anchor: last, focus: false })}
+          onClick={() => moveViewport(1)}
         >
           <ChevronRight size={16} />
         </button>
@@ -912,7 +927,7 @@ export function TimelineGrid({
                           }
                           type="button"
                           aria-label={t('dbx.timeline.jump', { title })}
-                          onClick={() => setPeriod({ anchor: from, focus: true })}
+                          onClick={() => focusTime(from)}
                         >
                           {past ? <ChevronLeft size={15} /> : <ChevronRight size={15} />}
                           <span>{title}</span>

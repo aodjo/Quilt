@@ -7938,9 +7938,11 @@ try {
   await timeline.getByRole('button', { name: t('dbx.today'), exact: true }).click();
   const currentPeriod = await timeline.locator('.qdb-timeline-controls strong').innerText();
   await timeline.getByRole('button', { name: t('dbx.timeline.next'), exact: true }).click();
-  assert.notEqual(await timeline.locator('.qdb-timeline-controls strong').innerText(), currentPeriod);
+  await page.waitForFunction((period) => document.querySelector('.qdb-timeline-controls strong')?.textContent !== period,
+    currentPeriod);
   await timeline.getByRole('button', { name: t('dbx.today'), exact: true }).click();
-  assert.equal(await timeline.locator('.qdb-timeline-controls strong').innerText(), currentPeriod);
+  await page.waitForFunction((period) => document.querySelector('.qdb-timeline-controls strong')?.textContent === period,
+    currentPeriod);
   await showAlpha();
 
   await page.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
@@ -7954,13 +7956,12 @@ try {
   await chooseScale.selectOption('month');
   const bar = await showAlpha();
   const rectangle = (await bar.boundingBox())!;
-  const trackWidth = (await timelineAlpha.locator('.qdb-timeline-track').boundingBox())!.width;
-  const daysInMonth = new Date(Number(due.slice(0, 4)), Number(due.slice(5, 7)), 0).getDate();
+  const dayWidth = (await timeline.locator('.qdb-timeline-axis span').first().boundingBox())!.width;
   const x = rectangle.x + rectangle.width / 2;
   const y = rectangle.y + rectangle.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + trackWidth / daysInMonth, y, { steps: 5 });
+  await page.mouse.move(x + dayWidth, y, { steps: 5 });
   await page.mouse.up();
   await poll(
     (data) => {
@@ -8152,8 +8153,8 @@ try {
   stage = 'timeline dependency date propagation';
   const shifted = await dependencyAction('row.update', async () => {
     const from = center((await predecessorBar.boundingBox())!);
-    const trackWidth = (await dependencyRow('predecessor').locator('.qdb-timeline-track').boundingBox())!.width;
-    await mouseDrag(from, { x: from.x + (trackWidth * 3) / daysInMonth, y: from.y });
+    const dayWidth = (await dependencyTimeline.locator('.qdb-timeline-axis span').first().boundingBox())!.width;
+    await mouseDrag(from, { x: from.x + dayWidth * 3, y: from.y });
   });
   assert.deepEqual(shifted.rows.find((entry) => entry.id === 'predecessor')?.cells, {
     title: '자료 준비', start: dependencyDate(14), finish: dependencyDate(15),
