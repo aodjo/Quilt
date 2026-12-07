@@ -713,6 +713,69 @@ try {
   await page.getByText(listNestedBody, { exact: true }).waitFor();
   console.log('Verified list row edges retain placement and grouping, while center drops nest the original document.');
 
+  stage = 'assigning a sidebar document to an empty calendar date';
+  const calendarDatabase = await makePage('달력 날짜에 문서를 옮길 데이터베이스', { type: 'database' });
+  const calendarApi = `/api/database/${calendarDatabase.id}`;
+  const calendarViewId = 'import-calendar';
+  const previousDateId = 'old-calendar-date';
+  const activeDateId = 'calendar-date';
+  for (const [id, name] of [[previousDateId, '이전 날짜 속성'], [activeDateId, '달력 날짜 속성']]) {
+    await request(`${calendarApi}/mutate`, 'POST', { type: 'property.add', property: { id, name, type: 'date' } });
+  }
+  await request(`${calendarApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: 'undated-calendar-row', cells: { title: '날짜 없는 항목' }, createdAt: now, updatedAt: now,
+  } });
+  await request(`${calendarApi}/mutate`, 'POST', { type: 'view.add', view: {
+    id: calendarViewId, name: '문서 이동 달력', type: 'calendar', dateProperty: previousDateId, filters: [], sorts: [],
+  } });
+  const calendarDocument = await makePage('달력의 빈 날짜 칸에 놓을 문서');
+  const calendarBody = '달력에 옮겨도 유지되는 원래 문서 본문';
+  await saveBody(calendarDocument, calendarBody);
+  await request(`${calendarApi}/mutate`, 'POST', { type: 'view.update', id: calendarViewId, patch: { dateProperty: activeDateId } });
+  const beforeCalendar = await request<DbData>(calendarApi);
+  const calendarMovePayload = {
+    ids: [calendarDocument.id], destination: { kind: 'database', databaseId: calendarDatabase.id },
+  };
+  const calendarPlacement = { position: 'calendarDate', viewId: calendarViewId, propertyId: activeDateId };
+  const tryCalendarDrop = (propertyId: string, date: string) => owner.request.post(`${origin}/api/library/move`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { ...calendarMovePayload, placement: { ...calendarPlacement, propertyId, date } },
+  });
+  assert.equal((await tryCalendarDrop(previousDateId, '2026-12-17')).status(), 409);
+  assert.equal((await tryCalendarDrop(activeDateId, '2026-02-30')).status(), 400);
+  assert.equal((await tryCalendarDrop(activeDateId, '2026-12-17T12:00:00Z')).status(), 400);
+  assert.equal((await readBody(calendarDocument, calendarBody)).parentId, null);
+  assert.equal((await request<DbData>(calendarApi)).revision, beforeCalendar.revision);
+
+  await page.goto(`${origin}/${calendarDatabase.id}?view=${calendarViewId}`);
+  const yearAndMonth = await page.evaluate(() => {
+    const date = new Date();
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const calendarDate = `${yearAndMonth}-17`;
+  const calendarDay = page.locator(`.qdb-day[data-calendar-date="${calendarDate}"]`);
+  const undatedCount = page.locator('.qdb-unscheduled summary');
+  const countBeforeDrop = await undatedCount.innerText();
+  assert.match(countBeforeDrop, /\(1\)$/);
+  assert.equal(await calendarDay.locator('[data-row-id]').count(), 0);
+  const calendarDrop = await dragDocumentTo(calendarDocument, calendarDay);
+  assert.deepEqual(calendarDrop.request().postDataJSON(), {
+    ...calendarMovePayload, placement: { ...calendarPlacement, date: calendarDate },
+  });
+  const calendarRow = ((await calendarDrop.json()) as LibraryMoveResult).rows?.[0];
+  assert.equal(calendarRow?.pageId, calendarDocument.id);
+  assert.ok(calendarRow);
+  const afterCalendar = await request<DbData>(calendarApi);
+  const calendarCells = afterCalendar.rows.find(({ id }) => id === calendarRow.rowId)?.cells;
+  assert.equal(calendarCells?.[activeDateId], calendarDate);
+  assert.equal(calendarCells?.[previousDateId] ?? null, null);
+  assert.deepEqual(afterCalendar.views, beforeCalendar.views);
+  assert.equal((await readBody(calendarDocument, calendarBody)).parentId, calendarDatabase.id);
+  await page.reload();
+  await calendarDay.locator(`[data-row-id="${calendarRow.rowId}"]`).waitFor();
+  assert.equal(await undatedCount.innerText(), countBeforeDrop);
+  console.log('Verified a calendar day drop preserves original page identity and saves only the selected calendar date.');
+
   stage = 'dropping a sidebar document between cards in a grouped board';
   const boardId = 'import-board';
   const boardAnchorId = 'original-active';

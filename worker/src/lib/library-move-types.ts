@@ -11,6 +11,7 @@ export interface LibraryDatabaseDropGroup { propertyId: string; key: string }
 export type LibraryDatabaseDropPosition = (
   | { position: 'first' | 'last' }
   | { position: 'before' | 'after'; rowId: string }
+  | { position: 'calendarDate'; propertyId: string; date: string }
 ) & { group?: LibraryDatabaseDropGroup; subgroup?: LibraryDatabaseDropGroup };
 
 export type LibraryDatabasePlacement = LibraryDatabaseDropPosition & { viewId: string; linked?: true };

@@ -8,6 +8,7 @@ import {
 } from '../lib/library-move-types';
 import { normalizeDatabase, structureLockedFor } from '../lib/database';
 import { getGroupProperty } from '../lib/database-grouping';
+import { validDatabaseDay } from '../lib/database-date';
 import type { DbData, DbRow, DbView } from '../lib/database-types';
 import type { User } from '../types';
 import { pageArchiveExistsSql } from './page-archives';
@@ -57,6 +58,12 @@ export function parseLibraryMove(value: unknown): LibraryMoveRequest | null {
     };
     const target = { kind: 'database' as const, databaseId: destination.databaseId };
     const { position, rowId } = placement;
+    if (position === 'calendarDate') {
+      const { propertyId, date } = placement;
+      if (rowId !== undefined || group !== undefined || subgroup !== undefined || !isId(propertyId) || !validDatabaseDay(date))
+        return null;
+      return { ids: uniqueIds, destination: target, placement: { ...view, position, propertyId, date } };
+    }
     if ((position === 'before' || position === 'after') && isId(rowId))
       return { ids: uniqueIds, destination: target, placement: { ...view, position, rowId } };
     if ((position === 'first' || position === 'last') && rowId === undefined)

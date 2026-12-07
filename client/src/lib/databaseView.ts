@@ -14,7 +14,7 @@ import type {
 import { normalizeSearch } from './searchText';
 import { randomDatabaseOptionColor } from './databaseCells';
 import { databaseReaderTimeZone } from './databaseCalendar';
-import { DATABASE_DATE_TYPES, splitDatabaseDate } from '../../../worker/src/lib/database-date';
+import { splitDatabaseDate } from '../../../worker/src/lib/database-date';
 import {
   createDatabaseDateFilterContext, type DatabaseDateFilterContext,
 } from '../../../worker/src/lib/database-date-filter';
@@ -34,6 +34,7 @@ import {
 import { isCompleteDatabaseFilter, matchesDatabaseFilter, valueText } from '../../../worker/src/lib/database-filter-match';
 
 export { rowValue, isCompleteDatabaseFilter, matchesDatabaseFilter, valueText };
+export { viewDateProperty } from '../../../worker/src/lib/database-date';
 
 export function createReaderDatabaseDateFilterContext(now = new Date()) {
   return createDatabaseDateFilterContext({ now, timeZone: databaseReaderTimeZone() });
@@ -73,15 +74,6 @@ export function databaseRowsByArchive(data: Pick<DbData, 'rows' | 'archivedRowId
   if (!archivedOnly && !archived.size) return data.rows;
   return data.rows.filter(({ id }) => archived.has(id) === archivedOnly).map((row) =>
     row.parentRowId && (archivedOnly || archived.has(row.parentRowId)) ? { ...row, parentRowId: undefined } : row);
-}
-
-export function viewDateProperty(data: DbData, view: DbView) {
-  return (
-    data.schema.properties.find((property) => property.id === view.dateProperty) ??
-    data.schema.properties.find((property) =>
-      DATABASE_DATE_TYPES.some((type) => type === property.type),
-    )
-  );
 }
 
 export async function createDatabaseOption(

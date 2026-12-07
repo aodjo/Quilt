@@ -6,7 +6,7 @@ import {
   databaseGroupMultiMode, databaseGroupToday, getGroupProperty,
 } from '../lib/database-grouping';
 import { databaseRowValue } from '../lib/database-chart';
-import { DATABASE_DATE_TYPES } from '../lib/database-date';
+import { validDatabaseDay, viewDateProperty } from '../lib/database-date';
 import { supportsNestedSubItems, type DbData, type DbGroupSettings, type DbProperty, type DbRow, type DbValue, type DbView } from '../lib/database-types';
 import type { LibraryDatabaseDropGroup, LibraryDatabasePlacement } from '../lib/library-move-types';
 import { retiredPrimarySourceSql } from './database-owned-sources';
@@ -131,6 +131,13 @@ export function planLibraryDatabasePlacement(
   data: DbData, added: DbRow[], placement: LibraryDatabasePlacement, view: DbView, stamp: number,
   availableGroupValues: ReadonlyMap<string, ReadonlySet<string>>,
 ) {
+  if (placement.position === 'calendarDate') {
+    const property = viewDateProperty(data, view);
+    if (view.type !== 'calendar' || property?.type !== 'date' || property.id !== placement.propertyId ||
+        !validDatabaseDay(placement.date) || placement.group || placement.subgroup) return;
+    const incoming = added.map((row) => ({ ...row, cells: { ...row.cells, [property.id]: placement.date } }));
+    return { rows: [...data.rows, ...incoming], view, groups: [] };
+  }
   if (view.type !== 'table' && view.type !== 'board' && view.type !== 'list' && view.type !== 'timeline') return;
   const anchor = 'rowId' in placement ? data.rows.find(({ id }) => id === placement.rowId) : undefined;
   if ('rowId' in placement && !anchor) return;
@@ -148,8 +155,7 @@ export function planLibraryDatabasePlacement(
     Object.assign(cells, group.cells);
   }
   if (view.type === 'timeline') {
-    const startId = view.dateProperty ?? data.schema.properties.find(({ type }) =>
-      DATABASE_DATE_TYPES.some((dateType) => type === dateType))?.id;
+    const startId = viewDateProperty(data, view)?.id;
     if (!startId || cells[startId] != null || (view.timelineEndProperty && cells[view.timelineEndProperty] != null)) return;
   }
   const parentRowId = data.subItemsEnabled && supportsNestedSubItems(view.type) && view.subItemsDisplay !== 'flat' ? anchor?.parentRowId : undefined;

@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import type { DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import type { SidebarDocumentTarget } from './useSidebarDocumentImport';
 import { useListSidebarDocumentDrop } from './useListSidebarDocumentDrop';
+import { useCalendarSidebarDocumentDrop } from './useCalendarSidebarDocumentDrop';
 import {
   Archive,
   ChevronLeft,
@@ -282,6 +283,8 @@ export function DatabaseSurface({
   const { t, locale } = useI18n();
   const listDocumentDrop = useListSidebarDocumentDrop(databaseId, view.id,
     view.type === 'list' && !readOnly ? sidebarDocumentTarget : undefined);
+  const calendarDocumentDrop = useCalendarSidebarDocumentDrop(databaseId, view.id,
+    view.type === 'calendar' && !readOnly ? sidebarDocumentTarget : undefined);
   const [limit, setLimit] = useState(100),
     [month, setMonth] = useState(
       () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
@@ -744,6 +747,7 @@ export function DatabaseSurface({
             <ChevronRight size={16} />
           </button>
         </header>
+        {calendarDocumentDrop.error && <p role="alert" className="qdb-error">{calendarDocumentDrop.error}</p>}
         {!date ? (
           <p className="qdb-empty">{t('dbx.chooseDateProperty')}</p>
         ) : (
@@ -756,28 +760,32 @@ export function DatabaseSurface({
               ))}
             </div>
             <div className="qdb-calendar-grid">
-              {days.map((day) => (
-                <div
-                  key={dayKey(day)}
-                  className={`qdb-day${day.getMonth() !== month.getMonth() ? ' muted' : ''}${dayKey(day) === dayKey(new Date()) ? ' today' : ''}`}
-                >
-                  <header>
-                    <span>{day.getDate()}</span>
-                    {!readOnly && date.type === 'date' && (
-                      <button
-                        type="button"
-                        aria-label={t('dbx.addOnDate', { date: dayKey(day) })}
-                        onClick={() => onAdd?.({ [date.id]: dayKey(day) }, 'page')}
-                      >
-                        <Plus size={12} />
-                      </button>
-                    )}
-                  </header>
-                  {dated
-                    .filter(({ start, end }) => start <= dayKey(day) && dayKey(day) <= end)
-                    .map(({ row }) => calendarRow(row))}
-                </div>
-              ))}
+              {days.map((day) => {
+                const key = dayKey(day);
+                const scheduled = dated.filter(({ start, end }) => start <= key && key <= end);
+                return (
+                  <div
+                    key={key}
+                    className={`qdb-day${day.getMonth() !== month.getMonth() ? ' muted' : ''}${key === dayKey(new Date()) ? ' today' : ''}`}
+                    data-calendar-date={key}
+                    {...(!scheduled.length && date.type === 'date' ? calendarDocumentDrop.dayProps(date.id, key) : {})}
+                  >
+                    <header>
+                      <span>{day.getDate()}</span>
+                      {!readOnly && date.type === 'date' && (
+                        <button
+                          type="button"
+                          aria-label={t('dbx.addOnDate', { date: key })}
+                          onClick={() => onAdd?.({ [date.id]: key }, 'page')}
+                        >
+                          <Plus size={12} />
+                        </button>
+                      )}
+                    </header>
+                    {scheduled.map(({ row }) => calendarRow(row))}
+                  </div>
+                );
+              })}
             </div>
           </>
         )}

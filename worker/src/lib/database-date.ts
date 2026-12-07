@@ -1,5 +1,12 @@
+import type { DbData, DbView } from './database-types';
+
 export const DATABASE_DATE_TYPES = ['date', 'created_time', 'last_edited_time'] as const;
 export const DATABASE_CALENDAR_DAY_MS = 86_400_000;
+
+export function viewDateProperty(data: Pick<DbData, 'schema'>, view: Pick<DbView, 'dateProperty'>) {
+  return data.schema.properties.find(({ id }) => id === view.dateProperty) ??
+    data.schema.properties.find((property) => DATABASE_DATE_TYPES.some((type) => type === property.type));
+}
 
 export function splitDatabaseDate(value: unknown): [string, string] {
   if (typeof value !== 'string') return ['', ''];
@@ -13,6 +20,10 @@ export function validDatabaseDate(value: string): boolean {
     Number.isFinite(Date.parse(value)) &&
     new Date(`${value.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) === value.slice(0, 10)
   );
+}
+
+export function validDatabaseDay(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 10 && validDatabaseDate(value);
 }
 
 export function databaseCalendarDay(year: number, month: number, day: number): number {
