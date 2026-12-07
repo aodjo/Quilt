@@ -1207,7 +1207,7 @@ try {
   await sortedPrompt.waitFor({ state: 'hidden' });
   const sortedReceiverRows = [sortedIncomingId, sortedAnchorId, sortedSecondId, sortedTailId];
   await page.waitForFunction(({ id, rows }) => {
-    const actual = [...document.querySelectorAll(`#linked-${id} tr[data-row-id]`)]
+    const actual = [...globalThis.document.querySelectorAll(`#linked-${id} tr[data-row-id]`)]
       .map((entry) => entry.getAttribute('data-row-id'));
     return actual.join(',') === rows.join(',');
   }, { id: sortedReceiverLink, rows: sortedReceiverRows });
