@@ -2887,6 +2887,11 @@ try {
     id: relationPreviewSourceRowId, cells: { title: '관계형 값이 있는 항목', 'preview-relation': [relationPreviewTargetRowId] },
     createdAt: now, updatedAt: now,
   } } satisfies DbMutation);
+  const { pageId: relationSourcePage } = await request<{ pageId: string }>(
+    `${relationPreviewSourceApi}/row/${relationPreviewSourceRowId}/page`,
+  );
+  const relationSourceBody = '관계형을 열어도 유지되는 원본 문서 본문';
+  await request(`${pageApi(relationSourcePage)}/content`, 'PUT', { content: body(relationSourceBody) });
   const relationViewer = await member.newPage();
   relationViewer.setDefaultTimeout(15_000);
   relationViewer.on('pageerror', (error) => runtimeErrors.push(error.message));
@@ -2941,11 +2946,6 @@ try {
   await relationViewer.waitForURL(`${origin}${linkedRelationPath}`);
   assert.equal(await sourcePeek.getAttribute('data-source-preview-instance'), 'linked');
 
-  const { pageId: relationSourcePage } = await request<{ pageId: string }>(
-    `${relationPreviewSourceApi}/row/${relationPreviewSourceRowId}/page`,
-  );
-  const relationSourceBody = '관계형을 열어도 유지되는 원본 문서 본문';
-  await request(`${pageApi(relationSourcePage)}/content`, 'PUT', { content: body(relationSourceBody) });
   await relationViewer.goto(`${origin}/${relationSourcePage}`);
   const sourceDocument = relationViewer.locator('.document-page');
   await sourceDocument.getByText(relationSourceBody, { exact: true }).waitFor();
