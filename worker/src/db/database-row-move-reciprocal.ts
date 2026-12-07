@@ -52,19 +52,78 @@ function values(row: DbRow, propertyId: string) {
 
 const active = (property?: DbProperty) => !!property?.relation?.inversePropertyId && !property.relation.inverseArchiveId;
 
+function localSelfProperties({ id, data }: Pick<TransitionSide, 'id' | 'data'>) {
+  return data.schema.properties.filter((property) => active(property) && property.relation?.databaseId === id);
+}
+
+function validateClosedLocalLinks(side: TransitionSide, reject: () => never, incoming = false) {
+  const local = new Map(localSelfProperties(side).map((property) => [property.id, property]));
+  const moving = new Map(side.rows.map((row) => [row.id, row]));
+  const used = new Set<DbProperty>();
+  for (const property of local.values()) {
+    const inverse = local.get(property.relation!.inversePropertyId!);
+    for (const row of side.data.rows) {
+      if (moving.has(row.id)) continue;
+      if (values(row, property.id)?.some((id) => moving.has(id))) reject();
+    }
+    for (const row of moving.values()) {
+      const related = values(row, property.id);
+      if (!related?.length) continue;
+      if (!inverse || inverse.id === property.id || inverse.relation?.inversePropertyId !== property.id ||
+        (incoming && property.relation?.limit === 1 && related.length > 1)) reject();
+      for (const id of related) {
+        const peer = moving.get(id);
+        if (!peer || !values(peer, inverse.id)?.includes(row.id)) reject();
+      }
+      used.add(property);
+    }
+  }
+  return [...used];
+}
+
+export function mapRowMoveLocalSelfProperties(departed: TransitionSide, target: Pick<TransitionSide, 'id' | 'data'>,
+  existing: ReadonlyMap<string, DbProperty>,
+) {
+  const source = validateClosedLocalLinks(departed, unsupported);
+  const available = localSelfProperties(target);
+  const reserved = new Set([...existing.values()].map(({ id }) => id));
+  const mapped = new Map<string, DbProperty>();
+  for (const property of source) {
+    const named = available.filter(({ name }) => name === property.name);
+    const match = available.find(({ id }) => id === property.id) ?? (named.length === 1 ? named[0] : undefined);
+    if (!match || reserved.has(match.id)) return unsupported();
+    reserved.add(match.id);
+    mapped.set(property.id, match);
+  }
+  for (const property of source) {
+    const inverse = mapped.get(property.relation!.inversePropertyId!);
+    if (!inverse || mapped.get(property.id)?.relation?.inversePropertyId !== inverse.id) return unsupported();
+  }
+  return mapped;
+}
+
+export function rowMoveLocalSelfPropertyShapes(side: TransitionSide) {
+  return localSelfProperties(side).filter(({ id }) => side.rows.some((row) => values(row, id)?.length))
+    .map(({ id, type, relation }) => ({ id, type, relation }));
+}
+
 export function guardRowMoveReciprocalMapping(
   departed: TransitionSide, arriving: TransitionSide, mappings: ReadonlyMap<string, DbProperty>,
 ) {
   const sources = new Map(departed.data.schema.properties.map((property) => [property.id, property]));
   const pairs = new Map([...mappings].filter(([id, property]) => active(sources.get(id)) && active(property)));
   const targets = new Set([...pairs.values()].map(({ id }) => id));
+  const movedIds = new Map(departed.rows.map(({ id }, index) => [id, arriving.rows[index]!.id]));
   for (const [index, row] of departed.rows.entries()) {
     const moved = arriving.rows[index]!;
     for (const id of Object.keys(row.cells)) {
       const selected = values(row, id);
-      if (!selected?.length || !active(sources.get(id))) continue;
+      const property = sources.get(id);
+      if (!selected?.length || !active(property)) continue;
       const pair = pairs.get(id);
-      if (!pair || !equal(selected, values(moved, pair.id))) unsupported();
+      const remapped = property?.relation?.databaseId === departed.id && pair?.relation?.databaseId === arriving.id
+        ? selected.map((id) => movedIds.get(id)) : selected;
+      if (!pair || !equal(remapped, values(moved, pair.id))) unsupported();
     }
     for (const property of arriving.data.schema.properties)
       if (active(property) && !targets.has(property.id) && values(moved, property.id)?.length) unsupported();
@@ -76,6 +135,8 @@ export async function planRowMoveReciprocalPeers(
   db: D1Database, workspaceId: string, actorId: string, departed: TransitionSide, arriving: TransitionSide,
   stamp: number, expected?: readonly RowMoveReciprocalDelta[], undo = false,
 ): Promise<PeerWrite[]> {
+  validateClosedLocalLinks(departed, expected ? conflict : unsupported);
+  validateClosedLocalLinks(arriving, expected ? conflict : unsupported, true);
   const peers = new Map<string, PeerDraft>();
   const past = new Map(expected?.map((delta) => [delta.databaseId, delta]));
   const editedAt = new Date(stamp).toISOString();
@@ -85,6 +146,7 @@ export async function planRowMoveReciprocalPeers(
       const inverseId = relation?.inversePropertyId;
       if (!relation || !inverseId || relation.inverseArchiveId) continue;
       const peerId = relation.databaseId;
+      if (peerId === side.id) continue;
       for (const row of side.rows) for (const relatedId of values(row, property.id) ?? []) {
         if (peerId === departed.id || peerId === arriving.id) unsupported();
         let peer = peers.get(peerId);

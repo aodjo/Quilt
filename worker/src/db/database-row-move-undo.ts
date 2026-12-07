@@ -4,7 +4,7 @@ import type { DbData, DbRow } from '../lib/database-types';
 import type { User } from '../types';
 import { moveFormSubmissionScopes } from './database-form-submissions';
 import {
-  DatabaseRowMoveError, saveSnapshot, snapshot, snapshotSideEffects, verifyTransferReferences, wasSaved,
+  DatabaseRowMoveError, preservesRowMoveProperties, saveSnapshot, snapshot, snapshotSideEffects, verifyTransferReferences, wasSaved,
   type DatabaseSnapshot,
 } from './database-row-move';
 import {
@@ -62,14 +62,7 @@ function restoreSource(
 ) {
   const existing = new Map(source.rows.map((row) => [row.id, row]));
   const moved = new Set(undo.moved.map(({ source }) => source.id));
-  const properties = new Map(source.schema.properties.map((property) => [property.id, property]));
-  for (const required of undo.sourceProperties) {
-    const current = properties.get(required.id);
-    if (!current || current.type !== required.type || current.relation?.databaseId !== required.relation?.databaseId ||
-        current.relation?.inversePropertyId !== required.relation?.inversePropertyId ||
-        current.relation?.inverseArchiveId !== required.relation?.inverseArchiveId)
-      conflict();
-  }
+  if (!preservesRowMoveProperties(source.schema.properties, undo.sourceProperties)) conflict();
   const titleId = source.schema.properties.find(({ type }) => type === 'title')!.id;
   const stampIso = new Date(stamp).toISOString();
   const restored: DbRow[] = undo.moved.map((row) => {
@@ -124,6 +117,7 @@ function restoreSource(
 
 async function removeFromDestination(target: DatabaseSnapshot, undo: StoredMoveUndo) {
   const expected = undo.target!;
+  if (expected.selfRelations && !preservesRowMoveProperties(target.data.schema.properties, expected.selfRelations)) conflict();
   const existing = new Map(target.data.rows.map((row) => [row.id, row]));
   const removed = undo.moved.map(({ targetRowId, pageId }) => {
     const row = targetRowId ? existing.get(targetRowId) : undefined;

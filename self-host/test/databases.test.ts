@@ -11072,3 +11072,144 @@ test('whole database Trash preserves trusted lazy row attribution without revivi
     f.close();
   }
 });
+
+test('row transfer remaps a complete self-relation pair and restores both ends through undo and redo', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const target = await f.create('Compatible destination');
+    const incompatible = await f.create('Incompatible destination');
+    const endpoint = (page: Page) => `/api/database/${page.id}`;
+    const edit = async (page: Page, action: DbMutation) => {
+      const response = await f.req('owner', `${endpoint(page)}/mutate`, 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    const createPair = async (page: Page, id: string, inverseName = 'Dependents') => {
+      const result = await edit(page, { type: 'property.add', inverseName, property: {
+        id, name: 'Prerequisites', type: 'relation', relation: { databaseId: page.id },
+      } });
+      const inverse = result.schema.properties.find((property) => property.id === id)?.relation?.inversePropertyId;
+      assert.ok(inverse && inverse !== id);
+      return inverse;
+    };
+    const sourceProperty = 'source-forward';
+    const targetProperty = 'target-forward';
+    const sourceInverse = await createPair(f.page, sourceProperty);
+    const targetInverse = await createPair(target, targetProperty);
+    await createPair(incompatible, 'other-forward', 'Different inverse');
+    const stamp = new Date().toISOString();
+    const add = (page: Page, id: string, title: string) => edit(page, { type: 'row.add',
+      row: { id, cells: { title }, createdAt: stamp, updatedAt: stamp } });
+    await add(f.page, 'alpha', 'Moving alpha');
+    await add(f.page, 'beta', 'Moving beta');
+    await add(f.page, 'source-spare', 'Unrelated source');
+    await add(target, 'alpha', 'Existing destination collision');
+    await add(target, 'target-spare', 'Unrelated destination');
+    await edit(f.page, { type: 'row.update', id: 'alpha', cells: { [sourceProperty]: ['beta'] } });
+    await edit(target, { type: 'row.update', id: 'alpha', cells: { [targetProperty]: ['target-spare'] } });
+    const alphaPage = await f.req('owner', `${f.endpoint}/row/alpha/page`);
+    assert.equal(alphaPage.status, 200);
+    const { pageId } = await alphaPage.json() as { pageId: string };
+    const originalBody = templateBody('Existing content follows the alpha page');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: originalBody })).status, 200);
+
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const command = (body: unknown, suffix = '') => f.req('owner', `${f.endpoint}/rows/move${suffix}`, 'POST', body, headers);
+    const request = (rowIds: string[], databaseId = target.id) => ({ rowIds, destination: { kind: 'database', databaseId } });
+    const raw = (id: string) => String(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content);
+    const content = (page: Page) => JSON.parse(raw(page.id)) as DbData;
+    const localLinks = (page: Page, rowId: string, propertyId: string) => content(page).rows.find(({ id }) => id === rowId)?.cells[propertyId];
+    const pageCount = () => f.db.sqlite.prepare('SELECT count(*) AS total FROM pages_meta WHERE parent_id IN (?,?)')
+      .get(f.page.id, target.id)?.total;
+    await edit(f.page, { type: 'row.update', id: 'alpha', cells: { [sourceProperty]: ['beta', 'source-spare'] } });
+    await edit(target, { type: 'property.update', id: targetProperty, patch: { relation: { databaseId: target.id, limit: 1 } } });
+    const capped = [raw(f.page.id), raw(target.id), pageCount()];
+    const limited = await command(request(['alpha', 'beta', 'source-spare']));
+    assert.equal(limited.status, 409, await limited.clone().text());
+    assert.equal((await limited.json() as { code: string }).code, 'reciprocalRelation');
+    assert.deepEqual([raw(f.page.id), raw(target.id), pageCount()], capped);
+    await edit(f.page, { type: 'row.update', id: 'alpha', cells: { [sourceProperty]: ['beta'] } });
+    await edit(target, { type: 'property.update', id: targetProperty, patch: { relation: { databaseId: target.id } } });
+    const before = [raw(f.page.id), raw(target.id), raw(incompatible.id), pageCount()];
+    for (const invalid of [request(['alpha']), request(['alpha', 'beta'], incompatible.id)]) {
+      const rejected = await command(invalid);
+      assert.equal(rejected.status, 409, await rejected.clone().text());
+      assert.equal((await rejected.json() as { code: string }).code, 'reciprocalRelation');
+      assert.deepEqual([raw(f.page.id), raw(target.id), raw(incompatible.id), pageCount()], before);
+    }
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('library_row_target_changed'))) {
+        raced = true;
+        f.db.sqlite.prepare(`UPDATE page_content SET content=json_set(content,'$.rows[0].cells.title',?) WHERE page_id=?`)
+          .run('Concurrent destination edit', target.id);
+      }
+      return batch(statements);
+    };
+    const blocked = await command(request(['alpha', 'beta']));
+    f.db.batch = batch;
+    assert.equal(blocked.status, 409, await blocked.clone().text());
+    assert.ok(raced);
+    assert.equal(raw(f.page.id), before[0]);
+    assert.equal(pageCount(), before[3]);
+    assert.equal(content(target).rows[0]?.cells.title, 'Concurrent destination edit');
+
+    const response = await command(request(['alpha', 'beta']));
+    assert.equal(response.status, 200, await response.clone().text());
+    const moved = await response.json() as { undoId?: string; rows: Array<{ sourceRowId: string; rowId: string; pageId: string }> };
+    const [alpha, beta] = moved.rows;
+    assert.ok(moved.undoId && alpha && beta);
+    assert.deepEqual([alpha.sourceRowId, alpha.pageId, beta.sourceRowId], ['alpha', pageId, 'beta']);
+    assert.notEqual(alpha.rowId, 'alpha');
+    assert.deepEqual(content(f.page).rows.map(({ id }) => id), ['source-spare']);
+    assert.deepEqual(localLinks(target, alpha.rowId, targetProperty), [beta.rowId]);
+    assert.deepEqual(localLinks(target, beta.rowId, targetInverse), [alpha.rowId]);
+    assert.deepEqual(localLinks(target, 'alpha', targetProperty), ['target-spare']);
+    assert.deepEqual(localLinks(target, 'target-spare', targetInverse), ['alpha']);
+
+    const undo = { undoId: moved.undoId };
+    const beforePairDrift = raw(target.id);
+    const stale = content(target);
+    for (const property of stale.schema.properties) {
+      if ((property.id === targetProperty || property.id === targetInverse) && property.relation)
+        property.relation.inverseArchiveId = 'archived-pair';
+    }
+    const writeTarget = (content: string) => f.db.sqlite.prepare('UPDATE page_content SET content=? WHERE page_id=?').run(content, target.id);
+    writeTarget(JSON.stringify(stale));
+    const duringPairDrift = [raw(f.page.id), raw(target.id)];
+    assert.equal((await command(undo, '/undo')).status, 409);
+    assert.deepEqual([raw(f.page.id), raw(target.id)], duringPairDrift);
+    writeTarget(beforePairDrift);
+
+    await add(f.page, 'alpha', 'New source collision');
+    const duringUndoCollision = [raw(f.page.id), raw(target.id)];
+    assert.equal((await command(undo, '/undo')).status, 409);
+    assert.deepEqual([raw(f.page.id), raw(target.id)], duringUndoCollision);
+    await edit(f.page, { type: 'row.delete', id: 'alpha' });
+    const undone = await command(undo, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const { redoId } = await undone.json() as { redoId?: string };
+    assert.ok(redoId);
+    assert.deepEqual(localLinks(f.page, 'alpha', sourceProperty), ['beta']);
+    assert.deepEqual(localLinks(f.page, 'beta', sourceInverse), ['alpha']);
+    assert.equal(content(f.page).rows.find(({ id }) => id === 'alpha')?.pageId, pageId);
+    assert.deepEqual(content(target).rows.map(({ id }) => id), ['alpha', 'target-spare']);
+
+    await add(target, alpha.rowId, 'New redo collision');
+    const duringRedoCollision = [raw(f.page.id), raw(target.id)];
+    assert.equal((await command({ redoId }, '/redo')).status, 409);
+    assert.deepEqual([raw(f.page.id), raw(target.id)], duringRedoCollision);
+    await edit(target, { type: 'row.delete', id: alpha.rowId });
+    const redone = await command({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.deepEqual((await redone.json() as { rows: typeof moved.rows }).rows, moved.rows);
+    assert.deepEqual(localLinks(target, alpha.rowId, targetProperty), [beta.rowId]);
+    assert.deepEqual(localLinks(target, beta.rowId, targetInverse), [alpha.rowId]);
+    assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)?.content, originalBody);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});

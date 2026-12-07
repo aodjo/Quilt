@@ -11,7 +11,10 @@ import {
 import { rowMoveRawFingerprint, storeRowMoveUndo, undoRowsFingerprint, type MoveUndoSnapshot } from './database-row-move-undo-receipt';
 import { placeDatabaseRowsBesideSibling, readDatabaseRowMoveSibling } from './database-row-move-sibling';
 import { guardRowMoveRedo, readRowMoveRedo, rowMoveSourceLinks, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
-import { guardRowMoveReciprocalMapping, planRowMoveReciprocalPeers, saveRowMoveReciprocalPeers } from './database-row-move-reciprocal';
+import {
+  guardRowMoveReciprocalMapping, mapRowMoveLocalSelfProperties, planRowMoveReciprocalPeers,
+  rowMoveLocalSelfPropertyShapes, saveRowMoveReciprocalPeers,
+} from './database-row-move-reciprocal';
 import { pageArchiveExistsSql } from './page-archives';
 import { recordPageEditor } from './page-editors';
 import { getPage, getPageContent } from './pages';
@@ -265,7 +268,7 @@ function layoutBeforeRowMove({ rows: _rows, revision: _revision, title: _title, 
 interface RedoMove { id: string; databaseCreatedAt: number; snapshot: MoveRedoSnapshot }
 const redoConflict = (): never => { throw new DatabaseRowMoveError('moveChanged'); };
 
-function preservesProperties(properties: DbProperty[], expected: MoveRedoSnapshot['sourceProperties']) {
+export function preservesRowMoveProperties(properties: DbProperty[], expected: MoveRedoSnapshot['sourceProperties']) {
   const byId = new Map(properties.map((property) => [property.id, property]));
   return expected.every((required) => {
     const actual = byId.get(required.id);
@@ -296,7 +299,7 @@ function replayDestination(
       properties.push(property);
     }
   }
-  if (!preservesProperties(properties, original.properties)) return redoConflict();
+  if (!preservesRowMoveProperties(properties, original.properties)) return redoConflict();
   if (original.needsSubItems && !target.data.subItemsEnabled && !canConfigure) return redoConflict();
   const presentIds = new Set(target.data.rows.map(({ id }) => id));
   const presentPages = new Set(target.data.rows.map(({ pageId }) => pageId));
@@ -374,7 +377,7 @@ export async function moveDatabaseRows(
   if (replay && (
     (replay.snapshot.needsSourceSubItems && !source.data.subItemsEnabled) ||
     (replay.snapshot.needsSourceDependencies && !source.data.dependencies) ||
-    !preservesProperties(source.data.schema.properties, replay.snapshot.sourceProperties) ||
+    !preservesRowMoveProperties(source.data.schema.properties, replay.snapshot.sourceProperties) ||
     await undoRowsFingerprint(selected, sourceTitleId) !== replay.snapshot.sourceFingerprint ||
     rowMoveSourceLinks(databaseId, source.data, new Set(movedRows)) !== replay.snapshot.sourceLinks ||
     pages.some((page, index) => {
@@ -392,12 +395,17 @@ export async function moveDatabaseRows(
     ({ properties, added, subItemsEnabled } = replayDestination(target, replay.snapshot, pages, actorId, stamp));
   } else {
     const transfer = rowTransferProperties(source.data, target?.data ?? null, selected, canConfigureTarget);
+    const selfMappings = target ? mapRowMoveLocalSelfProperties({ id: databaseId, data: source.data, rows: selected },
+      { id: target.page.id, data: target.data }, transfer.mappings) : new Map<string, DbProperty>();
     properties = transfer.properties;
-    propertyMappings = transfer.mappings;
+    propertyMappings = new Map([...transfer.mappings, ...selfMappings]);
     subItemsEnabled = topology.subItemsEnabled;
     const references = target ? await referenceValues(db, actorId, workspaceId, databaseId, target, selected, transfer.mappings)
       : { relations: new Map(), people: new Set<string>(), invalidFiles: new Set<string>() };
-    const { cellsByRow, losses } = rowTransferCells(source.data, selected, transfer.mappings, references);
+    const ordinarySource = selfMappings.size ? { ...source.data, schema: { ...source.data.schema,
+      properties: source.data.schema.properties.filter(({ id }) => !selfMappings.has(id)),
+    } } : source.data;
+    const { cellsByRow, losses } = rowTransferCells(ordinarySource, selected, transfer.mappings, references);
     const structure = topology.losses.hierarchy || topology.losses.dependencies ? topology.losses : undefined;
     if (losses.length || structure) {
       const confirmation = await fingerprint([actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
@@ -416,15 +424,20 @@ export async function moveDatabaseRows(
     const titleId = target?.data.schema.properties.find(({ type }) => type === 'title')?.id;
     added = target ? pages.map<DbRow>((page) => {
       const parent = topology.parents.get(page.source.id);
+      const cells = { ...cellsByRow.get(page.source.id), [titleId!]: page.title };
+      for (const [propertyId, mapped] of selfMappings) {
+        const related = page.source.cells[propertyId];
+        if (Array.isArray(related) && related.length) cells[mapped.id] = (related as string[]).map((id) => targetRowIds.get(id)!);
+      }
       return {
-        id: targetRowIds.get(page.source.id)!, pageId: page.id, cells: { ...cellsByRow.get(page.source.id), [titleId!]: page.title },
+        id: targetRowIds.get(page.source.id)!, pageId: page.id, cells,
         ...(parent !== undefined && { parentRowId: targetRowIds.get(parent)! }),
         createdAt: page.source.createdAt, updatedAt: new Date(stamp).toISOString(), updatedBy: actorId,
         ...(page.source.createdBy !== undefined && { createdBy: page.source.createdBy }),
         ...(page.source.pageFullWidth !== undefined && { pageFullWidth: page.source.pageFullWidth }),
       };
     }) : [];
-    if (target) propertyChanges = [...transfer.mappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]);
+    if (target) propertyChanges = [...propertyMappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]);
   }
   const result: DatabaseRowMoveResult = { movedIds: pages.map(({ id }) => id), rows: pages.map((page, index) => ({
     sourceRowId: page.source.id, pageId: page.id, ...(added[index] && { rowId: added[index].id }),
@@ -459,12 +472,14 @@ export async function moveDatabaseRows(
       ? { ...view, rowOrder: [...incomingIds, ...view.rowOrder] } : view) : target.data.views,
     subItemsEnabled } : null;
   let reciprocalPeers: Awaited<ReturnType<typeof planRowMoveReciprocalPeers>> = [];
+  let selfRelations: ReturnType<typeof rowMoveLocalSelfPropertyShapes> = [];
   if (target && nextTarget) {
     const departed = { id: source.page.id, data: source.data, rows: selected };
     const arriving = { id: target.page.id, data: nextTarget, rows: added };
     if (!replay) guardRowMoveReciprocalMapping(departed, arriving, propertyMappings);
     reciprocalPeers = await planRowMoveReciprocalPeers(db, workspaceId, actorId, departed, arriving, stamp,
       replay ? replay.snapshot.reciprocal ?? [] : undefined);
+    selfRelations = rowMoveLocalSelfPropertyShapes(arriving);
   }
   if (target && targetToken && nextTarget) {
     if (!databaseRelationLimitsAllowChanges(target.data, nextTarget)) return redoConflict();
@@ -477,10 +492,10 @@ export async function moveDatabaseRows(
           await undoRowsFingerprint(added, titleId)) return redoConflict();
     }
     statements.push(
-      ...verifyTransferReferences(db, target.page, added, properties, actorId, guardKey),
       saveSnapshot(db, target, nextTarget, targetToken, stamp, actorId, guardKey),
       db.prepare(`SELECT CASE WHEN NOT (${wasSaved}) OR (${wasSaved}) THEN 1 ELSE json('library_row_target_changed') END`)
         .bind(...guardKey, target.page.id, targetToken),
+      ...verifyTransferReferences(db, target.page, added, properties, actorId, guardKey),
       ...snapshotSideEffects(db, target, targetToken, stamp, actorId, authorName),
     );
   }
@@ -534,6 +549,7 @@ export async function moveDatabaseRows(
       ...(target && targetToken && nextTarget && { target: {
         afterFingerprint: await rowMoveRawFingerprint(encodeSnapshot(target, nextTarget, targetToken)),
         rowFingerprint: await undoRowsFingerprint(added, target.data.schema.properties.find(({ type }) => type === 'title')!.id),
+        ...(selfRelations.length && { selfRelations }),
         ...(priorTargetLayout && { previousLayout: priorTargetLayout }),
       } }),
     };

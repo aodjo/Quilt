@@ -30,6 +30,7 @@ export interface MoveUndoSnapshot {
   target?: {
     afterFingerprint: string;
     rowFingerprint: string;
+    selfRelations?: Array<Pick<DbProperty, 'id' | 'type' | 'relation'>>;
     previousLayout?: Omit<DbData, 'rows' | 'revision' | 'title'>;
   };
 }
