@@ -331,7 +331,9 @@ export function DatabaseSurface({
         canLoadSource={!!databaseId && !publicLink} onSave={onSaveDashboard} onSaveFilters={onSaveDashboardFilters}
         onMutateSourceView={onMutateDashboardSourceView}
         startEditing={dashboardStartsEditing}
-        onOpen={onOpenDashboardRow ?? onOpenRow} onUpdate={onUpdate} />
+        onOpen={onOpenDashboardRow ?? onOpenRow} onUpdate={onUpdate}
+        onOpenRelatedPage={onOpenRelatedPage} onUpdateRelationDisplay={onUpdateRelationDisplay}
+        onCreateRelationPage={onCreateRelationPage} />
     </Suspense>;
   }
   const displayedRows = databaseRowsByArchive(data, archivedOnly);
