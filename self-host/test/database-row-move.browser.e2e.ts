@@ -1873,6 +1873,80 @@ try {
   }
   console.log('Verified Status-filtered row transfers preserve matches and adopt the first saved target when needed.');
 
+  stage = 'dropping an inline row on New Page in an empty Status-filtered view';
+  const emptyStatusHost = await makePage('상태 필터로 비어 보이는 표가 있는 문서');
+  const emptyStatusReceiver = await makePage('숨겨진 행이 있는 받는 데이터 소스', { type: 'database' });
+  await mutate(emptyStatusReceiver, { type: 'property.add', property: receiverStatus });
+  const hiddenStatusRowId = 'empty-status-filter-hidden';
+  const emptyStatusMovingId = 'empty-status-filter-moving';
+  const emptyStatusTitle = '빈 완료 필터로 옮길 원래 항목';
+  const emptyStatusBody = '빈 필터 보기로 옮겨도 그대로 보존되는 본문';
+  await mutate(emptyStatusReceiver, { type: 'row.add', row: {
+    id: hiddenStatusRowId, cells: { title: '검토 승인으로 숨겨진 기존 항목', [receiverStatus.id]: filterAccepted.id },
+    createdAt: now, updatedAt: now,
+  } });
+  await mutate(statusFilterSource, { type: 'row.add', row: {
+    id: emptyStatusMovingId, cells: { title: emptyStatusTitle, [donorStatus.id]: donorTodo.id }, createdAt: now, updatedAt: now,
+  } });
+  const { pageId: emptyStatusPageId } = await request<{ pageId: string }>(`${databaseApi(statusFilterSource)}/row/${emptyStatusMovingId}/page`);
+  await saveBody(emptyStatusPageId, emptyStatusBody);
+  const emptyStatusSenderLink = await createInlineTable(emptyStatusHost, statusFilterSource, '빈 상태 필터로 옮길 원본 표');
+  const emptyStatusFilter = { propertyId: receiverStatus.id, targets: [{ type: 'option' as const, value: filterDone.id }] };
+  const emptyStatusReceiverLink = await createInlineTable(emptyStatusHost, emptyStatusReceiver, '완료 필터로 비어 있는 보기', {
+    filters: [{ id: 'empty-status-filter-done', propertyId: receiverStatus.id, operator: 'equals', statusTargets: emptyStatusFilter.targets }],
+    rowOrder: [hiddenStatusRowId],
+  });
+  const emptyStatusUrl = `${origin}/${emptyStatusHost.id}`;
+  const emptyStatusView = await inlineView(emptyStatusReceiverLink);
+  const hiddenStatusRows = (await readDb(emptyStatusReceiver)).rows;
+  assert.deepEqual(hiddenStatusRows.map(({ id }) => id), [hiddenStatusRowId]);
+  await page.goto(emptyStatusUrl);
+  const emptyStatusAdd = inlineTable(emptyStatusReceiverLink).locator('tr.qdb-new-row button.qdb-add-row');
+  await emptyStatusAdd.waitFor();
+  assert.deepEqual(await uidRows(emptyStatusReceiverLink), []);
+  const emptyStatusTransferCount = transfers.length;
+  const emptyStatusHandle = localRow(emptyStatusSenderLink, emptyStatusMovingId).locator('[data-table-row-action-trigger]');
+  const emptyStatusDrop = await transfer(statusFilterApi, () => emptyStatusHandle.dragTo(emptyStatusAdd));
+  assert.deepEqual(emptyStatusDrop.request().postDataJSON(), {
+    rowIds: [emptyStatusMovingId], destination: { kind: 'database', databaseId: emptyStatusReceiver.id },
+    placement: { viewId: emptyStatusReceiverLink, linked: true, position: 'last', statusFilter: emptyStatusFilter },
+  });
+  const emptyStatusReceipt = await emptyStatusDrop.json() as DatabaseRowMoveResult;
+  assert.deepEqual(emptyStatusReceipt.rows, [{ sourceRowId: emptyStatusMovingId, rowId: emptyStatusMovingId, pageId: emptyStatusPageId }]);
+  assert.ok(emptyStatusReceipt.undoId);
+
+  const verifyEmptyStatusTransfer = async (moved: boolean) => {
+    await localRow(moved ? emptyStatusReceiverLink : emptyStatusSenderLink, emptyStatusMovingId).getByText(emptyStatusTitle, { exact: true }).waitFor();
+    await localRow(moved ? emptyStatusSenderLink : emptyStatusReceiverLink, emptyStatusMovingId).waitFor({ state: 'detached' });
+    assert.deepEqual(await uidRows(emptyStatusReceiverLink), moved ? [emptyStatusMovingId] : []);
+    const [source, destination, savedView, canonicalPage] = await Promise.all([
+      readDb(statusFilterSource), readDb(emptyStatusReceiver), inlineView(emptyStatusReceiverLink), readBody(emptyStatusPageId, emptyStatusBody),
+    ]);
+    const row = (moved ? destination : source).rows.find(({ id }) => id === emptyStatusMovingId);
+    assert.equal(row?.pageId, emptyStatusPageId);
+    assert.equal(row?.cells[moved ? receiverStatus.id : donorStatus.id], moved ? filterDone.id : donorTodo.id);
+    assert.equal([...source.rows, ...destination.rows].filter((entry) => entry.pageId === emptyStatusPageId).length, 1);
+    assert.deepEqual(destination.rows.filter(({ id }) => id !== emptyStatusMovingId), hiddenStatusRows);
+    assert.deepEqual(savedView, moved ? { ...emptyStatusView, rowOrder: [hiddenStatusRowId, emptyStatusMovingId] } : emptyStatusView);
+    assert.equal(canonicalPage.title, emptyStatusTitle);
+    assert.equal(canonicalPage.parentId, moved ? emptyStatusReceiver.id : statusFilterSource.id);
+    assert.equal(page.url(), emptyStatusUrl);
+  };
+  await verifyEmptyStatusTransfer(true);
+  const emptyStatusHistoryCell = localRow(emptyStatusSenderLink, statusFilterNeighbor).locator('td[data-property-id="title"]');
+  const emptyStatusUndo = await transfer(`${statusFilterApi}/undo`, () => emptyStatusHistoryCell.press('ControlOrMeta+z'));
+  assert.deepEqual(emptyStatusUndo.request().postDataJSON(), { undoId: emptyStatusReceipt.undoId });
+  const emptyStatusUndone = await emptyStatusUndo.json() as DatabaseRowMoveUndoResult;
+  assert.ok(emptyStatusUndone.redoId);
+  await verifyEmptyStatusTransfer(false);
+  const emptyStatusRedo = await transfer(`${statusFilterApi}/redo`, () => emptyStatusHistoryCell.press('ControlOrMeta+Shift+z'));
+  assert.deepEqual(emptyStatusRedo.request().postDataJSON(), { redoId: emptyStatusUndone.redoId });
+  await verifyEmptyStatusTransfer(true);
+  await page.reload();
+  await verifyEmptyStatusTransfer(true);
+  assert.deepEqual(transfers.slice(emptyStatusTransferCount), [statusFilterApi, `${statusFilterApi}/undo`, `${statusFilterApi}/redo`]);
+  console.log('Verified New Page drops into an empty Status-filtered view preserve hidden rows and restore the original Status on Undo.');
+
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
 } catch (error) {
