@@ -1,5 +1,6 @@
 import { structureLockedFor } from '../lib/database';
 import { linkedViewForCurrentSchema } from '../lib/database-linked';
+import type { DatabaseRowViewPlacement } from '../lib/database-row-move-types';
 import type { DbData, DbRow, DbView } from '../lib/database-types';
 import type { DatabaseSnapshot } from './database-row-move';
 import { rowMoveRawFingerprint } from './database-row-move-undo-receipt';
@@ -10,13 +11,6 @@ import {
 } from './library-database-placement';
 import { pageArchiveExistsSql } from './page-archives';
 import { pagePermissionRankQuery } from './permissions';
-
-interface DatabaseRowViewPlacement {
-  viewId: string;
-  rowId: string;
-  position: 'before' | 'after';
-  linked?: true;
-}
 
 interface AnchorIdentity {
   createdAt: string;
@@ -66,7 +60,8 @@ async function readPlacement(
   const saved = linked ? JSON.parse(linked.viewJson) as DbView : target.data.views.find(({ id }) => id === request.viewId);
   if (!saved || saved.id !== request.viewId || saved.type !== 'table') return;
   const view = linked ? linkedViewForCurrentSchema(saved, target.data) : saved;
-  if (view.sorts.length || view.filters.length || view.groupBy || view.subGroupBy || view.subItemsFilter === 'children') return;
+  if (view.sorts.length || view.filters.length || view.chartSlices?.length ||
+    view.groupBy || view.subGroupBy || view.subItemsFilter === 'children') return;
 
   const linkedGuard = linked && libraryDatabaseLinkedPlacementGuard(actorId, workspaceId, target.page.id, view.id, linked);
   const anchorGuard = page && `AND EXISTS(SELECT 1 ${visibleAnchorPage} AND page.created_at=?)`;
@@ -125,7 +120,7 @@ export async function planDatabaseRowViewPlacement(
 }
 
 export async function undoDatabaseRowViewPlacement(
-  db: D1Database, context: PlacementContext & { snapshot: StoredDatabaseRowViewPlacement; rowIds: string[]; stamp: number },
+  db: D1Database, context: PlacementContext & { snapshot: StoredDatabaseRowViewPlacement; rowIds: string[] },
 ) {
   const { target, data, snapshot, rowIds } = context;
   const current = await readPlacement(db, context, snapshot.request, snapshot);

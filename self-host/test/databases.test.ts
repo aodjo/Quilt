@@ -5575,7 +5575,7 @@ test('a table-edge row move and its history keep the exact named anchor', async 
     const transfer = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
       { 'X-Workspace-Id': f.workspace.id });
     const sorted = await transfer({ ...args, placement: { ...placement, viewId: 'sorted' } });
-    assert.ok([400, 409].includes(sorted.status), await sorted.clone().text());
+    assert.equal(sorted.status, 404, await sorted.clone().text());
     const malformed = await transfer({ ...args, insertAtStart: true });
     assert.equal(malformed.status, 400, await malformed.clone().text());
     assert.deepEqual((await f.get()).rows.map(({ id }) => id), ['moving']);
@@ -5650,6 +5650,14 @@ test('linked table-edge moves roll back when the linked view changes before its 
     assert.deepEqual([body(f.page), body(destination)], original);
 
     f.db.batch = batch;
+    f.db.sqlite.exec(`CREATE TEMP TRIGGER prevent_test_link_order BEFORE UPDATE OF view_json ON linked_database_views
+      WHEN NEW.view_json -> '$.rowOrder' IS NOT NULL BEGIN SELECT RAISE(IGNORE); END`);
+    const blockedWrite = await transfer();
+    f.db.sqlite.exec('DROP TRIGGER prevent_test_link_order');
+    assert.equal(blockedWrite.status, 409, await blockedWrite.clone().text());
+    assert.deepEqual([body(f.page), body(destination)], original);
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) AS count FROM pages_meta WHERE parent_id=?').get(f.page.id)?.count, 0);
+
     const moved = await transfer();
     assert.equal(moved.status, 200, await moved.clone().text());
     const { rows: [arrival], undoId } = await moved.json() as { rows: Array<{ rowId: string }>; undoId: string };

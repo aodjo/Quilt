@@ -176,7 +176,7 @@ export async function undoDatabaseRowMove(
   const nextDestination = target ? await removeFromDestination(target, undo) : null;
   const positioned = undo.rowViewPlacement && target && nextDestination ? await undoDatabaseRowViewPlacement(db, {
     actorId, workspaceId, target, data: nextDestination.data, snapshot: undo.rowViewPlacement,
-    rowIds: nextDestination.removed.map(({ id }) => id), stamp,
+    rowIds: nextDestination.removed.map(({ id }) => id),
   }) : undefined;
   if (undo.rowViewPlacement && !positioned) return conflict();
   if (positioned && nextDestination) nextDestination.data = positioned.data;
