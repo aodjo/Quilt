@@ -2035,7 +2035,7 @@ try {
     assert.deepEqual(target.rows.find(({ id }) => id === sortedStatusHidden), sortedStatusHiddenBefore);
     assert.deepEqual(view.filters, sortedStatusFilters);
     assert.deepEqual(view.sorts, keepSort ? inlineSorts : []);
-    if (!keepSort) assert.deepEqual(view.rowOrder?.filter((id) => id !== sortedStatusHidden), order);
+    if (!keepSort) assert.deepEqual(view.rowOrder, [...order, sortedStatusHidden]);
   };
   await verifySortedStatusMove(true);
   await sortedPrompt.getByRole('button', { name: '제거', exact: true }).click();
