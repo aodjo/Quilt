@@ -5966,6 +5966,93 @@ test('filtered row transfers roll back when an authoritative page title changes 
   }
 });
 
+test('Status-grouped table edges keep the mapped status and require a current group anchor', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Grouped transfer receiver');
+    const endpoint = `/api/database/${target.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const status = (id: string, prefix: string): DbMutation => ({
+      type: 'property.add', property: { id, name: 'Workflow', type: 'status', options: [
+        { id: `${prefix}-ready`, name: 'Ready', color: 'gray', statusCategory: 'todo' },
+        { id: `${prefix}-active`, name: 'Active', color: 'blue', statusCategory: 'inProgress' },
+        { id: `${prefix}-done`, name: 'Done', color: 'green', statusCategory: 'complete' },
+      ] },
+    });
+    await f.mutate(status('source-status', 'source'));
+    await save(status('target-status', 'target'));
+    await f.addRow('moving-outside-group', 'Preserves Ready', { 'source-status': 'source-ready' });
+    await f.addRow('moving-within-group', 'Inserted before Ready anchor', { 'source-status': 'source-ready' });
+    const materialized = await f.req('owner', f.endpoint + '/row/moving-outside-group/page');
+    assert.equal(materialized.status, 200, await materialized.clone().text());
+    const { pageId } = await materialized.json() as { pageId: string };
+    const stamp = new Date().toISOString();
+    const add = (id: string, option: string) => save({ type: 'row.add', row: {
+      id, cells: { title: id, 'target-status': option }, createdAt: stamp, updatedAt: stamp,
+    } });
+    await add('ready-first', 'target-ready');
+    await add('progress-anchor', 'target-active');
+    await add('ready-last', 'target-ready');
+    const viewId = (await read()).views[0]!.id;
+    await save({ type: 'view.update', id: viewId, patch: {
+      groupBy: 'target-status', groupSettings: { propertyId: 'target-status', mode: 'exact' },
+    } });
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const placement = { viewId, rowId: 'progress-anchor', position: 'after',
+      group: { propertyId: 'target-status', key: chartValueKey('target-active') } };
+    const args = { rowIds: ['moving-outside-group'], destination: { kind: 'database', databaseId: target.id }, placement };
+    const wrongGroup = await move({ ...args, placement: {
+      ...placement, group: { ...placement.group, key: chartValueKey('target-ready') },
+    } });
+    assert.equal(wrongGroup.status, 404, await wrongGroup.clone().text());
+    const result = await move(args);
+    assert.equal(result.status, 200, await result.clone().text());
+    const { rows: [arrival], undoId } = await result.json() as {
+      rows: Array<{ rowId: string; pageId: string }>; undoId: string;
+    };
+    assert.ok(arrival && undoId);
+    assert.equal(arrival.pageId, pageId);
+    const orderedReadyRows = async () => {
+      const data = await read();
+      return (data.views[0]?.rowOrder ?? []).filter((id) =>
+        data.rows.some((row) => row.id === id && row.cells['target-status'] === 'target-ready'));
+    };
+    assert.deepEqual(await orderedReadyRows(), ['ready-first', arrival.rowId, 'ready-last']);
+    assert.deepEqual((await read()).views[0]?.rowOrder, ['ready-first', 'progress-anchor', arrival.rowId, 'ready-last']);
+    const sameBucket = await move({ ...args, rowIds: ['moving-within-group'], placement: {
+      ...placement, rowId: 'ready-first', position: 'before',
+      group: { ...placement.group, key: chartValueKey('target-ready') },
+    } });
+    assert.equal(sameBucket.status, 200, await sameBucket.clone().text());
+    const { rows: [within] } = await sameBucket.json() as { rows: Array<{ rowId: string }> };
+    assert.ok(within);
+    assert.deepEqual(await orderedReadyRows(), [within.rowId, 'ready-first', arrival.rowId, 'ready-last']);
+    const changeAnchor = (status: string) => save({
+      type: 'row.update', id: 'progress-anchor', cells: { 'target-status': status },
+    });
+    await changeAnchor('target-ready');
+    const rejected = await move({ undoId }, '/undo');
+    assert.equal(rejected.status, 409, await rejected.clone().text());
+    assert.equal((await read()).rows.find(({ id }) => id === arrival.rowId)?.pageId, pageId);
+    await changeAnchor('target-active');
+    const undone = await move({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    assert.deepEqual((await f.get()).rows.map((row) => [row.pageId, row.cells['source-status']]), [[pageId, 'source-ready']]);
+    const { redoId } = await undone.json() as { redoId: string };
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.deepEqual(await orderedReadyRows(), [within.rowId, 'ready-first', arrival.rowId, 'ready-last']);
+    assert.equal((await read()).rows.find(({ id }) => id === arrival.rowId)?.pageId, pageId);
+  } finally {
+    await f.close();
+  }
+});
+
 test('relation picker creation checks both ACLs and rolls back stale targets or revoked access', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
