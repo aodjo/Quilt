@@ -1773,7 +1773,6 @@ function DatabasePanel({
             .filter((page) => page.type === 'database' && !page.wrappedKey)
             .map((page) => ({ id: page.id, title: page.title || t('common.untitled') }))}
           loadDatabase={api.fetchDatabase}
-          allowNewRelationInverse
           onSave={async (property, inverseName) => {
             if (propertyDialog === 'new') {
               await mutate({ type: 'property.add', property, placement,

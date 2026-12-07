@@ -744,11 +744,10 @@ export function LinkedDatabaseBlock({
           initialName={propertyEditor.initial?.name} initialIcon={propertyEditor.initial?.icon}
           data={data} databases={Object.values(context.pages).filter((page) => page.type === 'database' && !page.wrappedKey)
             .map((page) => ({ id: page.id, title: page.title || t('common.untitled') }))} loadDatabase={api.fetchDatabase}
-          allowNewRelationInverse={!propertyEditor.placement?.anchorId}
           onSave={(property, inverseName) => {
             if (!propertyEditor.property) {
-              return typeof inverseName === 'string' ? editSourceProperty({ type: 'property.add', property, inverseName })
-                : changeTableProperty({ type: 'property.add', property, ...propertyEditor.placement });
+              return changeTableProperty({ type: 'property.add', property, ...propertyEditor.placement,
+                ...(typeof inverseName === 'string' && { inverseName }) });
             }
             const patch = changedPropertyPatch(propertyEditor.property, property);
             return editSourceProperty(inverseName !== undefined && property.relation

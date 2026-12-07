@@ -3823,6 +3823,41 @@ try {
   assert.equal(newBackward.relation?.inversePropertyId, newForward.id);
   console.log('Verified both relation properties save together and a rejected target leaves the editor draft intact.');
 
+  stage = 'adding a two-way relation at a specific linked column position';
+  const anchoredSourceName = '연결 보기의 지정 위치에 추가할 속성';
+  const anchoredTargetName = '연결 보기에서 추가한 반대 속성';
+  const originalNativeOrder = (await request<DbData>(inverseSourceApi)).views.find(({ type }) => type === 'table')?.propertyOrder;
+  assert.ok(originalNativeOrder);
+  await page.goto(`${origin}/${linkHost.id}?view=${inverseLinkedView}`);
+  await page.getByRole('button', { name: `${updatedPropertyName} 속성 편집`, exact: true }).click();
+  await page.locator('.qdb-column-menu:popover-open').getByRole('button', { name: '오른쪽에 삽입', exact: true }).click();
+  await page.locator('.qdb-property-type-picker:popover-open').getByRole('button', { name: '관계형', exact: true }).click();
+  await newInverseEditor.getByRole('textbox', { name: '속성 이름', exact: true }).fill(anchoredSourceName);
+  await newInverseEditor.getByRole('combobox', { name: '연결할 데이터베이스', exact: true }).selectOption(inverseTarget.id);
+  await newInverseSwitch.click();
+  await newInverseInput.fill(anchoredTargetName);
+  const inverseLinkedApi = `/api/database/linked/${inverseLinkedView}`;
+  const [anchoredSave] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${inverseLinkedApi}/properties` && entry.request().method() === 'POST'),
+    newInverseEditor.getByRole('button', { name: '관계형 추가', exact: true }).click(),
+  ]);
+  assert.ok(anchoredSave.ok(), await anchoredSave.text());
+  const anchoredBody = anchoredSave.request().postDataJSON();
+  assert.equal(anchoredBody.operation.anchorId, inversePropertyId);
+  assert.equal(anchoredBody.operation.side, 'right');
+  assert.equal(anchoredBody.operation.inverseName, anchoredTargetName);
+  const { propertyId: anchoredId } = await anchoredSave.json() as { propertyId: string };
+  await newInverseEditor.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: `${anchoredSourceName} 속성 편집`, exact: true }).waitFor();
+  const sourceAfterAnchored = await request<DbData>(inverseSourceApi);
+  const anchoredCounterpart = sourceAfterAnchored.schema.properties.find(({ id }) => id === anchoredId)?.relation?.inversePropertyId;
+  assert.ok(anchoredCounterpart);
+  assert.equal((await request<DbData>(inverseTargetApi)).schema.properties.find(({ id }) => id === anchoredCounterpart)?.name, anchoredTargetName);
+  const linkedOrder = (await request<{ data: DbData }>(inverseLinkedApi)).data.views[0].propertyOrder;
+  assert.equal(linkedOrder[linkedOrder.indexOf(inversePropertyId) + 1], anchoredId);
+  assert.deepEqual(sourceAfterAnchored.views.find(({ type }) => type === 'table')?.propertyOrder, [...originalNativeOrder, anchoredId]);
+  console.log('Verified an atomically created reciprocal relation retains its linked column placement and independent source order.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');

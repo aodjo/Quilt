@@ -63,7 +63,6 @@ export interface PropertyEditorProps {
   databases: Array<{ id: string; title: string }>;
   loadDatabase: (id: string) => Promise<DbData>;
   onSave: (property: DbProperty, inverseName?: string | null) => Promise<void>;
-  allowNewRelationInverse?: boolean;
   onDuplicate?: () => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
@@ -78,7 +77,6 @@ export function PropertyEditor({
   databases,
   loadDatabase,
   onSave,
-  allowNewRelationInverse = false,
   onDuplicate,
   onDelete,
   onClose,
@@ -134,7 +132,7 @@ export function PropertyEditor({
     (item) => item.type === 'relation' && item.id !== property?.id,
   );
   const newRelation = type === 'relation' && !property;
-  const showRelationInverse = type === 'relation' && (property ? property.type === 'relation' : allowNewRelationInverse);
+  const showRelationInverse = type === 'relation' && (!property || property.type === 'relation');
   const targetDatabaseId =
     type === 'rollup'
       ? (relationProperties.find((item) => item.id === relationId)?.relation?.databaseId ?? '')
