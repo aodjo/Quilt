@@ -968,6 +968,123 @@ try {
   assert.deepEqual(await readDb(ownedHost), hostBefore);
   console.log('Verified the Move picker targets the owned data source and Undo restores it with the host view’s filter and sort.');
 
+  stage = 'moving an inline table row at a second source edge with keyboard Undo and Redo';
+  const inlineHost = await makePage('서로 다른 인라인 표의 행 이동 검증');
+  const inlineMovingId = 'paired-move-row';
+  const inlineSourceNeighbor = 'inline-cross-source-neighbor';
+  const inlineAnchor = 'inline-cross-target-anchor';
+  const inlineTail = 'inline-cross-target-tail';
+  const inlineBody = '양방향 링크와 함께 보존되는 본문';
+  for (const [db, id, title] of [
+    [relationSource, inlineSourceNeighbor, '양방향 원본에 남을 항목'],
+    [relationTarget, inlineAnchor, '받는 표 기준 항목'],
+    [relationTarget, inlineTail, '보호된 받는 표 항목'],
+  ] as const) await mutate(db, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
+
+  const createInlineTable = async (database: Page, name: string, changes: Partial<DbData['views'][number]> = {}) => {
+    const { views, defaultViewId } = await readDb(database);
+    const view = views.find(({ id }) => id === defaultViewId);
+    assert.ok(view);
+    const id = crypto.randomUUID();
+    await request(`${databaseApi(database)}/linked`, 'POST', {
+      id, pageId: inlineHost.id, view: { ...view, ...changes, id, name },
+    });
+    return id;
+  };
+  const senderLink = await createInlineTable(relationSource, '필터와 정렬이 있는 원본 표', {
+    filters: [{ id: 'inline-source-visible', propertyId: 'title', operator: 'contains', value: '양방향' }],
+    sorts: [{ propertyId: 'title', direction: 'asc' }],
+  });
+  const receiverLink = await createInlineTable(relationTarget, '행을 받는 표', { rowOrder: [inlineAnchor, inlineTail] });
+  const protectedLink = await createInlineTable(relationTarget, '필터와 정렬이 있는 받는 표', {
+    filters: [{ id: 'inline-target-protected', propertyId: 'title', operator: 'contains', value: '보호된' }],
+    sorts: [{ propertyId: 'title', direction: 'desc' }],
+  });
+  const inlineView = async (id: string) => (await request<{ data: DbData }>(`/api/database/linked/${id}`)).data.views[0];
+  const [senderView, receiverView, protectedView] = await Promise.all([senderLink, receiverLink, protectedLink].map(inlineView));
+  const [originNativeViews, receiverNativeViews] = await Promise.all([relationSource, relationTarget].map(async (db) => (await readDb(db)).views));
+  const inlinePath = `${origin}/${inlineHost.id}`;
+  await page.goto(inlinePath);
+  const inlineTable = (link: string) => page.locator(`#linked-${link}`);
+  const localRow = (link: string, id: string) => inlineTable(link).locator(`tr[data-row-id="${id}"]`);
+  const inlineHandle = localRow(senderLink, inlineMovingId).locator('[data-table-row-action-trigger]');
+  const edgeOf = async (link: string, id: string) => {
+    const receiver = localRow(link, id);
+    await receiver.scrollIntoViewIfNeeded();
+    const bounds = await receiver.boundingBox();
+    assert.ok(bounds);
+    return { receiver, targetPosition: { x: 70, y: Math.floor(bounds.height) - 2 } };
+  };
+  const transferApi = `${databaseApi(relationSource)}/rows/move`;
+  const transfers: string[] = [];
+  page.on('request', (entry) => {
+    const path = new URL(entry.url()).pathname;
+    if (entry.method() === 'POST' && /^\/api\/database\/[^/]+\/rows\/move(?:\/(?:undo|redo))?$/.test(path)) transfers.push(path);
+  });
+  const uidRows = (link: string) => inlineTable(link).locator('tr[data-row-id]').evaluateAll((rows) =>
+    rows.map((entry) => entry.getAttribute('data-row-id')));
+
+  const protectedEdge = await edgeOf(protectedLink, inlineTail);
+  await inlineHandle.dragTo(protectedEdge.receiver, { targetPosition: protectedEdge.targetPosition });
+  assert.equal(await localRow(senderLink, inlineMovingId).count(), 1);
+  assert.deepEqual(transfers, []);
+
+  const validEdge = await edgeOf(receiverLink, inlineAnchor);
+  const transfer = async (path: string, action: () => Promise<void>) => {
+    const [reply] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === path && entry.request().method() === 'POST'), action(),
+    ]);
+    assert.ok(reply.ok(), await reply.text());
+    return reply;
+  };
+  const dropped = await transfer(transferApi, () => inlineHandle.dragTo(validEdge.receiver, { targetPosition: validEdge.targetPosition }));
+  assert.deepEqual(dropped.request().postDataJSON(), {
+    rowIds: [inlineMovingId], destination: { kind: 'database', databaseId: relationTarget.id },
+    placement: { viewId: receiverLink, linked: true, rowId: inlineAnchor, position: 'after' },
+  });
+  const droppedRow = await dropped.json() as DatabaseRowMoveResult;
+  assert.deepEqual(droppedRow.rows, [{ sourceRowId: inlineMovingId, rowId: inlineMovingId, pageId: relationPageId }]);
+  assert.ok(droppedRow.undoId);
+
+  const verifyInlineHistory = async (moved: boolean) => {
+    await localRow(moved ? receiverLink : senderLink, inlineMovingId).waitFor();
+    await localRow(moved ? senderLink : receiverLink, inlineMovingId).waitFor({ state: 'detached' });
+    assert.equal(page.url(), inlinePath);
+    assert.deepEqual(await uidRows(receiverLink), moved ? [inlineAnchor, inlineMovingId, inlineTail] : [inlineAnchor, inlineTail]);
+    assert.deepEqual(await uidRows(protectedLink), [inlineTail]);
+    const [origin, receiver, peer, savedSender, savedReceiver, savedProtected, movedPage] = await Promise.all([
+      readDb(relationSource), readDb(relationTarget), readDb(relationPeer), inlineView(senderLink),
+      inlineView(receiverLink), inlineView(protectedLink), readBody(relationPageId, inlineBody),
+    ]);
+    const present = (moved ? receiver : origin).rows.find(({ id }) => id === inlineMovingId);
+    assert.equal(present?.pageId, relationPageId);
+    assert.equal([...origin.rows, ...receiver.rows].filter(({ pageId }) => pageId === relationPageId).length, 1);
+    assert.deepEqual(present?.cells.paired, ['relation-peer']);
+    assert.equal(movedPage.parentId, moved ? relationTarget.id : relationSource.id);
+    assert.deepEqual(peer.rows[0]?.cells[sourceInverse] ?? [], moved ? [] : [inlineMovingId]);
+    assert.deepEqual(peer.rows[0]?.cells[targetInverse] ?? [], moved ? [inlineMovingId] : []);
+    assert.deepEqual(origin.views, originNativeViews);
+    assert.deepEqual(receiver.views, receiverNativeViews);
+    assert.deepEqual(savedSender, senderView);
+    assert.deepEqual(savedProtected, protectedView);
+    assert.deepEqual(savedReceiver, { ...receiverView, rowOrder: moved ? [inlineAnchor, inlineMovingId, inlineTail] : [inlineAnchor, inlineTail] });
+  };
+  await verifyInlineHistory(true);
+  const historyCell = localRow(senderLink, inlineSourceNeighbor).locator('td[data-property-id="title"]');
+  const undone = await transfer(`${transferApi}/undo`, () => historyCell.press('ControlOrMeta+z'));
+  assert.deepEqual(undone.request().postDataJSON(), { undoId: droppedRow.undoId });
+  const inlineUndo = await undone.json() as DatabaseRowMoveUndoResult;
+  assert.deepEqual(inlineUndo.restoredIds, [inlineMovingId]);
+  assert.ok(inlineUndo.redoId);
+  await verifyInlineHistory(false);
+  const redone = await transfer(`${transferApi}/redo`, () => historyCell.press('ControlOrMeta+Shift+z'));
+  assert.deepEqual(redone.request().postDataJSON(), { redoId: inlineUndo.redoId });
+  await verifyInlineHistory(true);
+  await page.reload();
+  await verifyInlineHistory(true);
+  assert.deepEqual(transfers, [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
+  console.log('Verified cross-source inline row edge placement, independent views, canonical body and backlinks, and one keyboard Undo/Redo request each.');
+
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
 } catch (error) {
