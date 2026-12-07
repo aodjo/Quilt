@@ -918,6 +918,93 @@ test('form relation answers only use readable, live rows from the configured tar
   } finally { await f.close(); }
 });
 
+test('form submissions synchronize reciprocal links without taking over a one-page back-link', async () => {
+  const f = await fixture();
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    const target = await f.create('Reciprocal form targets');
+    const targetPath = `/api/database/${target.id}`;
+    const stamp = new Date().toISOString();
+    const changeTarget = async (action: DbMutation) => {
+      const result = await f.req('owner', `${targetPath}/mutate`, 'POST', action);
+      assert.equal(result.status, 200, await result.clone().text());
+    };
+    for (const id of ['alpha', 'beta', 'gamma']) await changeTarget({
+      type: 'row.add', row: { id, cells: { title: id }, createdAt: stamp, updatedAt: stamp },
+    });
+    const share = await f.req('owner', `/api/pages/${target.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });
+    assert.equal(share.status, 200, await share.clone().text());
+    assert.equal((await f.req('owner', `/api/pages/${target.id}/sharing/people`, 'POST', {
+      email: 'member@example.test', permission: 'view',
+    })).status, 200);
+    const paired = await f.mutate({ type: 'property.add', property: { id: 'project', type: 'relation', name: 'Project',
+      relation: { databaseId: target.id } }, inverseName: 'Responses' });
+    const inverse = paired.schema.properties.find(({ id }) => id === 'project')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    const readTarget = async () => await (await f.req('owner', targetPath)).json() as DbData;
+    const responseLinks = async (id: string) => (await readTarget()).rows.find((row) => row.id === id)?.cells[inverse];
+    await f.mutate({ type: 'view.add', view: { ...paired.views[0], id: 'paired-form', type: 'form',
+      form: { questions: [{ propertyId: 'title' }, { propertyId: 'project', required: true }] } } });
+    const form = `${f.endpoint}/forms/paired-form`;
+    const shareForm = (audience: 'workspace' | 'public') =>
+      f.req('owner', `${form}/sharing`, 'PUT', { audience, submissionAccess: 'edit' });
+    const submit = (actor: string, path: string, project: string, submissionId = crypto.randomUUID()) =>
+      f.req(actor, path, 'POST', { submissionId, answers: { title: project, project: [project] } });
+    assert.equal((await shareForm('workspace')).status, 200);
+    assert.equal((await f.req('member', `${targetPath}/mutate`, 'POST', {
+      type: 'row.update', id: 'alpha', cells: { title: 'Direct modification' },
+    })).status, 403);
+    const named = await submit('member', form, 'alpha');
+    assert.equal(named.status, 200, await named.clone().text());
+    const { responsePageId } = await named.json() as { responsePageId: string };
+    const namedRow = (await f.get()).rows.find(({ pageId }) => pageId === responsePageId);
+    assert.ok(namedRow);
+    assert.deepEqual(await responseLinks('alpha'), [namedRow.id]);
+
+    const edited = await f.req('member', `/api/database/submission-pages/${responsePageId}`, 'PUT', {
+      changes: { project: { before: ['alpha'], after: ['beta'] } },
+    });
+    assert.equal(edited.status, 200, await edited.clone().text());
+    assert.deepEqual(await responseLinks('alpha') ?? [], []);
+    assert.deepEqual(await responseLinks('beta'), [namedRow.id]);
+
+    const opened = await shareForm('public');
+    assert.equal(opened.status, 200, await opened.clone().text());
+    const { publicToken } = await opened.json() as { publicToken: string };
+    const publicPath = `/api/form-responses/${publicToken}`;
+    const publicResponse = await submit('', publicPath, 'alpha');
+    assert.equal(publicResponse.status, 200, await publicResponse.clone().text());
+    const anonymous = (await f.get()).rows.find(({ cells }) => cells.title === 'alpha' &&
+      Array.isArray(cells.project) && cells.project[0] === 'alpha');
+    assert.ok(anonymous);
+    assert.equal(anonymous.createdBy, undefined);
+    assert.deepEqual(await responseLinks('alpha'), [anonymous.id]);
+
+    await changeTarget({ type: 'property.update', id: inverse, patch: {
+      relation: { databaseId: f.page.id, limit: 1 },
+    } });
+    const occupied = await submit('', publicPath, 'beta');
+    assert.equal(occupied.status, 409, await occupied.clone().text());
+    assert.deepEqual(await responseLinks('beta'), [namedRow.id]);
+    assert.equal((await f.get()).rows.length, 2);
+
+    const retryId = crypto.randomUUID();
+    f.db.sqlite.exec(`CREATE TEMP TRIGGER reject_form_inverse BEFORE UPDATE ON page_content
+      WHEN OLD.page_id='${target.id}' BEGIN SELECT RAISE(IGNORE); END`);
+    try {
+      const rejected = await submit('', publicPath, 'gamma', retryId);
+      assert.equal(rejected.status, 409, await rejected.clone().text());
+      assert.equal((await f.get()).rows.length, 2);
+      assert.deepEqual(await responseLinks('gamma') ?? [], []);
+    } finally { f.db.sqlite.exec('DROP TRIGGER reject_form_inverse'); }
+    const retried = await submit('', publicPath, 'gamma', retryId);
+    assert.equal(retried.status, 200, await retried.clone().text());
+    const gammaResponse = (await f.get()).rows.find(({ cells }) => cells.title === 'gamma');
+    assert.ok(gammaResponse);
+    assert.deepEqual(await responseLinks('gamma'), [gammaResponse.id]);
+  } finally { await f.close(); }
+});
+
 test('map views create a location once and remember only a valid place property', async () => {
   const f = await fixture();
   try {

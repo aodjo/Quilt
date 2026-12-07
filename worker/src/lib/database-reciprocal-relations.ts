@@ -65,7 +65,7 @@ interface WorkingDatabase {
 export async function planReciprocalRelationEdits(
   seeds: ReadonlyMap<string, ReciprocalRelationDataset>,
   loadTarget: (id: string) => Promise<ReciprocalRelationDataset>,
-  actorId: string,
+  actorId: string | undefined,
   now: Date,
   allowDisplacement = true,
 ) {

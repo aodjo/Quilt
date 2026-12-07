@@ -4192,6 +4192,64 @@ async function uploadDatabaseFormFile(c: Context<AppEnv>, request: FormRequest) 
   }
 }
 
+type FormResponseCommitOptions = DatabaseCommitOptions & (
+  { formResponse: DatabaseFormAdmission } | { formSubmissionEdit: NonNullable<DatabaseCommitOptions['formSubmissionEdit']> }
+);
+
+async function commitDatabaseFormReciprocalLinks(
+  db: D1Database, source: Page, previous: Awaited<ReturnType<typeof stored>>, next: DbData,
+  children: Child[], options: FormResponseCommitOptions, activity?: ReturnType<typeof workspaceActivityActor>,
+) {
+  if (!reciprocalRelationCellsChanged(previous.data, next))
+    return await commit(db, source, previous, next, children, true, undefined, activity, options);
+
+  const active = (page: Page) => ({
+    sql: `EXISTS (SELECT 1 FROM pages_meta live
+      WHERE live.id=? AND live.created_at=? AND live.workspace_id IS ? AND live.type='database'
+        AND live.scope IN ('personal','team') AND NULLIF(live.wrapped_key,'') IS NULL
+        AND NOT ${pageArchiveExistsSql('live.id')}
+        AND NOT ${retiredPrimarySourceSql('live.id', 'live.created_at')})`,
+    values: [page.id, page.createdAt, source.workspaceId ?? null],
+  });
+  const plans = new Map([[source.id, { page: source, previous, data: next } satisfies ReciprocalDatabaseWrite]]);
+  // Admission and the checked relation choices authorize derived updates only. A form cannot replace
+  // somebody else's existing one-page back-link, even when the respondent can read the target.
+  const staged = await planReciprocalRelationEdits(new Map([[source.id, { previous: previous.data, data: next }]]), async (id) => {
+    const page = await getPage(db, id);
+    if (!page || page.workspaceId !== source.workspaceId)
+      return deny('A related database is no longer available', 409);
+    const guard = active(page);
+    if (!await db.prepare(`SELECT 1 WHERE ${guard.sql}`).bind(...guard.values).first())
+      return deny('A related database is no longer available', 409);
+    const old = await stored(db, page);
+    plans.set(id, { page, previous: old, data: old.data });
+    return { previous: old.data, data: old.data };
+  }, options.editorId, new Date(), false);
+
+  const statements = [];
+  const checks = [];
+  // The response write validates the selected targets' old revisions, so it goes before their inverse writes.
+  for (const [id, { page, previous }] of plans) {
+    const data = staged.get(id)!.data;
+    const local = id === source.id;
+    const write = await prepareDatabaseCommit(db, page, previous, data, local ? children : [],
+      data.revision !== previous.data.revision, undefined, local ? activity : undefined,
+      local ? options : {});
+    const guard = active(page);
+    statements.push(...write.statements);
+    checks.push(db.prepare(`SELECT CASE WHEN ${guard.sql} AND EXISTS(
+      SELECT 1 FROM page_content WHERE page_id=? AND content ->> '_commit'=?
+    ) THEN 1 ELSE json('database_reciprocal_conflict') END`).bind(...guard.values, id, write.token));
+  }
+  try {
+    await db.batch([...statements, ...checks]);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && /malformed JSON/i.test(error.message)) return false;
+    throw error;
+  }
+}
+
 async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, submit = false) {
   c.header('Cache-Control', 'no-store');
   c.header('X-Robots-Tag', 'noindex, nofollow');
@@ -4287,9 +4345,9 @@ async function databaseFormResponse(c: Context<AppEnv>, request: FormRequest, su
           return references ? { ...question, options: references.map(({ id, name }) => ({ id, name, color: 'default' as const })) } : question;
         }) }, cells);
       }
-      if (await commit(db, page, old, next, children, true, undefined, creditedActor ? workspaceActivityActor(c.get('user')) : undefined,
+      if (await commitDatabaseFormReciprocalLinks(db, page, old, next, children,
         { formResponse, formEmail, formPeople, formRelations: relations.selection, formSubmission, formUpload,
-          editorId: creditedActor, trackRowEdits: !!creditedActor }))
+          editorId: creditedActor, trackRowEdits: !!creditedActor }, creditedActor ? workspaceActivityActor(c.get('user')) : undefined))
         return c.json<DbFormSubmitResult>({ success: true, ...(formSubmission && { responsePageId: formSubmission.pageId }) });
     }
     return deny('The database changed repeatedly. Please retry.', 409);
@@ -4459,9 +4517,9 @@ databaseRouter.put('/submission-pages/:pageId', async (c) => {
           return c.json({ code: 'form_attachment_unavailable', error: 'An attachment expired or belongs to another response.' }, 409);
         }
       }
-      if (await commit(c.env.DB, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')),
+      if (await commitDatabaseFormReciprocalLinks(c.env.DB, page, old, next, [],
         { editorId: actorId, trackRowEdits: true, formUpload, formPeople, formRelations: relations.selection,
-          formSubmissionEdit: { page: child, actorId, rowId: row.id } })) {
+          formSubmissionEdit: { page: child, actorId, rowId: row.id } }, workspaceActivityActor(c.get('user')))) {
         return c.json(await projectFormSubmission(c.env.DB, scope, updated));
       }
     }
