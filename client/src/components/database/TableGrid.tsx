@@ -387,7 +387,8 @@ export function TableGrid({
     : [];
   const grouped = !!groupProperty;
   const transferTarget = !readOnly && databaseId && sidebarDocumentTarget &&
-    !grouped && !view.sorts.length && !view.filters.length && !quickSearchActive
+    !view.groupBy && !view.subGroupBy && view.subItemsFilter !== 'children' &&
+    !view.sorts.length && !view.filters.length && !view.chartSlices?.length && !quickSearchActive
     ? { databaseId, ...sidebarDocumentTarget } : undefined;
   const canInsertSidebarPage = !groupProperty || canImportIntoDatabaseGroup(groupProperty);
   const sidebarImport = useSidebarDocumentImport(databaseId, view.id, readOnly ? undefined : sidebarDocumentTarget);
