@@ -25,7 +25,7 @@ import { useI18n } from '../../i18n';
 import { normalizeSearch } from '../../lib/searchText';
 import type { CellChoice } from './CellValue';
 import {
-  DATABASE_DATE_FILTER_OPERATORS, databaseDateFilterChange, isDatabaseDateFilterValue,
+  DATABASE_DATE_FILTER_OPERATORS, databaseDateFilterChange, defaultDatabaseDateFilter, isDatabaseDateFilterValue,
   isDatabaseDateProperty, isSpecialDateOperator,
 } from '../../lib/databaseDateFilters';
 import { DatabaseDateFilterValue } from './DatabaseDateFilterValue';
@@ -294,18 +294,19 @@ function FilterRule({
         (property && databaseDateFilterPropertyAllowed(property)));
   const changeProperty = (propertyId: string) => {
     const next = properties.find((candidate) => candidate.id === propertyId);
-    const nextDate = isDatabaseDateProperty(next) || computedDateProperties.has(propertyId);
+    const nextDate = defaultDatabaseDateFilter(next, computedDateProperties.has(propertyId));
     const nextStatus = next?.type === 'status';
     let operator = filter.operator;
-    if (nextDate || (nextStatus && !isStatusEquality(operator))) operator = 'equals';
+    if (nextDate) operator = nextDate.operator;
+    else if (nextStatus && !isStatusEquality(operator)) operator = 'equals';
     else if (!nextStatus && (dateProperty || filter.relativeDate || filter.dateRange || isSpecialDateOperator(operator)))
       operator = 'contains';
     update({
       propertyId, operator,
       value: nextStatus || nextDate ? undefined : '',
       statusTargets: nextStatus ? [] : undefined,
-      relativeDate: nextDate ? { kind: 'point', unit: 'day', offset: 0 } : undefined,
-      dateRange: undefined, dateEndpoint: undefined,
+      relativeDate: nextDate?.relativeDate,
+      dateRange: undefined, dateEndpoint: nextDate?.dateEndpoint,
     });
   };
   return (
@@ -395,17 +396,16 @@ function FilterGroup({
   const addFilter = () => {
     const property = properties[0];
     if (!property || capacity <= 0) return;
-    const dateProperty = isDatabaseDateProperty(property) || computedDateProperties.has(property.id);
+    const date = defaultDatabaseDateFilter(property, computedDateProperties.has(property.id));
     onChange(
       [
         ...filters,
         {
           id: crypto.randomUUID(),
           propertyId: property.id,
-          operator: property.type === 'status' || dateProperty ? 'equals' : 'contains',
-          ...(property.type === 'status' ? { statusTargets: [] }
-            : dateProperty ? { relativeDate: { kind: 'point', unit: 'day', offset: 0 } as const }
-              : { value: '' }),
+          ...(date ?? (property.type === 'status'
+            ? { operator: 'equals', statusTargets: [] }
+            : { operator: 'contains', value: '' })),
         },
       ],
       mode,

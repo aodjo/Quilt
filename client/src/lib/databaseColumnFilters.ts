@@ -1,6 +1,6 @@
 import { DATABASE_FILTER_LIMIT, type DbFilter, type DbFilterExpression, type DbFilterGroup, type DbProperty } from '../../../worker/src/lib/database-types';
 import { countFilterExpressions, isFilterGroup } from '../../../worker/src/lib/database-filters';
-import { DATABASE_DATE_FILTER_OPERATORS, isDatabaseDateProperty } from './databaseDateFilters';
+import { DATABASE_DATE_FILTER_OPERATORS, defaultDatabaseDateFilter, isDatabaseDateProperty } from './databaseDateFilters';
 
 const EMPTY = ['is_empty', 'is_not_empty'] as const;
 const COMPARISON = ['equals', 'not_equals'] as const;
@@ -32,10 +32,11 @@ export function columnFilterOperators(property: DbProperty, computedDate: boolea
 
 export function newColumnFilter(property: DbProperty, computedDate: boolean): DbFilter {
   const id = crypto.randomUUID();
+  const date = defaultDatabaseDateFilter(property, computedDate);
+  if (date) return { id, propertyId: property.id, ...date };
   const operator = columnFilterOperators(property, computedDate)[0]!;
   return {
     id, propertyId: property.id, operator,
-    ...(isDatabaseDateProperty(property) || computedDate) && { relativeDate: { kind: 'point', unit: 'day', offset: 0 } },
     ...property.type === 'status' && { statusTargets: [] },
     ...operator === 'contains' && { value: '' },
   };

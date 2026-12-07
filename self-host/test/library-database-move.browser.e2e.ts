@@ -2469,6 +2469,66 @@ try {
   await page.clock.setFixedTime(new Date(now));
   console.log('Verified date formulas and rollups drive read-only Calendar placement, with a multiweek range in native, linked and published views.');
 
+  stage = 'filtering Date range rollups by their calendar week and endpoint';
+  const setRollupFilterRelations = (related: string[]) => request(`${formulaCalendarApi}/mutate`, 'POST', {
+    type: 'row.update', id: formulaCalendarRowId, cells: { 'formula-calendar-relation': related },
+  });
+  await setRollupFilterRelations([]);
+  const emptyRollupData = await request<DbData>(formulaCalendarApi);
+  assert.ok(emptyRollupData.rows.every(({ id }) => emptyRollupData.computed?.[id]?.[rangeRollupId] == null));
+  await page.clock.setFixedTime(new Date('2026-12-03T12:00:00+09:00'));
+  const rollupFilterUrl = `${origin}/${formulaCalendar.id}?view=${rangeTable.id}`;
+  const quickRollupFilter = page.getByRole('dialog', { name: `${rangeRollupName} 필터`, exact: true });
+  const quickRollupFilterChip = page.locator('.qdb-quick-filter-chip').filter({ hasText: rangeRollupName });
+  const addQuickRollupFilter = async () => {
+    await page.getByRole('button', { name: '필터', exact: true }).click();
+    await page.getByRole('dialog', { name: '필터 기준', exact: true })
+      .getByRole('option', { name: rangeRollupName, exact: true }).click();
+    await quickRollupFilter.waitFor();
+  };
+  const rollupEndpoint = (filter: Locator) => filter.getByRole('combobox', { name: '날짜 옵션', exact: true });
+  const assertRollupFilterDefaults = async (filter: Locator) => {
+    assert.equal(await filter.getByRole('combobox', { name: '조건', exact: true }).inputValue(), 'is_relative');
+    assert.equal(await filter.getByRole('combobox', { name: '날짜 기간', exact: true }).inputValue(), 'this');
+    assert.equal(await filter.getByRole('combobox', { name: '날짜 단위', exact: true }).inputValue(), 'week');
+    assert.equal(await rollupEndpoint(filter).inputValue(), 'start');
+  };
+  await page.goto(rollupFilterUrl);
+  await addQuickRollupFilter();
+  await assertRollupFilterDefaults(quickRollupFilter);
+  await quickRollupFilter.getByRole('button', { name: '필터 삭제', exact: true }).click();
+  await quickRollupFilter.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: '보기 설정', exact: true }).click();
+  const advancedRollupSettings = page.getByRole('dialog', { name: '보기 설정', exact: true });
+  await advancedRollupSettings.locator('[data-view-settings-section="filters"]').click();
+  await advancedRollupSettings.getByRole('button', { name: '필터 추가', exact: true }).click();
+  const advancedRollupRule = advancedRollupSettings.locator('.qdb-filter-rule');
+  await advancedRollupRule.getByRole('combobox', { name: '필터 속성', exact: true }).selectOption(rangeRollupId);
+  await assertRollupFilterDefaults(advancedRollupRule);
+  await page.keyboard.press('Escape');
+  await advancedRollupSettings.waitFor({ state: 'hidden' });
+
+  await setRollupFilterRelations([rollupCalendarRowId, lateRollupCalendarRowId]);
+  await page.goto(rollupFilterUrl);
+  await addQuickRollupFilter();
+  await assertRollupFilterDefaults(quickRollupFilter);
+  const filteredRangeRow = page.locator(`.qdb-table tr[data-row-id="${formulaCalendarRowId}"]`);
+  await filteredRangeRow.waitFor();
+  await rollupEndpoint(quickRollupFilter).selectOption('end');
+  await filteredRangeRow.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '모두에게 저장', exact: true }).click();
+  await page.getByRole('button', { name: '모두에게 저장', exact: true }).waitFor({ state: 'hidden' });
+  await page.reload();
+  await quickRollupFilterChip.click();
+  assert.equal(await rollupEndpoint(quickRollupFilter).inputValue(), 'end');
+  assert.equal(await filteredRangeRow.count(), 0);
+  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.update', id: rangeTable.id,
+    patch: { filters: rangeTable.filters } });
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified empty and populated Date range rollups default to this week, with Start/End matching and persisted edits.');
+
   stage = 'displaying computed rollup ranges as localized durations';
   const daysSourceId = 'duration-days-source';
   const singleSourceId = 'duration-single-source';

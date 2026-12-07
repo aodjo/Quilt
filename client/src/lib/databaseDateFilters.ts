@@ -8,15 +8,30 @@ export const DATABASE_DATE_FILTER_OPERATORS = [
   'equals', 'before', 'after', 'on_or_before', 'on_or_after', 'is_relative', 'is_between', 'is_empty', 'is_not_empty',
 ] as const satisfies readonly DbFilter['operator'][];
 
+const isDateRangeRollup = (property?: DbProperty) =>
+  property?.type === 'rollup' && property.rollup?.aggregation === 'date_range';
+
 export const isDatabaseDateProperty = (property?: DbProperty) =>
-  !!property && DATABASE_DATE_TYPES.some((type) => type === property.type);
+  !!property && (DATABASE_DATE_TYPES.some((type) => type === property.type) || isDateRangeRollup(property));
+
+export function defaultDatabaseDateFilter(property: DbProperty | undefined, computedDate: boolean):
+  Pick<DbFilter, 'operator' | 'relativeDate' | 'dateEndpoint'> | undefined {
+  if (isDateRangeRollup(property))
+    return { operator: 'is_relative', relativeDate: { kind: 'current', unit: 'week' }, dateEndpoint: 'start' };
+  if (isDatabaseDateProperty(property) || computedDate)
+    return { operator: 'equals', relativeDate: { kind: 'point', unit: 'day', offset: 0 } };
+}
 
 const isPointOperator = (operator: DbFilter['operator']) => POINT_OPERATORS.some((value) => value === operator);
 export const isSpecialDateOperator = (operator: DbFilter['operator']) => SPECIAL_DATE_OPERATORS.some((value) => value === operator);
 
 export function computedDatabaseDateProperties(data: Pick<DbData, 'schema' | 'computed'>) {
-  const candidates = new Set(data.schema.properties.filter(({ type }) => type === 'formula' || type === 'rollup').map(({ id }) => id));
+  const candidates = new Set<string>();
   const dates = new Set<string>();
+  for (const property of data.schema.properties) {
+    if (isDateRangeRollup(property)) dates.add(property.id);
+    else if (property.type === 'formula' || property.type === 'rollup') candidates.add(property.id);
+  }
   if (!candidates.size) return dates;
   for (const cells of Object.values(data.computed ?? {})) {
     for (const [id, cell] of Object.entries(cells)) {
