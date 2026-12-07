@@ -2949,6 +2949,14 @@ try {
   const relationPickerRow = page.locator(`.qdb-table tr[data-row-id="${relationPickerItem}"]`);
   const openRelationCell = () => relationPickerRow.getByRole('button', { name: relationPickerProperty.name, exact: true }).click();
   const readRelations = async () => (await request<DbData>(relationPickerApi)).rows.find(({ id }) => id === relationPickerItem)?.cells[relationPickerProperty.id];
+  const openSelectedRelation = async (entry: { id: string; title: string }, expected: string[]) => {
+    await linkedRelations.getByRole('button', { name: entry.title, exact: true }).click();
+    await page.waitForURL((url) => url.pathname === `/${relationPickerTarget.id}` &&
+      url.searchParams.get('row') === entry.id && url.searchParams.get('rowMode') === 'side' &&
+      url.searchParams.get('rowPreview') === 'relation');
+    await page.locator('.qdb-row-detail').getByRole('heading', { name: entry.title, exact: true }).waitFor();
+    assert.deepEqual(await readRelations(), expected);
+  };
   const commitRelations = async (expected: string[], action: () => Promise<void>) => {
     const [saved] = await Promise.all([
       page.waitForResponse((entry) => new URL(entry.url()).pathname === `${relationPickerApi}/mutate` &&
@@ -2970,6 +2978,9 @@ try {
   await unlinkRelation(betaRelation.title).waitFor();
   await relationSearch.press('Escape');
   await relationDialog.waitFor({ state: 'hidden' });
+  await openRelationCell();
+  await openSelectedRelation(alphaRelation, [alphaRelation.id, betaRelation.id]);
+  await page.goto(`${origin}/${relationPickerSource.id}`);
 
   stage = 'enforcing a one-page relation limit after changing it in the property editor';
   const relationEditor = page.getByRole('dialog', { name: '속성 편집', exact: true });
@@ -3003,10 +3014,11 @@ try {
   await relationDialog.waitFor({ state: 'hidden' });
 
   stage = 'applying the same relation picker in native row detail and linked table and row detail';
+  const openRelationDetailPicker = () => page.locator(`.qdb-row-detail [data-property-id="${relationPickerProperty.id}"]`)
+    .getByRole('button', { name: relationPickerProperty.name, exact: true }).click();
   const openRelationDetail = async () => {
     await relationPickerRow.locator('.qdb-open-row').click();
-    await page.locator(`.qdb-row-detail [data-property-id="${relationPickerProperty.id}"]`)
-      .getByRole('button', { name: relationPickerProperty.name, exact: true }).click();
+    await openRelationDetailPicker();
   };
   await openRelationDetail();
   await commitRelations([], () => unlinkRelation(alphaRelation.title).click());
@@ -3020,6 +3032,8 @@ try {
   await openRelationDetail();
   await commitRelations([betaRelation.id], () => availableRelation(betaRelation.title).click());
   await relationDialog.waitFor({ state: 'hidden' });
+  await openRelationDetailPicker();
+  await openSelectedRelation(betaRelation, [betaRelation.id]);
   await page.goto(`${origin}/${relationPickerSource.id}`);
   await openRelationEditor();
   assert.equal(await limitSelect.inputValue(), '1');
@@ -3027,7 +3041,7 @@ try {
   await saveRelationEditor();
   assert.deepEqual(await readRelationSettings(), { databaseId: relationPickerTarget.id });
   assert.deepEqual(await readRelations(), [betaRelation.id]);
-  console.log('Verified limits, search, unlinking and replacement across native and linked relation pickers.');
+  console.log('Verified limits, search, unlinking, replacement and original page previews across native and linked relation pickers.');
 
   assert.deepEqual(runtimeErrors, []);
 
