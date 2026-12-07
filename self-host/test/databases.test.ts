@@ -5838,6 +5838,134 @@ test('the first row in an empty linked table has independent order across Undo a
   }
 });
 
+test('a title-filtered table transfer updates both title records and replays the exact change', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Native title-filtered table');
+    const endpoint = `/api/database/${target.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const stamp = new Date().toISOString();
+    await save({ type: 'row.add', row: { id: 'anchor', cells: { title: 'AnchorTag' }, createdAt: stamp, updatedAt: stamp } });
+    const viewId = (await read()).views[0]!.id;
+    const applyFilter = (value: string, operator: DbFilter['operator'] = 'contains') => save({
+      type: 'view.update', id: viewId, patch: { filters: [{ id: 'drop-title', propertyId: 'title', operator, value }] },
+    });
+    await f.addRow('existing-page', 'Draft');
+    await f.addRow('lazy-page', 'Pending');
+    await f.addRow('complete', 'Already Tag');
+    const page = await f.req('owner', f.endpoint + '/row/existing-page/page');
+    assert.equal(page.status, 200, await page.clone().text());
+    const { pageId } = await page.json() as { pageId: string };
+    const originalContent = templateBody('The body stays on this page');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: originalContent })).status, 200);
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const args = {
+      rowIds: ['existing-page', 'lazy-page', 'complete'],
+      destination: { kind: 'database', databaseId: target.id },
+      placement: { viewId, rowId: 'anchor', position: 'after', titleContains: 'Tag' },
+    };
+    await applyFilter('AnchorTag', 'equals');
+    assert.equal((await move(args)).status, 404);
+    await applyFilter('Anchor');
+    assert.equal((await move(args)).status, 404);
+    assert.deepEqual((await f.get()).rows.map((row) => row.cells.title), ['Draft', 'Pending', 'Already Tag']);
+    await applyFilter('Tag');
+    const transferred = await move(args);
+    assert.equal(transferred.status, 200, await transferred.clone().text());
+    const { rows, undoId } = await transferred.json() as {
+      rows: Array<{ sourceRowId: string; rowId: string; pageId: string }>; undoId: string;
+    };
+    assert.ok(undoId);
+    assert.equal(rows[0]?.pageId, pageId);
+    const metadata = () => rows.map(({ pageId }) =>
+      f.db.sqlite.prepare('SELECT title,parent_id FROM pages_meta WHERE id=?').get(pageId));
+    assert.deepEqual(metadata().map((row) => row?.title), ['DraftTag', 'PendingTag', 'Already Tag']);
+    assert.deepEqual((await read()).rows.map((row) => row.cells.title), ['AnchorTag', 'DraftTag', 'PendingTag', 'Already Tag']);
+    const rename = (title: string) => save({ type: 'row.update', id: rows[0]!.rowId, cells: { title } });
+    await rename('Manually revised Tag');
+    assert.equal((await move({ undoId }, '/undo')).status, 409);
+    assert.equal(metadata()[0]?.title, 'Manually revised Tag');
+    assert.deepEqual((await f.get()).rows, []);
+    await rename('DraftTag');
+    const undone = await move({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const { redoId } = await undone.json() as { redoId: string };
+    assert.ok(redoId);
+    assert.deepEqual(metadata().map((row) => [row?.title, row?.parent_id]), [
+      ['Draft', f.page.id], ['Pending', f.page.id], ['Already Tag', f.page.id],
+    ]);
+    assert.deepEqual((await f.get()).rows.map((row) => row.cells.title), ['Draft', 'Pending', 'Already Tag']);
+    await applyFilter('Anchor');
+    assert.equal((await move({ redoId }, '/redo')).status, 409);
+    assert.deepEqual((await read()).rows.map(({ id }) => id), ['anchor']);
+    await applyFilter('Tag');
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.deepEqual(metadata().map((row) => row?.title), ['DraftTag', 'PendingTag', 'Already Tag']);
+    assert.deepEqual((await read()).views[0]?.rowOrder, ['anchor', ...rows.map(({ rowId }) => rowId)]);
+    assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)?.content, originalContent);
+  } finally {
+    await f.close();
+  }
+});
+
+test('filtered row transfers roll back when an authoritative page title changes during the move', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const target = await f.create('Filtered move race');
+    const endpoint = `/api/database/${target.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const viewId = (await read()).views[0]!.id;
+    const stamp = new Date().toISOString();
+    for (const action of [
+      { type: 'row.add', row: { id: 'anchor', cells: { title: 'Current scope' }, createdAt: stamp, updatedAt: stamp } },
+      { type: 'view.update', id: viewId, patch: { filters: [{ id: 'title-real', propertyId: 'title', operator: 'contains', value: 'scope' }] } },
+    ]) {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    }
+    await f.addRow('concurrent-source-title', 'Current scope');
+    const materialized = await f.req('owner', f.endpoint + '/row/concurrent-source-title/page');
+    assert.equal(materialized.status, 200, await materialized.clone().text());
+    const { pageId } = await materialized.json() as { pageId: string };
+    const content = (id: string) => f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content;
+    const original = [content(f.page.id), content(target.id)];
+    const transfer = () => f.req('owner', f.endpoint + '/rows/move', 'POST', {
+      rowIds: ['concurrent-source-title'], destination: { kind: 'database', databaseId: target.id },
+      placement: { viewId, rowId: 'anchor', position: 'after', titleContains: 'scope' },
+    }, { 'X-Workspace-Id': f.workspace.id });
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('row_move_title_changed'))) {
+        raced = true;
+        f.db.sqlite.prepare('UPDATE pages_meta SET title=? WHERE id=?').run('Renamed independently', pageId);
+      }
+      return batch(statements);
+    };
+    const rejected = await transfer();
+    assert.equal(rejected.status, 409, await rejected.clone().text());
+    assert.equal(raced, true);
+    assert.deepEqual([content(f.page.id), content(target.id)], original);
+    const pageMetadata = () => ({ ...f.db.sqlite.prepare('SELECT title,parent_id FROM pages_meta WHERE id=?').get(pageId) });
+    assert.deepEqual(pageMetadata(), { title: 'Renamed independently', parent_id: f.page.id });
+    f.db.batch = batch;
+    const moved = await transfer();
+    assert.equal(moved.status, 200, await moved.clone().text());
+    assert.deepEqual(pageMetadata(), { title: 'Renamed independentlyscope', parent_id: target.id });
+    assert.equal((await read()).rows.at(-1)?.cells.title, 'Renamed independentlyscope');
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
 test('relation picker creation checks both ACLs and rolls back stale targets or revoked access', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
