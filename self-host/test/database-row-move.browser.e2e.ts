@@ -1222,6 +1222,98 @@ try {
   assert.deepEqual(transfers.slice(sortedTransferCount), [transferApi, transferApi]);
   console.log('Verified cross-source drops precede sort confirmation, keeping sort preserves visible order, and removing it moves only the dropped row within the visibly sorted stationary rows.');
 
+  stage = 'moving matching and nonmatching titles into an inline Title contains filter';
+  const filteredInlineHost = await makePage('이름 필터가 있는 인라인 표 이동');
+  const filteredInlineTarget = await makePage('이름 필터로 받는 데이터 소스', { type: 'database' });
+  const titleNeedle = 'receiver';
+  const matchingTitleRow = { id: 'inline-filter-matching', title: 'receiver가 포함된 원래 항목', body: '원래 제목과 함께 유지되는 본문' };
+  const nonmatchingTitleRow = { id: 'inline-filter-nonmatching', title: '필터와 다른 원래 항목', body: '제목이 바뀌어도 유지되는 본문' };
+  const adaptedTitle = `${nonmatchingTitleRow.title}${titleNeedle}`;
+  const filterAnchorId = 'inline-filter-anchor';
+  const filterTailId = 'inline-filter-tail';
+  const filterHiddenId = 'inline-filter-hidden';
+  const prepareFilteredRow = async ({ id, title, body }: typeof matchingTitleRow) => {
+    await mutate(relationSource, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
+    const { pageId } = await request<{ pageId: string }>(`${databaseApi(relationSource)}/row/${id}/page`);
+    await saveBody(pageId, body);
+    return { id, title, body, pageId };
+  };
+  const matching = await prepareFilteredRow(matchingTitleRow);
+  const nonmatching = await prepareFilteredRow(nonmatchingTitleRow);
+  for (const [id, title] of [
+    [filterAnchorId, 'receiver 기준 항목'], [filterTailId, 'receiver 마지막 항목'], [filterHiddenId, '필터로 숨겨진 기존 항목'],
+  ]) await mutate(filteredInlineTarget, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
+  const filteredSourceLink = await createInlineTable(filteredInlineHost, relationSource, '제목 필터 이동 원본 보기');
+  const titleContainsFilter = [{ id: 'inline-target-title-contains', propertyId: 'title', operator: 'contains', value: titleNeedle }] as const;
+  const filteredReceiverLink = await createInlineTable(filteredInlineHost, filteredInlineTarget, '제목에 receiver가 포함된 보기', {
+    filters: [...titleContainsFilter], rowOrder: [filterAnchorId, filterTailId, filterHiddenId],
+  });
+  const filteredHostUrl = `${origin}/${filteredInlineHost.id}`;
+  await page.goto(filteredHostUrl);
+  await localRow(filteredReceiverLink, filterAnchorId).waitFor();
+  assert.deepEqual(await uidRows(filteredReceiverLink), [filterAnchorId, filterTailId]);
+  const titleFilterTransferCount = transfers.length;
+
+  const dropOnFilteredAnchor = async (record: typeof matching, anchorId: string) => {
+    const grip = localRow(filteredSourceLink, record.id).locator('[data-table-row-action-trigger]');
+    const { receiver, targetPosition } = await edgeOf(filteredReceiverLink, anchorId);
+    const response = await transfer(transferApi, () => grip.dragTo(receiver, { targetPosition }));
+    assert.deepEqual(response.request().postDataJSON(), {
+      rowIds: [record.id], destination: { kind: 'database', databaseId: filteredInlineTarget.id },
+      placement: { viewId: filteredReceiverLink, linked: true, rowId: anchorId, position: 'after' },
+    });
+    const receipt = await response.json() as DatabaseRowMoveResult;
+    assert.deepEqual(receipt.rows, [{ sourceRowId: record.id, rowId: record.id, pageId: record.pageId }]);
+    return receipt;
+  };
+  const verifyFilteredMove = async (nonmatchingMoved: boolean) => {
+    const destinationOrder = [filterAnchorId, matching.id, ...(nonmatchingMoved ? [nonmatching.id] : []), filterTailId];
+    const nonmatchingTitle = nonmatchingMoved ? adaptedTitle : nonmatching.title;
+    const nonmatchingParent = nonmatchingMoved ? filteredInlineTarget : relationSource;
+    await localRow(filteredReceiverLink, matching.id).getByText(matching.title, { exact: true }).waitFor();
+    await localRow(nonmatchingMoved ? filteredReceiverLink : filteredSourceLink, nonmatching.id)
+      .getByText(nonmatchingTitle, { exact: true }).waitFor();
+    await localRow(nonmatchingMoved ? filteredSourceLink : filteredReceiverLink, nonmatching.id).waitFor({ state: 'detached' });
+    assert.deepEqual(await uidRows(filteredReceiverLink), destinationOrder);
+    const [receiverView, sourceData, destinationData, matchingPage, nonmatchingPage] = await Promise.all([
+      inlineView(filteredReceiverLink), readDb(relationSource), readDb(filteredInlineTarget),
+      readBody(matching.pageId, matching.body), readBody(nonmatching.pageId, nonmatching.body),
+    ]);
+    assert.deepEqual(receiverView.filters, titleContainsFilter);
+    assert.deepEqual(receiverView.rowOrder, [...destinationOrder, filterHiddenId]);
+    assert.equal(matchingPage.title, matching.title);
+    assert.equal(matchingPage.parentId, filteredInlineTarget.id);
+    assert.equal(nonmatchingPage.title, nonmatchingTitle);
+    assert.equal(nonmatchingPage.parentId, nonmatchingParent.id);
+    for (const [record, title, table] of [
+      [matching, matching.title, destinationData],
+      [nonmatching, nonmatchingTitle, nonmatchingMoved ? destinationData : sourceData],
+    ] as const) {
+      assert.deepEqual(table.rows.filter(({ pageId }) => pageId === record.pageId).map(({ id, cells }) => [id, cells.title]),
+        [[record.id, title]]);
+      assert.equal([...sourceData.rows, ...destinationData.rows].filter(({ pageId }) => pageId === record.pageId).length, 1);
+    }
+    assert.equal(page.url(), filteredHostUrl);
+  };
+  await dropOnFilteredAnchor(matching, filterAnchorId);
+  await verifyFilteredMove(false);
+  const filteredReceipt = await dropOnFilteredAnchor(nonmatching, matching.id);
+  assert.ok(filteredReceipt.undoId);
+  await verifyFilteredMove(true);
+  const titleHistoryCell = localRow(filteredSourceLink, inlineSourceNeighbor).locator('td[data-property-id="title"]');
+  const titleUndoResponse = await transfer(`${transferApi}/undo`, () => titleHistoryCell.press('ControlOrMeta+z'));
+  assert.deepEqual(titleUndoResponse.request().postDataJSON(), { undoId: filteredReceipt.undoId });
+  const titleUndo = await titleUndoResponse.json() as DatabaseRowMoveUndoResult;
+  assert.ok(titleUndo.redoId);
+  await verifyFilteredMove(false);
+  const titleRedoResponse = await transfer(`${transferApi}/redo`, () => titleHistoryCell.press('ControlOrMeta+Shift+z'));
+  assert.deepEqual(titleRedoResponse.request().postDataJSON(), { redoId: titleUndo.redoId });
+  await verifyFilteredMove(true);
+  await page.reload();
+  await verifyFilteredMove(true);
+  assert.deepEqual(transfers.slice(titleFilterTransferCount), [transferApi, transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
+  console.log('Verified inline Title contains transfers preserve matching titles, append the exact needle when needed, and rewind titles, placement, and identity with Undo/Redo.');
+
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
 } catch (error) {
