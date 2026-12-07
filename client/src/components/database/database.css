@@ -604,6 +604,22 @@
   font-size: 12px;
   cursor: pointer;
 }
+.qdb-calendar-scroll {
+  overflow-x: auto;
+}
+.qdb-calendar[data-calendar-display-unit='month'] > .qdb-calendar-scroll {
+  max-block-size: min(75vh, 690px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+}
+.qdb-calendar[data-calendar-display-unit='month'] .qdb-calendar-week {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 3;
+  background: var(--bg-primary);
+}
 .qdb-calendar-week,
 .qdb-calendar-grid {
   display: grid;
@@ -1124,7 +1140,6 @@
   }
   .qdb-calendar {
     min-width: 0;
-    overflow-x: auto;
   }
   .qdb-calendar-grid,
   .qdb-calendar-week {

@@ -2000,6 +2000,80 @@ try {
   assert.deepEqual((await request<DbData>(calendarApi)).rows, calendarRowsBeforeToggles);
   console.log('Verified native and linked weekend switches persist immediately and independently without saving drafts or changing event dates.');
 
+  stage = 'scrolling month calendar weeks in both directions without duplicating dates';
+  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00+09:00'));
+  await page.goto(nativeCalendarUrl);
+  const monthScroller = page.locator('.qdb-calendar[data-calendar-display-unit="month"] > .qdb-calendar-scroll');
+  const monthHeading = calendarToolbar.locator('strong');
+  const monthWeeks = monthScroller.locator('[data-calendar-week]');
+  const calendarWindow = () => monthWeeks.evaluateAll((weeks) => weeks.map((week) => (week as HTMLElement).dataset.calendarWeek!));
+  const assertContinuousCalendar = async () => {
+    const weeks = await calendarWindow();
+    for (const [index, week] of weeks.entries()) {
+      if (!index) continue;
+      const elapsed = Date.parse(week) - Date.parse(weeks[index - 1]);
+      assert.equal(elapsed, 7 * 24 * 60 * 60 * 1000, 'Adjacent calendar rows must be one week apart');
+    }
+    const dates = await calendarDays();
+    assert.equal(new Set(dates).size, dates.length, 'Rendered calendar dates must be unique');
+    return weeks;
+  };
+  const wheelCalendar = async (delta: number) => {
+    await monthScroller.scrollIntoViewIfNeeded();
+    const bounds = await monthScroller.boundingBox();
+    assert.ok(bounds);
+    await page.mouse.move(bounds.x + bounds.width / 2, Math.min(bounds.y + bounds.height / 2, 780));
+    await page.mouse.wheel(0, delta);
+  };
+  const waitForCalendarHeading = (expected: string) =>
+    page.waitForFunction((value) => document.querySelector('.qdb-calendar > header strong')?.textContent === value, expected);
+  const waitForExtendedCalendar = () => page.waitForFunction(() =>
+    document.querySelectorAll('.qdb-calendar-scroll [data-calendar-week]').length > 6);
+  await monthWeeks.first().waitFor();
+  const initialCalendarWindow = await assertContinuousCalendar();
+  assert.equal(initialCalendarWindow.length, 6);
+  await waitForCalendarHeading('2026년 12월');
+
+  await wheelCalendar(-250);
+  await waitForExtendedCalendar();
+  await waitForCalendarHeading('2026년 11월');
+  const backwardCalendarWindow = await assertContinuousCalendar();
+  assert.ok(backwardCalendarWindow[0] < initialCalendarWindow[0]);
+  assert.equal(backwardCalendarWindow.at(-1), initialCalendarWindow.at(-1));
+
+  await wheelCalendar(1900);
+  await page.waitForFunction((last) => Array.from(document.querySelectorAll<HTMLElement>('.qdb-calendar-scroll [data-calendar-week]'))
+    .at(-1)?.dataset.calendarWeek! > last, initialCalendarWindow.at(-1)!);
+  const forwardCalendarWindow = await assertContinuousCalendar();
+  assert.ok(forwardCalendarWindow.at(-1)! > initialCalendarWindow.at(-1)!);
+  await wheelCalendar(1900);
+  await page.waitForFunction(() => document.querySelector('.qdb-calendar > header strong')?.textContent?.startsWith('2027년'));
+  const visibleMonth = (await monthHeading.innerText()).match(/(\d+)년 (\d+)월/);
+  assert.ok(visibleMonth);
+  const [, visibleYear, visibleMonthIndex] = visibleMonth;
+  const monthLabel = (date: Date) => new Intl.DateTimeFormat('ko', { year: 'numeric', month: 'long' }).format(date);
+  await calendarToolbar.getByRole('button', { name: '다음 달', exact: true }).click();
+  await waitForCalendarHeading(monthLabel(new Date(Number(visibleYear), Number(visibleMonthIndex), 1)));
+  assert.equal((await assertContinuousCalendar()).length, 6);
+  assert.equal(await monthScroller.evaluate((element) => element.scrollTop), 0);
+  await calendarToolbar.getByRole('button', { name: '이전 달', exact: true }).click();
+  await waitForCalendarHeading(visibleMonth[0]);
+  await calendarToolbar.getByRole('button', { name: '오늘', exact: true }).click();
+  await waitForCalendarHeading('2026년 12월');
+  assert.deepEqual(await assertContinuousCalendar(), initialCalendarWindow);
+
+  await page.goto(linkedCalendarUrl);
+  await monthWeeks.first().waitFor();
+  assert.equal((await assertContinuousCalendar()).length, 6);
+  await wheelCalendar(1300);
+  await waitForExtendedCalendar();
+  assert.ok((await assertContinuousCalendar()).at(-1)! > initialCalendarWindow.at(-1)!);
+  await calendarToolbar.getByRole('button', { name: '오늘', exact: true }).click();
+  await waitForCalendarHeading('2026년 12월');
+  assert.deepEqual(await assertContinuousCalendar(), initialCalendarWindow);
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified native and linked month calendars extend on wheel, keep unique weeks, and recenter with period controls.');
+
   stage = 'restoring the original private subtree from a team database card';
   const privateParent = await makePage('하위 문서의 원래 개인 위치');
   const privateDocument = await makePage('팀 카드로 옮긴 개인 하위 문서', { parentId: privateParent.id });

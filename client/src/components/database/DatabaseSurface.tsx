@@ -8,6 +8,7 @@ import { useListSidebarDocumentDrop } from './useListSidebarDocumentDrop';
 import { useCalendarSidebarDocumentDrop } from './useCalendarSidebarDocumentDrop';
 import { DatabaseUnscheduledPicker } from './DatabaseUnscheduledPicker';
 import { useCalendarScheduleDrag, type CalendarEventSource } from './useCalendarScheduleDrag';
+import { calendarWeekStart, shiftCalendarDays, useCalendarMonthScroll } from './useCalendarMonthScroll';
 import { CalendarResizeHandles } from './CalendarResizeHandles';
 import {
   Archive,
@@ -307,6 +308,12 @@ export function DatabaseSurface({
   const frozenDate = data.dateFilterSnapshot;
   useDatabaseDayClock(!frozenDate && (filterConditions(view.filters).some((filter) => !!filter.relativeDate) ||
     !!view.conditionalColors?.some(({ condition }) => !!condition.relativeDate)));
+  const dateContext = frozenDate ? createDatabaseDateFilterContext({ ...frozenDate, now: new Date(frozenDate.now) })
+    : createReaderDatabaseDateFilterContext();
+  const monthScroll = useCalendarMonthScroll(
+    view.type === 'calendar' && view.calendarDisplayUnit !== 'week' && !!viewDateProperty(data, view),
+    calendarAnchor, dateContext.weekStartsOn, view.id,
+  );
   if (view.type === 'dashboard') {
     return <Suspense fallback={<p role="status" className="qdb-empty">{t('common.loading')}</p>}>
       <DatabaseDashboard data={data} view={view} query={query} databaseId={databaseId} readOnly={readOnly}
@@ -316,8 +323,6 @@ export function DatabaseSurface({
         onOpen={onOpenDashboardRow ?? onOpenRow} onUpdate={onUpdate} />
     </Suspense>;
   }
-  const dateContext = frozenDate ? createDatabaseDateFilterContext({ ...frozenDate, now: new Date(frozenDate.now) })
-    : createReaderDatabaseDateFilterContext();
   const displayedRows = databaseRowsByArchive(data, archivedOnly);
   const displayData = { ...data, relationOptions: { ...choices, ...data.relationOptions }, rows: displayedRows };
   const conditionalColor = databaseConditionalColorLookup(displayData, view, dateContext);
@@ -694,23 +699,17 @@ export function DatabaseSurface({
     const date = viewDateProperty(data, view);
     const eventTimeFormat = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: 'UTC' });
     const weekly = view.calendarDisplayUnit === 'week';
-    const year = calendarAnchor.getFullYear();
-    const month = calendarAnchor.getMonth();
-    const monthStart = new Date(year, month, 1);
-    const boundary = weekly ? calendarAnchor : monthStart;
-    const leadingDays = (boundary.getDay() - dateContext.weekStartsOn + 7) % 7;
-    const start = new Date(year, month, boundary.getDate() - leadingDays);
-    const days = Array.from(
-      { length: weekly ? 7 : 42 },
-      (_, index) => new Date(year, month, boundary.getDate() - leadingDays + index),
-    );
+    const monthStart = monthScroll.month;
+    const year = weekly ? calendarAnchor.getFullYear() : monthStart.getFullYear();
+    const month = weekly ? calendarAnchor.getMonth() : monthStart.getMonth();
+    const start = weekly ? calendarWeekStart(calendarAnchor, dateContext.weekStartsOn) : monthScroll.firstDay;
+    const days = Array.from({ length: weekly ? 7 : monthScroll.dayCount }, (_, index) => shiftCalendarDays(start, index));
     const showWeekends = view.calendarShowWeekends !== false;
     const calendarPeriodLabel = weekly
       ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long', day: 'numeric' }).formatRange(start, days[6]!)
       : new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(monthStart);
     const goToPeriod = (direction: -1 | 1) => setCalendarAnchor((current) =>
-      weekly ? new Date(current.getFullYear(), current.getMonth(), current.getDate() + direction * 7)
-        : new Date(current.getFullYear(), current.getMonth() + direction, 1));
+      weekly ? shiftCalendarDays(current, direction * 7) : new Date(year, month + direction, 1));
     const dated = rows.map((row) => {
       const [start, end] = splitDatabaseDate(date ? rowValue(data, row, date) : null);
       return { row, start: start.slice(0, 10), end: (end || start).slice(0, 10), startTime: start };
@@ -721,6 +720,8 @@ export function DatabaseSurface({
     const today = new Date();
     const todayKey = dayKey(today);
     const monthIncludesToday = today.getFullYear() === year && today.getMonth() === month;
+    const defaultScheduleDay = monthIncludesToday ? today
+      : weekly ? start : calendarWeekStart(monthStart, dateContext.weekStartsOn);
     const scheduleScope = JSON.stringify([databaseId, view.id, date?.id]);
     const canSchedule = !readOnly && date?.type === 'date' && !!onScheduleRow;
     const preview = canSchedule && calendarResizePreview?.scope === scheduleScope && dated.some(({ row }) =>
@@ -874,7 +875,7 @@ export function DatabaseSurface({
         <header>
           <strong>{calendarPeriodLabel}</strong>
           {date && <DatabaseUnscheduledPicker rows={unscheduled} rowTitle={rowTitle} onOpenRow={onOpenRow}
-            onScheduleRow={canSchedule ? (row) => schedule(row, dayKey(monthIncludesToday ? today : days[0]!)) : undefined}
+            onScheduleRow={canSchedule ? (row) => schedule(row, dayKey(defaultScheduleDay)) : undefined}
             onDragStart={canSchedule ? (event, row) => calendarScheduleDrag.start(event, scheduleScope, row.id) : undefined}
             onDragEnd={calendarScheduleDrag.clear} />}
           <button
@@ -905,7 +906,18 @@ export function DatabaseSurface({
         {!date ? (
           <p className="qdb-empty">{t('dbx.chooseDateProperty')}</p>
         ) : (
-          <>
+          <div
+            className="qdb-calendar-scroll"
+            ref={weekly ? undefined : monthScroll.scroll}
+            role={weekly ? undefined : 'region'}
+            aria-label={weekly ? undefined : t('dbx.layout.calendar')}
+            tabIndex={weekly ? undefined : 0}
+            onScroll={weekly ? undefined : monthScroll.onScroll}
+            onKeyDown={weekly ? undefined : monthScroll.onKeyDown}
+            onPointerDown={(event) => {
+              if (!weekly && (event.target === event.currentTarget || event.pointerType === 'touch')) monthScroll.activate();
+            }}
+          >
             <div className="qdb-calendar-week">
               {weeks[0]?.days.map((key) => (
                 <span key={key}>
@@ -927,6 +939,7 @@ export function DatabaseSurface({
                 ];
                 return <div
                   className="qdb-calendar-week-grid"
+                  data-calendar-week={week.firstDay}
                   key={week.firstDay}
                   style={{ gridTemplateRows: `26px ${laneCount ? `repeat(${laneCount}, max-content) ` : ''}minmax(0, 1fr)` }}
                 >
@@ -972,7 +985,7 @@ export function DatabaseSurface({
                 </div>;
               })}
             </div>
-          </>
+          </div>
         )}
       </div>
     );
