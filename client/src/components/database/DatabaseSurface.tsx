@@ -24,7 +24,7 @@ import type {
   DbView,
   User,
 } from '../../lib/api';
-import { createReaderDatabaseDateFilterContext, databaseRowsByArchive, rowValue, viewDateProperty, viewProperties } from '../../lib/databaseView';
+import { createReaderDatabaseDateFilterContext, databaseRowsByArchive, isCompleteDatabaseFilter, rowValue, viewDateProperty, viewProperties, visibleRows } from '../../lib/databaseView';
 import { databaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import { propertyTypeIcon } from '../../lib/databaseCells';
 import { databaseGroupLabel, linearDatabaseGroups } from '../../lib/databaseGrouping';
@@ -276,7 +276,7 @@ export function DatabaseSurface({
     [month, setMonth] = useState(
       () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
     );
-  const [folded, setFolded] = useState<{ context: string; ids: Set<string> }>();
+  const [subItemExpansion, setSubItemExpansion] = useState<{ context: string; rows: Map<string, boolean> }>();
   const frozenDate = data.dateFilterSnapshot;
   useDatabaseDayClock(!frozenDate && (filterConditions(view.filters).some((filter) => !!filter.relativeDate) ||
     !!view.conditionalColors?.some(({ condition }) => !!condition.relativeDate)));
@@ -306,19 +306,45 @@ export function DatabaseSurface({
   const treeRows = display === 'nested' ? withSubItemAncestors(displayData, view, matches, dateContext) : matches;
   const tree = display === 'flat' ? undefined : subItemTree(treeRows);
   const allEntries = display === 'nested' && tree ? walkSubItems(tree.roots, tree.children) : undefined;
+  const entries = allEntries && new Map(allEntries.map((entry) => [entry.row.id, entry]));
   const rowContext = JSON.stringify([view.id, query, view.filterMode, view.filters, view.chartSlices, view.subItemsDisplay, view.subItemsFilter]);
-  const collapsed = folded?.context === rowContext ? folded.ids : new Set<string>();
-  const outline: SubItemOutline | undefined = allEntries
+  const collapsed = new Set<string>();
+  if (view.type === 'table' && entries) {
+    const revealingMatches = query.trim() || filterConditions(view.filters).some(isCompleteDatabaseFilter) || view.chartSlices?.length;
+    const expand = new Set<string>();
+    if (revealingMatches) {
+      const matchingRows = !query.trim() && subItemFilter(view) === 'parents'
+        ? visibleRows(displayData, view, '', dateContext) : matches;
+      for (const row of matchingRows) {
+        if (!entries.has(row.id)) continue;
+        let parentId = row.parentRowId;
+        while (parentId && entries.has(parentId) && !expand.has(parentId)) {
+          expand.add(parentId);
+          parentId = entries.get(parentId)?.row.parentRowId;
+        }
+      }
+    }
+    for (const { row, childCount } of entries.values()) {
+      if (childCount && !expand.has(row.id)) collapsed.add(row.id);
+    }
+  }
+  if (subItemExpansion?.context === rowContext) {
+    for (const [id, expanded] of subItemExpansion.rows) {
+      if (expanded) collapsed.delete(id);
+      else collapsed.add(id);
+    }
+  }
+  const setSubItemExpanded = (id: string, expanded: boolean) => setSubItemExpansion((current) => {
+    const rows = new Map(current?.context === rowContext ? current.rows : undefined);
+    rows.set(id, expanded);
+    return { context: rowContext, rows };
+  });
+  const outline: SubItemOutline | undefined = entries
     ? {
-        entries: new Map(allEntries.map((entry) => [entry.row.id, entry])),
+        entries,
         collapsed,
-        toggle: (id) =>
-          setFolded((current) => {
-            const ids = new Set(current?.context === rowContext ? current.ids : []);
-            if (ids.has(id)) ids.delete(id);
-            else ids.add(id);
-            return { context: rowContext, ids };
-          }),
+        toggle: (id) => setSubItemExpanded(id, collapsed.has(id)),
+        setExpanded: setSubItemExpanded,
       }
     : undefined;
   const rows =
@@ -367,7 +393,7 @@ export function DatabaseSurface({
         onAddSubItem={
           addSubItem
             ? () => {
-                if (outline?.collapsed.has(row.id)) outline.toggle(row.id);
+                outline?.setExpanded(row.id, true);
                 addSubItem(row);
               }
             : undefined

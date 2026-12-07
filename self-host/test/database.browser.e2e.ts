@@ -11362,6 +11362,17 @@ try {
   const branchRow = (table: Locator) => table.locator('tr[data-row-id="drag-branch"]');
   const descendantRow = (table: Locator) => table.locator('tr[data-row-id="drag-descendant"]');
   await page.goto(`${origin}/${dragSubItems.id}`);
+  await branchRow(mainTable).waitFor();
+  assert.equal(await branchRow(mainTable).locator('.qdb-subitem-toggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await descendantRow(mainTable).count(), 0);
+  await page.getByRole('button', { name: t('dbx.header.openSearch'), exact: true }).click();
+  const subItemSearch = page.getByRole('searchbox', { name: t('dbx.searchRows'), exact: true });
+  await subItemSearch.fill('Delta');
+  await descendantRow(mainTable).waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['drag-branch', 'drag-descendant']);
+  await subItemSearch.fill('');
+  await descendantRow(mainTable).waitFor({ state: 'hidden' });
+  await openSubItemDropRow(mainTable, 'drag-branch');
   await openSubItemDropRow(mainTable, 'drag-parent-a');
   const nesting = waitForNativeParentMove();
   await dragToSubItemDropRow(mainTable, 'drag-branch', 'drag-parent-a');
@@ -11380,6 +11391,11 @@ try {
   assert.equal(unchanged.revision, beforeNoOp);
   assert.equal(unchanged.rowHistory?.changed, false);
   await page.reload();
+  await mainTable.locator('tr[data-row-id="drag-parent-a"]').waitFor();
+  assert.equal(await branchRow(mainTable).count(), 0);
+  await openSubItemDropRow(mainTable, 'drag-parent-a');
+  assert.equal(await descendantRow(mainTable).count(), 0);
+  await openSubItemDropRow(mainTable, 'drag-branch');
   await descendantRow(mainTable).waitFor();
   assert.equal(await branchRow(mainTable).getAttribute('data-subitem-depth'), '1');
   assert.equal(await descendantRow(mainTable).getAttribute('data-subitem-depth'), '2');
@@ -11403,6 +11419,7 @@ try {
   assert.equal(await branchRow(mainTable).getAttribute('data-subitem-depth'), '1');
   await tableHistory(mainTable, dragSubItemsApi, 'redo');
   await page.reload();
+  await openSubItemDropRow(mainTable, 'drag-branch');
   await descendantRow(mainTable).waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-a', 'drag-branch', 'drag-descendant', 'drag-parent-b']);
   assert.equal(await branchRow(mainTable).getAttribute('data-subitem-depth'), '0');
@@ -11420,6 +11437,7 @@ try {
   });
   const dragSourceOrder = (await getDragSubItems()).views[0]?.rowOrder;
   await page.goto(`${origin}/${dragSubItemsHost.id}?view=${dragSubItemsLink}`);
+  await openSubItemDropRow(linkedTable, 'drag-branch');
   await openSubItemDropRow(linkedTable, 'drag-parent-b');
   const linkedNesting = page.waitForResponse((response) => response.url().endsWith(`${dragSubItemsLinkApi}/row-move`));
   await dragToSubItemDropRow(linkedTable, 'drag-branch', 'drag-parent-b');
@@ -11433,6 +11451,8 @@ try {
   assert.deepEqual(linkedUndo.data.views[0]?.sorts, tableSort);
   await tableHistory(linkedTable, dragSubItemsApi, 'redo');
   await page.reload();
+  await openSubItemDropRow(linkedTable, 'drag-parent-b');
+  await openSubItemDropRow(linkedTable, 'drag-branch');
   await descendantRow(linkedTable).waitFor();
   assert.equal(await branchRow(linkedTable).getAttribute('data-subitem-depth'), '1');
   assert.equal(await descendantRow(linkedTable).getAttribute('data-subitem-depth'), '2');
@@ -11529,6 +11549,10 @@ try {
   assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-b']);
   await setNestedFilter('parents', 'Bravo');
   await page.reload();
+  await mainTable.locator('tr[data-row-id="drag-parent-b"]').waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-b']);
+  await openSubItemDropRow(mainTable, 'drag-parent-b');
+  await openSubItemDropRow(mainTable, 'drag-branch');
   await descendantRow(mainTable).waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-b', 'drag-branch', 'drag-descendant']);
   await setNestedFilter('children', 'Bravo');

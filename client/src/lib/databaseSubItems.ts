@@ -96,6 +96,7 @@ export interface SubItemOutline {
   entries: ReadonlyMap<string, SubItemEntry>;
   collapsed: ReadonlySet<string>;
   toggle: (rowId: string) => void;
+  setExpanded: (rowId: string, expanded: boolean) => void;
 }
 
 export function walkSubItems(

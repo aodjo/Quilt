@@ -319,12 +319,12 @@ export function TableGrid({
     : undefined;
   const scope = JSON.stringify([view.id, groupProperty?.id, groupSettings?.mode ?? 'exact']);
   const canOpenEmptySubItems = !!outline && !!onAdd && !readOnly;
-  const subItemScope = (id: string) => JSON.stringify([view.id, id]);
+  const subItemScope = (id: string) => JSON.stringify([selectionContext, id]);
   const subItemsExpanded = ({ row, childCount }: SubItemEntry) => !outline?.collapsed.has(row.id) &&
     (childCount > 0 || openedSubItems.has(subItemScope(row.id)));
   const toggleSubItems = (entry: SubItemEntry) => {
     const expanded = subItemsExpanded(entry), id = entry.row.id;
-    if (expanded !== !!outline?.collapsed.has(id)) outline?.toggle(id);
+    outline?.setExpanded(id, !expanded);
     setOpenedSubItems((current) => {
       const next = new Set(current), key = subItemScope(id);
       if (expanded) next.delete(key);
