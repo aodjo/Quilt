@@ -5,8 +5,10 @@ export interface DatabaseRowMoveSibling {
   position: 'before' | 'after';
 }
 
-export type DatabaseRowViewPlacement = Pick<Extract<LibraryDatabasePlacement, { rowId: string }>,
-  'viewId' | 'linked' | 'rowId' | 'position'>;
+export type DatabaseRowViewPlacement = Pick<LibraryDatabasePlacement, 'viewId' | 'linked'> & (
+  | { rowId: string; position: 'before' | 'after' }
+  | { position: 'last' }
+);
 
 export interface DatabaseRowMoveRequest {
   rowIds: string[];

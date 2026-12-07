@@ -19,7 +19,7 @@ interface AnchorIdentity {
 
 export interface StoredDatabaseRowViewPlacement {
   request: DatabaseRowViewPlacement;
-  anchor: AnchorIdentity;
+  anchor?: AnchorIdentity;
   linkedHost?: { id: string; createdAt: number };
   previousOrder?: string[];
   appliedOrderFingerprint: string;
@@ -41,15 +41,17 @@ async function readPlacement(
   db: D1Database, { actorId, workspaceId, target }: PlacementContext,
   request: DatabaseRowViewPlacement, expected?: StoredDatabaseRowViewPlacement,
 ) {
-  const row = target.data.rows.find(({ id }) => id === request.rowId);
-  if (!row || row.parentRowId || (expected && row.createdAt !== expected.anchor.createdAt)) return;
+  const row = 'rowId' in request ? target.data.rows.find(({ id }) => id === request.rowId) : undefined;
+  if ('rowId' in request && (!row || row.parentRowId || (expected && row.createdAt !== expected.anchor?.createdAt)))
+    return;
 
-  const anchorValues = row.pageId ? [row.pageId, workspaceId, target.page.id, actorId, actorId, actorId, actorId] : undefined;
+  const anchorValues = row?.pageId ? [row.pageId, workspaceId, target.page.id, actorId, actorId, actorId, actorId] : undefined;
   const page = anchorValues && await db.prepare(`SELECT page.id,page.created_at AS createdAt ${visibleAnchorPage}`)
     .bind(...anchorValues).first<NonNullable<AnchorIdentity['page']>>();
-  if ((row.pageId && !page) || (expected?.anchor.page &&
-    (page?.id !== expected.anchor.page.id || page.createdAt !== expected.anchor.page.createdAt))) return;
-  const anchor: AnchorIdentity = { createdAt: row.createdAt, ...(page && { page }) };
+  const expectedPage = expected?.anchor?.page;
+  if ((row?.pageId && !page) || (expectedPage &&
+      (page?.id !== expectedPage.id || page.createdAt !== expectedPage.createdAt))) return;
+  const anchor: AnchorIdentity | undefined = row && { createdAt: row.createdAt, ...(page && { page }) };
 
   const linked = request.linked
     ? await readLibraryDatabaseLinkedPlacement(db, actorId, workspaceId, target.page.id, request.viewId) : undefined;
@@ -105,6 +107,8 @@ export async function planDatabaseRowViewPlacement(
   },
 ) {
   const { target, data, added, placement, stamp, expected } = context;
+  // An empty-table drop has no neighbor to locate it if unrelated rows arrive before Redo.
+  if (placement.position === 'last' && target.data.rows.length) return;
   const current = await readPlacement(db, context, placement, expected);
   if (!current) return;
   const { view, saved, linked, linkedHost, anchor } = current;
@@ -126,13 +130,15 @@ export async function undoDatabaseRowViewPlacement(
   const current = await readPlacement(db, context, snapshot.request, snapshot);
   if (!current) return;
   const { rowOrder } = current.saved;
-  const order = [...new Set([...(rowOrder ?? []), ...target.data.rows.map(({ id }) => id)])];
-  const anchorIndex = order.indexOf(snapshot.request.rowId);
-  const before = snapshot.request.position === 'before';
-  if (!rowIds.every((id) => {
-    const index = order.indexOf(id);
-    return index >= 0 && (before ? index < anchorIndex : index > anchorIndex);
-  })) return;
+  if ('rowId' in snapshot.request) {
+    const order = [...new Set([...(rowOrder ?? []), ...target.data.rows.map(({ id }) => id)])];
+    const anchorIndex = order.indexOf(snapshot.request.rowId);
+    const before = snapshot.request.position === 'before';
+    if (!rowIds.every((id) => {
+      const index = order.indexOf(id);
+      return index >= 0 && (before ? index < anchorIndex : index > anchorIndex);
+    })) return;
+  }
   const moved = new Set(rowIds);
   const previous = rowOrder && await rowMoveRawFingerprint(JSON.stringify(rowOrder)) === snapshot.appliedOrderFingerprint
     ? snapshot.previousOrder : rowOrder?.filter((id) => !moved.has(id));

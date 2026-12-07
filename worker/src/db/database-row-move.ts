@@ -35,11 +35,17 @@ export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | nul
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const { rowIds, destination, confirmation, insertAtStart, sibling, placement } = raw as Record<string, unknown>;
   const move = parseLibraryMove({ ids: rowIds, destination, placement });
-  if (!move || (move.placement && (!('rowId' in move.placement) || move.placement.group || move.placement.subgroup ||
-      sibling !== undefined || insertAtStart !== undefined)) ||
-      (insertAtStart !== undefined && (insertAtStart !== true || move.destination.kind !== 'database')) ||
+  if (!move || (insertAtStart !== undefined && (insertAtStart !== true || move.destination.kind !== 'database')) ||
       (confirmation !== undefined && (typeof confirmation !== 'string' || !/^[a-f0-9]{64}$/.test(confirmation))))
     return null;
+  let viewPlacement: DatabaseRowMoveRequest['placement'];
+  if (move.placement) {
+    const view = move.placement;
+    if (view.group || view.subgroup || sibling !== undefined || insertAtStart !== undefined) return null;
+    if ('rowId' in view) viewPlacement = view;
+    else if (view.position === 'last') viewPlacement = { ...view, position: 'last' };
+    else return null;
+  }
   let anchor: DatabaseRowMoveRequest['sibling'];
   if (sibling !== undefined) {
     if (!sibling || typeof sibling !== 'object' || Array.isArray(sibling) || move.destination.kind === 'database') return null;
@@ -50,7 +56,7 @@ export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | nul
   }
   return { rowIds: move.ids, destination: move.destination, ...(confirmation !== undefined && { confirmation }),
     ...(insertAtStart === true && { insertAtStart }), ...(anchor && { sibling: anchor }),
-    ...(move.placement && 'rowId' in move.placement && { placement: move.placement }) };
+    ...(viewPlacement && { placement: viewPlacement }) };
 }
 
 async function fingerprint(input: unknown) {
