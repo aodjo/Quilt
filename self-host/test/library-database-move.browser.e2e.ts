@@ -3609,6 +3609,61 @@ try {
     [dashboardTargetReadOnly.id]);
   console.log('Verified local and remote dashboard relation creation, display settings, original side previews and target permission gating.');
 
+  stage = 'hiding trashed relationship targets without blocking new links';
+  const trashRelationSource = await makePage('휴지통 관계형 검증 원본', { type: 'database' });
+  const trashRelationTarget = await makePage('휴지통 관계형 검증 대상', { type: 'database' });
+  const trashSourceApi = `/api/database/${trashRelationSource.id}`;
+  const trashTargetApi = `/api/database/${trashRelationTarget.id}`;
+  const trashProperty = { id: 'trash-relation', name: '대상 페이지 연결', type: 'relation',
+    relation: { databaseId: trashRelationTarget.id } } as const;
+  const deletedTarget = { id: 'trashed-relation-target', title: '휴지통으로 보내는 대상' };
+  const liveTarget = { id: 'live-relation-target', title: '계속 연결할 수 있는 대상' };
+  const trashSourceRow = 'trash-relation-source-row';
+  for (const row of [deletedTarget, liveTarget]) {
+    await request(`${trashTargetApi}/mutate`, 'POST', { type: 'row.add', row: {
+      id: row.id, cells: { title: row.title }, createdAt: now, updatedAt: now,
+    } } satisfies DbMutation);
+  }
+  await request(`${trashSourceApi}/mutate`, 'POST', { type: 'property.add', property: trashProperty } satisfies DbMutation);
+  await request(`${trashSourceApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: trashSourceRow, cells: { title: '연결을 편집할 원본', [trashProperty.id]: [deletedTarget.id] },
+    createdAt: now, updatedAt: now,
+  } } satisfies DbMutation);
+  await page.goto(`${origin}/${trashRelationSource.id}`);
+  const trashCell = page.locator(`tr[data-row-id="${trashSourceRow}"] td[data-property-id="${trashProperty.id}"]`);
+  await trashCell.getByText(deletedTarget.title, { exact: true }).waitFor();
+  await request(`${trashTargetApi}/mutate`, 'POST', { type: 'row.bulkDelete', ids: [deletedTarget.id] } satisfies DbMutation);
+  await page.reload();
+  await trashCell.locator('.qdb-cell-empty').waitFor();
+  await trashCell.getByRole('button', { name: trashProperty.name, exact: true }).click();
+  const trashPicker = page.getByRole('dialog', { name: trashProperty.name, exact: true });
+  await trashPicker.getByRole('option', { name: liveTarget.title, exact: true }).waitFor();
+  assert.equal(await trashPicker.getByRole('group', { name: '선택함', exact: true }).count(), 0);
+  assert.equal(await trashPicker.getByText(deletedTarget.title, { exact: true }).count(), 0);
+  const [appendToTrashRelation] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${trashSourceApi}/mutate` &&
+      entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.update'),
+    trashPicker.getByRole('option', { name: liveTarget.title, exact: true }).click(),
+  ]);
+  assert.ok(appendToTrashRelation.ok(), await appendToTrashRelation.text());
+  await trashPicker.getByRole('group', { name: '선택함', exact: true }).getByText(liveTarget.title, { exact: true }).waitFor();
+  const newAfterTrashTitle = '숨긴 관계형을 유지하며 만든 대상';
+  await trashPicker.getByRole('combobox').fill(newAfterTrashTitle);
+  const [createAfterTrash] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname ===
+      `${trashSourceApi}/row/${trashSourceRow}/relation/${trashProperty.id}/create` && entry.request().method() === 'POST'),
+    trashPicker.getByRole('option', { name: `새 ${newAfterTrashTitle} 페이지 생성`, exact: true }).click(),
+  ]);
+  assert.ok(createAfterTrash.ok(), await createAfterTrash.text());
+  const { rowId: newestAfterTrash } = await createAfterTrash.json();
+  await trashPicker.getByRole('group', { name: '선택함', exact: true }).getByText(newAfterTrashTitle, { exact: true }).waitFor();
+  const sourceAfterTrash = await request<DbData>(trashSourceApi);
+  assert.deepEqual(sourceAfterTrash.rows[0]?.cells[trashProperty.id], [deletedTarget.id, liveTarget.id, newestAfterTrash]);
+  await page.reload();
+  await trashCell.getByText(newAfterTrashTitle, { exact: true }).waitFor();
+  assert.equal(await trashCell.getByText(deletedTarget.title, { exact: true }).count(), 0);
+  console.log('Verified trashed relation targets stay hidden while editing or creating live links in the same picker.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');
