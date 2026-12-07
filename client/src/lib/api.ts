@@ -12,7 +12,7 @@ import type { SearchContentStatus } from '../../../worker/src/lib/search-content
 import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
 import type { LibraryMoveDestination, LibraryMoveResult } from '../../../worker/src/lib/library-move-types';
 import type { WorkspaceCopyRequest, WorkspaceCopyResult } from '../../../worker/src/lib/workspace-copy-types';
-import type { DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../../worker/src/lib/database-row-move-types';
+import type { DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../../worker/src/lib/database-row-move-types';
 import type { SidebarChange, SidebarLayout } from '../../../worker/src/lib/sidebar-types';
 import type { WorkspaceContentFacets, WorkspaceContentFilters, WorkspaceContentManagementDetail, WorkspaceContentManagementRequest,
   WorkspaceContentManagementStatus, WorkspaceContentPermissions, WorkspaceContentRestoreResult, WorkspaceContentResults,
@@ -1506,10 +1506,10 @@ export function databaseRowPage(id: string, rowId: string, workspaceId?: string 
 }
 
 export function moveDatabaseRows(id: string, rowIds: string[], destination: LibraryMoveDestination,
-  workspaceId: string, confirmation?: string, insertAtStart?: true) {
+  workspaceId: string, confirmation?: string, placement?: Pick<DatabaseRowMoveRequest, 'insertAtStart' | 'sibling'>) {
   return request<DatabaseRowMoveResult>(`${BASE}/database/${encodeURIComponent(id)}/rows/move`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
-    body: JSON.stringify({ rowIds, destination, confirmation, insertAtStart }),
+    body: JSON.stringify({ rowIds, destination, confirmation, ...placement }),
   });
 }
 

@@ -69,8 +69,10 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
       const rowIds = items.map(({ rowId, pageId }) => rowId ?? source?.rows.find((row) => row.pageId === pageId)?.id);
       if (!rowIds.every((id): id is string => !!id)) throw new Error(t('dbx.row.moveChanged'));
       const confirmation = loss && JSON.stringify(loss.destination) === JSON.stringify(destination) ? loss.result.confirmation : undefined;
-      const insertAtStart = sidebarTarget && destination.kind === 'database' ? true : undefined;
-      const write = api.moveDatabaseRows(databaseId, rowIds, destination, workspace.id, confirmation, insertAtStart);
+      const write = api.moveDatabaseRows(databaseId, rowIds, destination, workspace.id, confirmation, sidebarTarget && {
+        insertAtStart: destination.kind === 'database' ? true : undefined,
+        sibling: sidebarTarget.sibling,
+      });
       history.trackWrite(write);
       result = await write;
     } catch (cause) {

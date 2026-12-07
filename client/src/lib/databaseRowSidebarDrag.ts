@@ -1,10 +1,12 @@
 import type { LibraryMoveDestination } from '../../../worker/src/lib/library-move-types';
+import type { DatabaseRowMoveSibling } from '../../../worker/src/lib/database-row-move-types';
 
 export const TABLE_ROW_DRAG = 'application/x-quilt-table-row';
 
 export interface DatabaseRowSidebarTarget {
-  destination: Extract<LibraryMoveDestination, { kind: 'page' | 'database' }>;
+  destination: LibraryMoveDestination;
   title: string;
+  sibling?: DatabaseRowMoveSibling;
 }
 
 interface SidebarDrag {

@@ -732,13 +732,16 @@ try {
   const sidebarDocPage = await request<{ pageId: string }>(`${databaseApi(sidebarSource)}/row/${sidebarDoc}/page`);
   await saveBody(firstSidebarPage.pageId, '드래그 후에도 같은 페이지의 본문');
   await saveBody(sidebarDocPage.pageId, '문서로 이동한 뒤에도 같은 본문');
-  const dragToSidebar = async (rowId: string, destination: Page) => {
+  const dragToSidebar = async (rowId: string, destination: Page, from = sidebarSource, edge?: 'before' | 'after') => {
     const nav = page.locator(`.sidebar .nav-row-link[href="/${destination.id}"]`);
     await row(rowId).hover();
     const handle = row(rowId).locator('[data-table-row-action-trigger]');
+    const target = edge ? nav.locator('xpath=..') : nav;
+    const bounds = await target.boundingBox();
+    assert.ok(bounds);
     return (await Promise.all([
-      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${databaseApi(sidebarSource)}/rows/move`),
-      handle.dragTo(nav),
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${databaseApi(from)}/rows/move`),
+      handle.dragTo(target, edge ? { targetPosition: { x: Math.round(bounds.width / 2), y: edge === 'before' ? 2 : Math.floor(bounds.height) - 2 } } : {}),
     ]))[0];
   };
   await page.goto(`${origin}/${sidebarSource.id}`);
@@ -783,6 +786,80 @@ try {
   assert.equal((await readBody(sidebarDocPage.pageId, '문서로 이동한 뒤에도 같은 본문')).parentId, sidebarFolder.id);
   await row(sidebarDoc).waitFor({ state: 'detached' });
   console.log('Verified sidebar database drops, batch ordering with Undo/Redo, and document drops with a direct loss confirmation.');
+
+  stage = 'dropping rows above and below a nested sidebar page';
+  const edgeSource = await makePage('사이드바 경계 드래그 원본', { type: 'database' });
+  const edgeParent = await makePage('사이드바 경계 상위 문서');
+  const edgeAnchor = await makePage('사이드바 경계 기준 문서', { parentId: edgeParent.id });
+  const edgeNeighbor = await makePage('사이드바 경계 다음 문서', { parentId: edgeParent.id });
+  for (const [id, title] of [['edge-before', '위에 놓을 행'], ['edge-after', '아래에 놓을 행'], ['edge-root', '최상위에 놓을 행']]) {
+    await mutate(edgeSource, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
+  }
+  const abovePageId = (await request<{ pageId: string }>(`${databaseApi(edgeSource)}/row/edge-before/page`)).pageId;
+  await saveBody(abovePageId, '사이드바 경계 이동 후에도 남는 본문');
+  const wrongParent = await owner.request.post(`${origin}${databaseApi(edgeSource)}/rows/move`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { rowIds: ['edge-before'], destination: { kind: 'page', pageId: sidebarFolder.id },
+      sibling: { pageId: edgeAnchor.id, position: 'before' } },
+  });
+  assert.equal(wrongParent.status(), 404);
+  assert.equal((await request<Page>(pageApi(abovePageId))).parentId, edgeSource.id);
+  await page.goto(`${origin}/${edgeSource.id}`);
+  const sidebarParentRow = page.locator('.sidebar .nav-row').filter({ has: page.locator(`.nav-row-link[href="/${edgeParent.id}"]`) });
+  await sidebarParentRow.locator('button.sidebar-toggle[aria-expanded="false"]').click();
+  const verifyEdgeMove = async (id: string, anchorPage: Page, position: 'before' | 'after', destination: LibraryMoveDestination) => {
+    const response = await dragToSidebar(id, anchorPage, edgeSource, position);
+    assert.ok(response.ok(), await response.text());
+    assert.deepEqual(response.request().postDataJSON(), {
+      rowIds: [id], destination, sibling: { pageId: anchorPage.id, position },
+    });
+    const result = await response.json() as DatabaseRowMoveResult;
+    assert.ok(result.undoId);
+    await row(id).waitFor({ state: 'detached' });
+    return result;
+  };
+  const nestedSidebarDestination = { kind: 'page', pageId: edgeParent.id } as const;
+  const aboveEdge = await verifyEdgeMove('edge-before', edgeAnchor, 'before', nestedSidebarDestination);
+  assert.deepEqual(aboveEdge.movedIds, [abovePageId]);
+  const belowEdge = await verifyEdgeMove('edge-after', edgeAnchor, 'after', nestedSidebarDestination);
+  const belowPageId = belowEdge.movedIds[0];
+  const checkNestedOrder = async () => {
+    const ids = [abovePageId, edgeAnchor.id, belowPageId, edgeNeighbor.id];
+    const siblings = await Promise.all(ids.map((id) => request<Page>(pageApi(id))));
+    assert.ok(siblings.every(({ parentId }) => parentId === edgeParent.id));
+    assert.deepEqual(siblings.toSorted((a, b) => a.order - b.order).map(({ id }) => id), ids);
+  };
+  await checkNestedOrder();
+  assert.equal((await readBody(abovePageId, '사이드바 경계 이동 후에도 남는 본문')).parentId, edgeParent.id);
+
+  stage = 'moving a row beside its own database and restoring it with Undo and Redo';
+  const topEdge = await verifyEdgeMove('edge-root', edgeSource, 'before', { kind: 'private' });
+  const rootDocument = await request<Page>(pageApi(topEdge.movedIds[0]));
+  assert.equal(rootDocument.parentId, null);
+  assert.ok(rootDocument.order < (await request<Page>(pageApi(edgeSource.id))).order);
+  const topUndo = await request<DatabaseRowMoveUndoResult>(`${databaseApi(edgeSource)}/rows/move/undo`, 'POST', { undoId: topEdge.undoId });
+  assert.ok(topUndo.redoId);
+  assert.equal((await request<Page>(pageApi(rootDocument.id))).parentId, edgeSource.id);
+  await request<DatabaseRowMoveResult>(`${databaseApi(edgeSource)}/rows/move/redo`, 'POST', { redoId: topUndo.redoId });
+  const rootAgain = await request<Page>(pageApi(rootDocument.id));
+  assert.equal(rootAgain.parentId, null);
+  assert.ok(rootAgain.order < (await request<Page>(pageApi(edgeSource.id))).order);
+  await checkNestedOrder();
+
+  stage = 'rejecting sidebar move Redo after the anchor changes parents';
+  const beforeAnchorMove = await request<Page>(pageApi(edgeAnchor.id));
+  const undoBelow = await request<DatabaseRowMoveUndoResult>(`${databaseApi(edgeSource)}/rows/move/undo`, 'POST', { undoId: belowEdge.undoId });
+  assert.ok(undoBelow.redoId);
+  await request(`${pageApi(edgeAnchor.id)}/reorder`, 'PUT', { parentId: sidebarFolder.id, order: 0 });
+  const staleRedo = await owner.request.post(`${origin}${databaseApi(edgeSource)}/rows/move/redo`, {
+    headers: { 'X-Workspace-Id': workspace.id }, data: { redoId: undoBelow.redoId },
+  });
+  assert.equal(staleRedo.status(), 409);
+  assert.equal((await request<Page>(pageApi(belowPageId))).parentId, edgeSource.id);
+  await request(`${pageApi(edgeAnchor.id)}/reorder`, 'PUT', { parentId: edgeParent.id, order: beforeAnchorMove.order });
+  await request<DatabaseRowMoveResult>(`${databaseApi(edgeSource)}/rows/move/redo`, 'POST', { redoId: undoBelow.redoId });
+  await checkNestedOrder();
+  console.log('Verified sibling sidebar drops, placement beside the source database, Undo/Redo, and rejection when the anchor changes parents.');
 
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');

@@ -2,7 +2,7 @@ import { PageIconMark } from './PageIconMark';
 import { useState, useId } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import type { TreeNode } from '../lib/api';
-import { databaseRowSidebarDrag, TABLE_ROW_DRAG } from '../lib/databaseRowSidebarDrag';
+import { databaseRowSidebarDrag, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../lib/databaseRowSidebarDrag';
 import { useI18n } from '../i18n';
 import { SidebarDatabaseViews } from './SidebarDatabaseViews';
 
@@ -146,8 +146,22 @@ export function SidebarItem({
   };
   const getRowDrop = (e: React.DragEvent) => {
     const drag = databaseRowSidebarDrag(e.currentTarget, e.dataTransfer);
-    if (drag && (item.permission === 'full' || item.permission === 'edit') && !item.archived && !item.wrappedKey &&
-        drag.sourceId !== item.id && !drag.pageIds.has(item.id) && getDropPosition(e) === 'inside') return drag;
+    if (!drag || (item.permission !== 'full' && item.permission !== 'edit') || item.archived ||
+        item.wrappedKey || drag.pageIds.has(item.id)) return;
+    const position = getDropPosition(e);
+    let target: DatabaseRowSidebarTarget;
+    if (position === 'inside') {
+      if (drag.sourceId === item.id) return;
+      target = { title, destination: isDb ? { kind: 'database', databaseId: item.id } : { kind: 'page', pageId: item.id } };
+    } else {
+      let destination: DatabaseRowSidebarTarget['destination'];
+      if (item.parentId) destination = { kind: 'page', pageId: item.parentId };
+      else if (item.scope === 'team' && item.teamId) destination = { kind: 'teamspace', teamId: item.teamId };
+      else if (item.scope === 'personal') destination = { kind: 'private' };
+      else return;
+      target = { title, destination, sibling: { pageId: item.id, position } };
+    }
+    return { drag, target };
   };
   const handleDragOver = (e: React.DragEvent) => {
     if (e.dataTransfer.types.includes(TABLE_ROW_DRAG) && !getRowDrop(e)) {
@@ -166,14 +180,11 @@ export function SidebarItem({
   const handleDrop = (e: React.DragEvent) => {
     if (e.dataTransfer.types.includes(TABLE_ROW_DRAG)) {
       setDropPosition(null);
-      const drag = getRowDrop(e);
-      if (!drag || e.dataTransfer.getData(TABLE_ROW_DRAG) !== drag.key) return;
+      const drop = getRowDrop(e);
+      if (!drop || e.dataTransfer.getData(TABLE_ROW_DRAG) !== drop.drag.key) return;
       e.preventDefault();
       e.stopPropagation();
-      drag.moveTo({
-        destination: isDb ? { kind: 'database', databaseId: item.id } : { kind: 'page', pageId: item.id },
-        title,
-      });
+      drop.drag.moveTo(drop.target);
       return;
     }
     e.preventDefault();
