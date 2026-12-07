@@ -1465,6 +1465,9 @@ try {
     sourcePosition: { x: 26, y: 8 }, targetPosition: { x: 12, y: 76 },
   });
   await eventButton(calendarThursday, singleEventId).waitFor();
+  assert.equal(await eventButton(calendarMonday, timedEventId).locator('time').innerText(), '오전 9:30');
+  assert.equal(await eventButton(calendarTuesday, timedEventId).locator('time').count(), 0);
+  assert.equal(await eventButton(calendarThursday, singleEventId).locator('time').count(), 0);
   const beforeSameDayDrop = await request<DbData>(calendarApi);
   await dragExistingEvent(singleEventId, calendarThursday, calendarThursday);
   assert.equal((await request<DbData>(calendarApi)).revision, beforeSameDayDrop.revision);
@@ -1506,6 +1509,8 @@ try {
   await eventButton(calendarTuesday, timedEventId).waitFor({ state: 'detached' });
   await page.reload();
   await eventButton(calendarFriday, timedEventId).waitFor();
+  assert.equal(await eventButton(calendarWednesday, timedEventId).locator('time').innerText(), '오전 9:30');
+  assert.equal(await eventButton(calendarFriday, timedEventId).locator('time').count(), 0);
   assert.equal((await calendarValue(timedEventId))?.[previousDateId], calendarDate);
   const currentEventLink = await request<{ viewRevision: string; data: DbData }>(calendarLinkApi);
   await request(calendarLinkApi, 'PATCH', { viewRevision: currentEventLink.viewRevision, view: originalEventLink.data.views[0] });

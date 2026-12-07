@@ -707,6 +707,24 @@
 .qdb-calendar-card-heading > button.qdb-calendar-row[draggable="true"] {
   cursor: grab;
 }
+.qdb-calendar-row[data-calendar-start-time] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.qdb-calendar-row[data-calendar-start-time] .qdb-calendar-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qdb-calendar-event-time {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
 .qdb-settings {
   width: min(680px, calc(100vw - 24px));
   max-width: none;

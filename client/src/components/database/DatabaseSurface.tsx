@@ -685,6 +685,7 @@ export function DatabaseSurface({
   }
   if (view.type === 'calendar') {
     const date = viewDateProperty(data, view);
+    const eventTimeFormat = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: 'UTC' });
     const weekly = view.calendarDisplayUnit === 'week';
     const year = calendarAnchor.getFullYear();
     const month = calendarAnchor.getMonth();
@@ -740,10 +741,16 @@ export function DatabaseSurface({
       const drop = date?.type === 'date' ? calendarDocumentDrop.dropProps(date.id, scheduledDate, row.id) : {};
       const current = date && rowValue(data, row, date);
       const movable = canSchedule && typeof current === 'string' && !!current;
+      const [startDate] = splitDatabaseDate(current);
+      const eventTime = startDate.startsWith(`${scheduledDate}T`) &&
+        /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startDate.slice(11, 16))
+        ? eventTimeFormat.format(new Date(`${startDate.slice(0, 16)}:00Z`))
+        : undefined;
       const open = (
         <button
           type="button"
           className="qdb-calendar-row"
+          data-calendar-start-time={eventTime ? true : undefined}
           data-row-id={hasCard ? undefined : row.id}
           data-conditional-color={hasCard ? undefined : color}
           disabled={!onOpenRow}
@@ -756,7 +763,8 @@ export function DatabaseSurface({
           onDragEnd={movable ? calendarScheduleDrag.clear : undefined}
           {...(!hasCard && drop)}
         >
-          {rowTitle(row)}
+          <span className="qdb-calendar-title">{rowTitle(row)}</span>
+          {eventTime && <time dateTime={startDate} className="qdb-calendar-event-time">{eventTime}</time>}
         </button>
       );
       if (!hasCard) return open;
