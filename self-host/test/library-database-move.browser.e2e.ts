@@ -11,7 +11,7 @@ import { chromium, type Locator } from 'playwright';
 import { parseContent } from '../../client/src/lib/editor/serialization';
 import { createWorkspace } from '../../worker/src/db/workspaces';
 import { EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
-import type { DbData, DbMutation, DbTimelineScale } from '../../worker/src/lib/database-types';
+import type { DbData, DbMutation, DbTimelineScale, DbView } from '../../worker/src/lib/database-types';
 import type { LibraryMoveResult, LibraryNestedMoveHistoryRequest, LibraryNestedMoveHistoryResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
 import type { AppEnv, Page } from '../../worker/src/types';
@@ -3429,6 +3429,174 @@ try {
   assert.equal(await readonlyRelationCell.getByRole('button', { name: relationPickerProperty.name, exact: true }).count(), 0);
   await readerPage.close();
   console.log('Verified atomic relation page creation appends or replaces, stays in place, replays lost responses and respects target access.');
+
+  stage = 'configuring relation operations in local and remote dashboard table widgets';
+  const relationDashboard = await makePage('관계형 작업 대시보드', { type: 'database' });
+  const remoteDashboardSource = await makePage('대시보드의 외부 보기 원본', { type: 'database' });
+  const dashboardRelationTarget = await makePage('대시보드 관계형 대상', { type: 'database' });
+  const dashboardTargetApi = `/api/database/${dashboardRelationTarget.id}`;
+  const dashboardOriginalTarget = { id: 'dashboard-original-target', title: '대시보드에서 열 원본 항목' };
+  const dashboardTargetStatus = { id: 'dashboard-target-status', name: '준비 상태', label: '검증 대기' };
+  const dashboardTargetReadOnly = { id: 'dashboard-view-only-target', title: '읽기만 가능한 연결 후보' };
+  await request(`${dashboardTargetApi}/mutate`, 'POST', { type: 'property.add', property: {
+    id: dashboardTargetStatus.id, name: dashboardTargetStatus.name, type: 'status',
+    options: [{ id: 'waiting', name: dashboardTargetStatus.label, color: 'blue', statusCategory: 'todo' }],
+  } } satisfies DbMutation);
+  await request(`${dashboardTargetApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: dashboardOriginalTarget.id, cells: { title: dashboardOriginalTarget.title, [dashboardTargetStatus.id]: 'waiting' },
+    createdAt: now, updatedAt: now,
+  } } satisfies DbMutation);
+  await request(`/api/database/${readOnlyTarget.id}/mutate`, 'POST', { type: 'row.add', row: {
+    id: dashboardTargetReadOnly.id, cells: { title: dashboardTargetReadOnly.title }, createdAt: now, updatedAt: now,
+  } } satisfies DbMutation, member);
+
+  const dashboardRelation = { id: 'dashboard-relation', name: '대시보드 관계형', type: 'relation',
+    relation: { databaseId: dashboardRelationTarget.id } } as const;
+  const dashboardReadOnlyRelation = { id: 'dashboard-read-only-relation', name: '보기 전용 대상 관계형', type: 'relation',
+    relation: { databaseId: readOnlyTarget.id } } as const;
+  const dashboardFixtures = [
+    { page: relationDashboard, key: 'dashboard-local-relations', rowId: 'dashboard-local-row', title: '로컬 위젯 원본 행' },
+    { page: remoteDashboardSource, key: 'dashboard-remote-relations', rowId: 'dashboard-remote-row', title: '외부 위젯 원본 행' },
+  ];
+  const widgetTables: DbView[] = [];
+  for (const fixture of dashboardFixtures) {
+    const widgetApi = `/api/database/${fixture.page.id}`;
+    for (const property of [dashboardRelation, dashboardReadOnlyRelation]) {
+      await request(`${widgetApi}/mutate`, 'POST', { type: 'property.add', property } satisfies DbMutation);
+    }
+    await request(`${widgetApi}/mutate`, 'POST', { type: 'row.add', row: {
+      id: fixture.rowId, cells: { title: fixture.title, [dashboardRelation.id]: [dashboardOriginalTarget.id] },
+      createdAt: now, updatedAt: now,
+    } } satisfies DbMutation);
+    const source = await request<DbData>(widgetApi);
+    const table = source.views.find(({ type }) => type === 'table');
+    assert.ok(table);
+    assert.equal(source.relationCreatePermissions?.[dashboardRelation.id], true);
+    assert.equal(source.relationCreatePermissions?.[dashboardReadOnlyRelation.id], undefined);
+    widgetTables.push(table);
+  }
+  const relationDashboardView = 'dashboard-relation-operations';
+  await request(`/api/database/${relationDashboard.id}/mutate`, 'POST', {
+    type: 'view.add', view: {
+      ...widgetTables[0], id: relationDashboardView, type: 'dashboard', name: '관계형 위젯 보기',
+      dashboard: dashboardFixtures.map((fixture, index) => ({ id: `${fixture.key}-layout`, height: 270, widgets: [{
+        id: fixture.key, viewId: widgetTables[index].id, width: 100,
+        ...(fixture.page.id !== relationDashboard.id && { sourceId: fixture.page.id }),
+      }] })),
+    },
+  } satisfies DbMutation);
+  const dashboardRelationUrl = `${origin}/${relationDashboard.id}?view=${relationDashboardView}`;
+  await page.goto(dashboardRelationUrl);
+  const dashboardRegion = page.getByRole('region', { name: '대시보드', exact: true });
+  const widgetFor = (key: string) => dashboardRegion.locator(`[data-dashboard-widget="${key}"]`);
+  const dashboardRelationPicker = page.getByRole('dialog', { name: dashboardRelation.name, exact: true });
+  const dashboardRelationSearch = dashboardRelationPicker.getByRole('combobox', { name: '연결된 페이지 검색', exact: true });
+  const dashboardSelected = dashboardRelationPicker.getByRole('group', { name: '선택함', exact: true });
+  const dashboardTargetPreview = page.locator('[data-related-row-preview][data-mode="side"] .qdb-row-detail');
+  const dashboardSourcePeek = page.locator('.qdb-row-overlay[data-mode="side"]:not([data-related-row-preview]) .qdb-row-detail');
+
+  const openDashboardRelationPreview = async () => {
+    const location = page.url();
+    await dashboardSelected.locator('button.qdb-relation-page').filter({ hasText: dashboardOriginalTarget.title }).click();
+    await page.waitForURL((url) => url.searchParams.get('relatedDatabase') === dashboardRelationTarget.id &&
+      url.searchParams.get('relatedRow') === dashboardOriginalTarget.id);
+    const openedUrl = new URL(page.url());
+    openedUrl.searchParams.delete('relatedDatabase');
+    openedUrl.searchParams.delete('relatedRow');
+    assert.equal(openedUrl.href, location);
+    await dashboardTargetPreview.getByRole('heading', { name: dashboardOriginalTarget.title, exact: true }).waitFor();
+    await dashboardRegion.waitFor();
+    assert.equal((await request<DbData>(dashboardTargetApi)).rows.find(({ id }) => id === dashboardOriginalTarget.id)?.pageId, undefined);
+    await dashboardTargetPreview.getByRole('button', { name: '닫기', exact: true }).click();
+    await page.waitForURL(location);
+    await dashboardTargetPreview.waitFor({ state: 'hidden' });
+  };
+
+  for (const fixture of dashboardFixtures) {
+    stage = `creating and previewing relations in ${fixture.key}`;
+    const widget = widgetFor(fixture.key);
+    const widgetApi = `/api/database/${fixture.page.id}`;
+    const widgetRow = widget.locator(`tr[data-row-id="${fixture.rowId}"]`);
+    const widgetRelationCell = widgetRow.locator(`td[data-property-id="${dashboardRelation.id}"]`);
+    const openWidgetRelation = () => widgetRelationCell.getByRole('button', { name: dashboardRelation.name, exact: true }).click();
+    const addRelatedDashboardPage = async (title: string, expectedSelection: string[]) => {
+      const location = page.url();
+      await dashboardRelationSearch.fill(title);
+      const [saved] = await Promise.all([
+        page.waitForResponse((entry) => new URL(entry.url()).pathname ===
+          `${widgetApi}/row/${fixture.rowId}/relation/${dashboardRelation.id}/create` && entry.request().method() === 'POST'),
+        dashboardRelationPicker.getByRole('option', { name: `새 ${title} 페이지 생성`, exact: true }).click(),
+      ]);
+      assert.ok(saved.ok(), await saved.text());
+      assert.deepEqual(saved.request().postDataJSON().expectedSelection, expectedSelection);
+      const { rowId } = await saved.json() as { rowId: string };
+      await dashboardSelected.getByText(title, { exact: true }).waitFor();
+      await dashboardRelationSearch.and(page.locator('input:not([readonly])')).waitFor();
+      assert.equal(page.url(), location);
+      assert.deepEqual((await request<DbData>(widgetApi)).rows.find(({ id }) => id === fixture.rowId)?.cells[dashboardRelation.id],
+        [...expectedSelection, rowId]);
+      assert.equal((await request<DbData>(dashboardTargetApi)).rows.find(({ id }) => id === rowId)?.cells.title, title);
+      return rowId;
+    };
+
+    await openWidgetRelation();
+    const [savedDisplay] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${widgetApi}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'property.relationDisplay'),
+      (async () => {
+        await dashboardRelationPicker.getByRole('button', { name: '표시할 속성을 선택하세요.', exact: true }).click();
+        await dashboardRelationPicker.getByRole('checkbox', { name: dashboardTargetStatus.name, exact: true }).click();
+      })(),
+    ]);
+    assert.ok(savedDisplay.ok(), await savedDisplay.text());
+    assert.deepEqual((await request<DbData>(widgetApi)).schema.properties.find(({ id }) => id === dashboardRelation.id)
+      ?.relation?.displayPropertyIds, [dashboardTargetStatus.id]);
+    await dashboardSelected.getByText(dashboardTargetStatus.label, { exact: true }).waitFor();
+    await dashboardRelationPicker.getByRole('dialog', { name: '표시할 속성을 선택하세요.', exact: true }).press('Escape');
+    await widgetRelationCell.getByText(dashboardTargetStatus.label, { exact: true }).waitFor();
+    const tableCreatedId = await addRelatedDashboardPage(`${fixture.title}의 표에서 생성`, [dashboardOriginalTarget.id]);
+    assert.equal(page.url(), dashboardRelationUrl);
+    await openDashboardRelationPreview();
+
+    await widgetRow.locator('.qdb-open-row').click();
+    await dashboardSourcePeek.getByRole('heading', { name: fixture.title, exact: true }).waitFor();
+    const rowDashboardUrl = new URL(page.url());
+    assert.equal(rowDashboardUrl.pathname, `/${relationDashboard.id}`);
+    assert.equal(rowDashboardUrl.searchParams.get('view'), relationDashboardView);
+    assert.equal(rowDashboardUrl.searchParams.get('row'), fixture.page.id === relationDashboard.id ? fixture.rowId : null);
+    await dashboardSourcePeek.evaluate((panel, key) => { panel.setAttribute('data-dashboard-source-instance', key); }, fixture.key);
+    const openDashboardPeekRelation = () => dashboardSourcePeek.locator(`[data-property-id="${dashboardRelation.id}"]`)
+      .getByRole('button', { name: dashboardRelation.name, exact: true }).click();
+    await openDashboardPeekRelation();
+    await addRelatedDashboardPage(`${fixture.title}의 상세에서 생성`, [dashboardOriginalTarget.id, tableCreatedId]);
+    assert.equal(await dashboardSourcePeek.getAttribute('data-dashboard-source-instance'), fixture.key);
+    await openDashboardRelationPreview();
+    assert.equal(await dashboardSourcePeek.getAttribute('data-dashboard-source-instance'), fixture.key);
+    await dashboardSourcePeek.getByRole('button', { name: '닫기', exact: true }).click();
+    await dashboardSourcePeek.waitFor({ state: 'hidden' });
+    await page.waitForURL(dashboardRelationUrl);
+  }
+
+  stage = 'using the readable relation target in a dashboard without creation permission';
+  const dashboardRemoteRow = widgetFor(dashboardFixtures[1].key).locator(`tr[data-row-id="${dashboardFixtures[1].rowId}"]`);
+  await dashboardRemoteRow.getByRole('button', { name: dashboardReadOnlyRelation.name, exact: true }).click();
+  const dashboardReadOnlyPicker = page.getByRole('dialog', { name: dashboardReadOnlyRelation.name, exact: true });
+  const dashboardReadOnlySearch = dashboardReadOnlyPicker.getByRole('combobox');
+  await dashboardReadOnlySearch.fill('읽기 전용 대상에서는 새로 만들 수 없음');
+  assert.equal(await dashboardReadOnlyPicker.getByRole('option', { name: /페이지 생성/u }).count(), 0);
+  await dashboardReadOnlySearch.fill(dashboardTargetReadOnly.title);
+  const [savedReadOnlyLink] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `/api/database/${remoteDashboardSource.id}/mutate` &&
+      entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.update'),
+    dashboardReadOnlyPicker.getByRole('option', { name: dashboardTargetReadOnly.title, exact: true }).click(),
+  ]);
+  assert.ok(savedReadOnlyLink.ok(), await savedReadOnlyLink.text());
+  await dashboardReadOnlyPicker.getByRole('group', { name: '선택함', exact: true })
+    .getByText(dashboardTargetReadOnly.title, { exact: true }).waitFor();
+  const protectedWidgetData = await request<DbData>(`/api/database/${remoteDashboardSource.id}`);
+  assert.deepEqual(protectedWidgetData.rows.find(({ id }) => id === dashboardFixtures[1].rowId)?.cells[dashboardReadOnlyRelation.id],
+    [dashboardTargetReadOnly.id]);
+  console.log('Verified local and remote dashboard relation creation, display settings, original side previews and target permission gating.');
 
   assert.deepEqual(runtimeErrors, []);
 
