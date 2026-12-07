@@ -881,10 +881,10 @@ export function removeLibraryVisits(workspaceId: string, ids: string[]) {
 }
 
 export function moveLibraryPages(workspaceId: string, ids: string[], destination: LibraryMoveDestination,
-  placement?: LibraryMoveRequest['placement']) {
+  placement?: LibraryMoveRequest['placement'], rowDestination?: LibraryMoveRequest['rowDestination']) {
   return request<LibraryMoveResult>(`${BASE}/library/move`, {
     method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ids, destination, placement }),
+    body: JSON.stringify({ ids, destination, placement, rowDestination }),
   });
 }
 

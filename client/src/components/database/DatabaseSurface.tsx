@@ -506,6 +506,8 @@ export function DatabaseSurface({
   if (view.type === 'board') {
     return (
       <BoardGrid
+        databaseId={databaseId}
+        sidebarDocumentTarget={sidebarDocumentTarget}
         data={displayData}
         view={view}
         rows={rows}

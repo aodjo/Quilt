@@ -697,6 +697,22 @@ button.qdb-row-property-name:focus-visible,
 .qdb-row-body {
   min-height: 180px;
 }
+.qdb-row-child-pages {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+.qdb-row-child-pages a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  color: var(--text-primary);
+}
+.qdb-row-child-pages a:hover {
+  background: var(--bg-hover);
+}
 .qdb-row-body .quilt-editor {
   padding: 0;
 }

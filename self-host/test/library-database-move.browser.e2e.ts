@@ -479,6 +479,78 @@ try {
   assert.deepEqual(unassignedData.rows.find(({ id }) => id === unassignedRow?.rowId)?.cells[people.id], []);
   console.log('Verified People group assignments, saved positions, assignment notifications, and unassigned drops after membership changes.');
 
+  stage = 'dropping a sidebar document between cards in a grouped board';
+  const boardId = 'import-board';
+  const boardAnchorId = 'original-active';
+  const boardEarlierId = 'board-first-card';
+  const boardBetween = await makePage('보드 카드 사이에 놓을 문서');
+  const boardInside = await makePage('보드 카드 안으로 옮길 문서');
+  const boardInsideBody = '카드 아래로 옮겨도 유지되는 문서 본문';
+  await saveBody(boardInside, boardInsideBody);
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'row.update', id: boardAnchorId, cells: { [people.id]: ['owner'] } });
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: boardEarlierId, cells: { title: '보드의 첫 카드', [status.id]: 'drop-active', [people.id]: ['owner'] }, createdAt: now, updatedAt: now,
+  } });
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'view.add', view: {
+    id: boardId, name: '드래그 검증 보드', type: 'board', filters: [], sorts: [], groupBy: status.id, subGroupBy: people.id,
+    rowOrder: [boardEarlierId, boardAnchorId], groupSettings: { propertyId: status.id, hideEmpty: false },
+    subGroupSettings: { propertyId: people.id, hideEmpty: false },
+  } });
+  const boardUrl = `${origin}/${groupedTarget.id}?view=${boardId}`;
+  await page.goto(boardUrl);
+  const boardColumn = page.locator(`.qdb-board-cell[data-group-key='${groupKey('drop-active')}'][data-subgroup-key='${groupKey('owner')}']`);
+  const boardCard = (id: string) => boardColumn.locator(`.qdb-card[data-row-id="${id}"]`);
+  const boardOrder = () => boardColumn.locator('.qdb-card[data-row-id]').evaluateAll((cards) => cards.map((card) => card.getAttribute('data-row-id')));
+  await boardCard(boardAnchorId).waitFor();
+  const columnBox = await boardColumn.boundingBox();
+  const cardBox = await boardCard(boardAnchorId).boundingBox();
+  assert.ok(columnBox && cardBox);
+  const [boardDrop] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/move' && entry.request().method() === 'POST'),
+    page.locator(`.sidebar .nav-row-link[href="/${boardBetween.id}"]`).dragTo(boardColumn, {
+      targetPosition: { x: 50, y: cardBox.y - columnBox.y - 4 },
+    }),
+  ]);
+  assert.ok(boardDrop.ok(), await boardDrop.text());
+  assert.deepEqual(boardDrop.request().postDataJSON().placement, { viewId: boardId, position: 'before', rowId: boardAnchorId,
+    group: { propertyId: status.id, key: groupKey('drop-active') }, subgroup: { propertyId: people.id, key: groupKey('owner') } });
+  const boardRow = ((await boardDrop.json()) as LibraryMoveResult).rows?.[0];
+  assert.equal(boardRow?.pageId, boardBetween.id);
+  assert.ok(boardRow);
+  await page.reload();
+  await boardCard(boardRow.rowId).waitFor();
+  assert.deepEqual(await boardOrder(), [boardEarlierId, boardRow.rowId, boardAnchorId]);
+  const boardData = await request<DbData>(groupedApi);
+  const boardCells = boardData.rows.find(({ id }) => id === boardRow.rowId)?.cells;
+  assert.equal(boardCells?.[status.id], 'drop-active');
+  assert.deepEqual(boardCells?.[people.id], ['owner']);
+  assert.equal(boardData.rows.find(({ id }) => id === boardAnchorId)?.pageId, undefined);
+
+  stage = 'dropping directly onto a board card moves the document under that row page';
+  const insideDrop = await dragDocumentTo(boardInside, boardCard(boardAnchorId));
+  const afterInsideDrop = await request<DbData>(groupedApi);
+  const boardParentPageId = afterInsideDrop.rows.find(({ id }) => id === boardAnchorId)?.pageId;
+  assert.ok(boardParentPageId);
+  assert.deepEqual(insideDrop.request().postDataJSON(), { ids: [boardInside.id], destination: { kind: 'page', pageId: boardParentPageId },
+    rowDestination: { databaseId: groupedTarget.id, rowId: boardAnchorId } });
+  assert.equal((await readBody(boardInside, boardInsideBody)).parentId, boardParentPageId);
+  assert.equal(afterInsideDrop.rows.length, boardData.rows.length);
+  assert.deepEqual(await boardOrder(), [boardEarlierId, boardRow.rowId, boardAnchorId]);
+  const wrongParentCard = await owner.request.post(`${origin}/api/library/move`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { ids: [staleRelationDocument.id], destination: { kind: 'page', pageId: boardParentPageId },
+      rowDestination: { databaseId: groupedTarget.id, rowId: boardEarlierId } },
+  });
+  assert.equal(wrongParentCard.status(), 404);
+  assert.equal((await request<Page>(pageApi(staleRelationDocument.id))).parentId, null);
+  await boardCard(boardAnchorId).getByRole('button', { name: '진행 중 원래 행', exact: true }).click();
+  const nestedLink = page.locator('.qdb-row-child-pages').getByRole('link', { name: boardInside.title, exact: true });
+  await nestedLink.waitFor();
+  await nestedLink.click();
+  await page.waitForURL((url) => url.pathname === `/${boardInside.id}`);
+  await page.getByText(boardInsideBody, { exact: true }).waitFor();
+  console.log('Verified board gaps assign both groups and save card order, and direct card drops nest the original document.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');

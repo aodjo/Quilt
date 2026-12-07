@@ -1,4 +1,4 @@
-import { useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import { Grip, Plus } from 'lucide-react';
 import type {
   DbData,
@@ -9,7 +9,9 @@ import type {
   DbView,
 } from '../../../../worker/src/lib/database-types';
 import { EMPTY_CHART_GROUP } from '../../../../worker/src/lib/database-chart';
+import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-grouping';
 import { databaseStatusValue } from '../../../../worker/src/lib/database-status';
+import { SIDEBAR_DOCUMENT_DRAG } from '../../lib/databaseRowSidebarDrag';
 import { useI18n } from '../../i18n';
 import {
   databaseGroupLabel,
@@ -18,6 +20,7 @@ import {
   groupBuckets,
 } from '../../lib/databaseGrouping';
 import { valueText } from '../../lib/databaseView';
+import { useSidebarDocumentImport, type SidebarDocumentPlacement, type SidebarDocumentTarget } from './useSidebarDocumentImport';
 import './database-board.css';
 
 type Axis = 'group' | 'subgroup';
@@ -25,9 +28,11 @@ type Bucket = ReturnType<typeof groupBuckets>[number];
 export type BoardCardDrag = Pick<
   HTMLAttributes<HTMLElement>,
   'draggable' | 'onDragStart' | 'onDragEnd'
->;
+> & { 'data-board-document-drop'?: 'before' | 'after' | 'inside' };
 
 interface Props {
+  databaseId?: string;
+  sidebarDocumentTarget?: SidebarDocumentTarget;
   data: DbData;
   view: DbView;
   rows: DbRow[];
@@ -39,6 +44,13 @@ interface Props {
   onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
   onChangeGroups?: (axis: Axis, settings: DbGroupSettings) => void;
   onMoveRow?: (rowId: string, beforeId: string | null) => void;
+}
+
+interface BoardDocumentDrop {
+  section: string;
+  rowId?: string;
+  side: 'before' | 'after' | 'inside';
+  position: SidebarDocumentPlacement;
 }
 
 interface CardDrag {
@@ -70,6 +82,8 @@ function visibleBuckets(buckets: Bucket[], settings?: DbGroupSettings) {
 }
 
 export function BoardGrid({
+  databaseId,
+  sidebarDocumentTarget,
   data,
   view,
   rows,
@@ -85,6 +99,7 @@ export function BoardGrid({
   const { t, locale } = useI18n();
   const [dragged, setDragged] = useState<CardDrag | AxisDrag | null>(null);
   const [dropTarget, setDropTarget] = useState<string>();
+  const [documentDrop, setDocumentDrop] = useState<BoardDocumentDrop>();
   const groupProperty = getGroupProperty(data, view, 'group');
   const laneProperty = getGroupProperty(data, view, 'subgroup');
   const primarySettings = scopedSettings(groupProperty, view.groupSettings);
@@ -117,6 +132,14 @@ export function BoardGrid({
   const structureEditable = !readOnly && !!onChangeGroups;
   const rowsMovable = !readOnly && !!onMoveRow && !view.sorts.length;
   const cardsDraggable = !readOnly && (rowsMovable || (!!onUpdateCells && !!groupProperty));
+  const sidebarImport = useSidebarDocumentImport(databaseId, view.id, readOnly ? undefined : sidebarDocumentTarget);
+  const receivesDocuments = !!sidebarImport.receive;
+  useEffect(() => {
+    if (!receivesDocuments) return;
+    const clear = () => setDocumentDrop(undefined);
+    document.addEventListener('dragend', clear);
+    return () => document.removeEventListener('dragend', clear);
+  }, [receivesDocuments]);
 
   const clearDrag = () => {
     setDragged(null);
@@ -269,9 +292,46 @@ export function BoardGrid({
         }
       : undefined;
 
+  const sidebarDrop = (event: DragEvent<HTMLElement>, section: string, group: Bucket, lane?: Bucket): boolean => {
+    if (!event.dataTransfer.types.includes(SIDEBAR_DOCUMENT_DRAG)) return false;
+    if (!sidebarImport.receive) return true;
+    const card = event.target instanceof Element ? event.target.closest<HTMLElement>('.qdb-card[data-row-id]') : null;
+    let drop: BoardDocumentDrop | undefined;
+    if (card?.dataset.rowId && card.parentElement === event.currentTarget) {
+      drop = { section, rowId: card.dataset.rowId, side: 'inside', position: { insideRowId: card.dataset.rowId } };
+    } else if ((!groupProperty || canImportIntoDatabaseGroup(groupProperty)) &&
+      (!laneProperty || canImportIntoDatabaseGroup(laneProperty)) && groupValues(group, lane)) {
+      const cards = [...event.currentTarget.querySelectorAll<HTMLElement>(':scope > .qdb-card[data-row-id]')];
+      const next = cards.find((entry) => event.clientY < entry.getBoundingClientRect().top);
+      const rowId = (next ?? cards.at(-1))?.dataset.rowId;
+      const side = next ? 'before' : 'after';
+      drop = { section, rowId, side, position: {
+        ...(rowId ? { position: side, rowId } : { position: 'last' }),
+        ...(groupProperty && { group: { propertyId: groupProperty.id, key: group.key } }),
+        ...(laneProperty && lane && { subgroup: { propertyId: laneProperty.id, key: lane.key } }),
+      } };
+    }
+    if (!drop) {
+      if (documentDrop) setDocumentDrop(undefined);
+      return true;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'move';
+    if (event.type === 'drop') {
+      const id = event.dataTransfer.getData(SIDEBAR_DOCUMENT_DRAG);
+      setDocumentDrop(undefined);
+      if (id) void sidebarImport.receive(id, drop.position);
+    } else if (documentDrop?.section !== section || documentDrop.rowId !== drop.rowId || documentDrop.side !== drop.side) {
+      setDocumentDrop(drop);
+    }
+    return true;
+  };
+
   const cell = (group: Bucket, lane?: Bucket, laneRows?: Set<string>, showGroupHandle = true) => {
     const members = laneRows ? group.rows.filter(({ id }) => laneRows.has(id)) : group.rows;
     const key = JSON.stringify([group.key, lane?.key]);
+    const activeDrop = documentDrop?.section === key ? documentDrop : undefined;
     const initialCells = !readOnly && onAdd ? groupValues(group, lane) : undefined;
     return (
       <section
@@ -281,7 +341,9 @@ export function BoardGrid({
         data-group-key={group.key}
         data-subgroup-key={lane?.key}
         data-drop-target={dropTarget === key || undefined}
+        data-board-document-drop-empty={!!activeDrop && !activeDrop.rowId || undefined}
         onDragOver={(event) => {
+          if (sidebarDrop(event, key, group, lane)) return;
           const source = dragged;
           if (
             (source?.kind === 'card' && cardDrop(source, group, lane)) ||
@@ -293,10 +355,13 @@ export function BoardGrid({
           if (
             !(event.relatedTarget instanceof Node) ||
             !event.currentTarget.contains(event.relatedTarget)
-          )
+          ) {
             setDropTarget((current) => (current === key ? undefined : current));
+            setDocumentDrop((current) => current?.section === key ? undefined : current);
+          }
         }}
         onDrop={(event) => {
+          if (sidebarDrop(event, key, group, lane)) return;
           const source = dragged;
           if (!source || source.kind === 'subgroup') return;
           event.preventDefault();
@@ -332,7 +397,10 @@ export function BoardGrid({
             </button>
           )}
         </header>
-        {members.slice(0, limit).map((row) => renderCard(row, cardDrag(row, group, lane)))}
+        {members.slice(0, limit).map((row) => {
+          const drag = cardDrag(row, group, lane);
+          return renderCard(row, activeDrop?.rowId === row.id ? { ...drag, 'data-board-document-drop': activeDrop.side } : drag);
+        })}
       </section>
     );
   };
@@ -343,6 +411,7 @@ export function BoardGrid({
   const more = Math.max(groups.length, lanes.length, rows.length) - limit;
   return (
     <>
+      {sidebarImport.error && <p role="alert" className="qdb-table-fill-error">{sidebarImport.error}</p>}
       {laneProperty ? (
         <div className="qdb-board qdb-board-with-subgroups">
           {lanes.slice(0, limit).map((lane, index) => {

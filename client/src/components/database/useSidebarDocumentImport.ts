@@ -12,6 +12,8 @@ export interface SidebarDocumentTarget {
   beforeMove: () => boolean | Promise<boolean>;
 }
 
+export type SidebarDocumentPlacement = LibraryDatabaseDropPosition | { insideRowId: string };
+
 export function useSidebarDocumentImport(databaseId: string | undefined, viewId: string, target?: SidebarDocumentTarget) {
   const workspace = useOptionalWorkspaces()?.active;
   const { refreshPages } = useAppContext();
@@ -21,7 +23,7 @@ export function useSidebarDocumentImport(databaseId: string | undefined, viewId:
   const scope = `${workspace?.id}:${databaseId}:${viewId}`;
   const [failure, setFailure] = useState<{ scope: string; message: string }>();
   const receive = !databaseId || !workspace || workspace.role === 'guest' || !target ? undefined :
-    async (pageId: string, position: LibraryDatabaseDropPosition) => {
+    async (pageId: string, position: SidebarDocumentPlacement) => {
       if (inFlight.current || api.getWorkspaceId() !== workspace.id) return;
       inFlight.current = true;
       setFailure(undefined);
@@ -29,8 +31,16 @@ export function useSidebarDocumentImport(databaseId: string | undefined, viewId:
         await history.writeBarrier();
         if (!await target.beforeMove() || api.getWorkspaceId() !== workspace.id)
           throw new Error(t('page.actions.moveWaitForSave'));
-        const write = api.moveLibraryPages(workspace.id, [pageId], { kind: 'database', databaseId },
-          { ...position, viewId, linked: target.linked });
+        const write = (async () => {
+          if ('insideRowId' in position) {
+            const { pageId: parentId } = await api.databaseRowPage(databaseId, position.insideRowId, workspace.id);
+            if (api.getWorkspaceId() !== workspace.id) throw new Error(t('page.actions.moveWaitForSave'));
+            return api.moveLibraryPages(workspace.id, [pageId], { kind: 'page', pageId: parentId },
+              undefined, { databaseId, rowId: position.insideRowId });
+          }
+          return api.moveLibraryPages(workspace.id, [pageId], { kind: 'database', databaseId },
+            { ...position, viewId, linked: target.linked });
+        })();
         history.trackWrite(write);
         const result = await write;
         if (api.getWorkspaceId() !== workspace.id) return;
