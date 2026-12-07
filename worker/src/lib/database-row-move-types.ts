@@ -6,7 +6,7 @@ export interface DatabaseRowMoveSibling {
 }
 
 export type DatabaseRowViewPlacement = Pick<LibraryDatabasePlacement, 'viewId' | 'linked'> & (
-  | { rowId: string; position: 'before' | 'after' }
+  | { rowId: string; position: 'before' | 'after'; titleContains?: string }
   | { position: 'last' }
 );
 

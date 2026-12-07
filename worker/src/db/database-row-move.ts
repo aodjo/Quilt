@@ -42,8 +42,11 @@ export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | nul
   let viewPlacement: DatabaseRowMoveRequest['placement'];
   if (move.placement) {
     const view = move.placement;
+    const { titleContains } = placement as Record<string, unknown>;
     if (view.group || view.subgroup || sibling !== undefined || insertAtStart !== undefined) return null;
-    if ('rowId' in view) viewPlacement = view;
+    if (titleContains !== undefined &&
+      (!('rowId' in view) || typeof titleContains !== 'string' || !titleContains.trim() || titleContains.length > 20000)) return null;
+    if ('rowId' in view) viewPlacement = { ...view, ...(titleContains !== undefined && { titleContains }) };
     else if (view.position === 'last') viewPlacement = { ...view, position: 'last' };
     else return null;
   }
@@ -464,7 +467,7 @@ export async function moveDatabaseRows(
   }
   if (positioned) added = positioned.added;
   const targetTitleId = targetBase?.schema.properties.find(({ type }) => type === 'title')?.id;
-  const filteredTitles = positioned?.snapshot.titleContains !== undefined && targetTitleId
+  const filteredTitles = positioned?.titleContains !== undefined && targetTitleId
     ? pages.map(({ id, createdAt, title }, index) => ({
       id, createdAt, before: title, after: String(added[index]!.cells[targetTitleId] ?? ''),
     }))

@@ -24,7 +24,6 @@ export interface StoredDatabaseRowViewPlacement {
   linkedHost?: { id: string; createdAt: number };
   previousOrder?: string[];
   appliedOrderFingerprint: string;
-  titleContains?: string;
 }
 
 interface PlacementContext {
@@ -67,9 +66,10 @@ async function readPlacement(
   if (!saved || saved.id !== request.viewId || saved.type !== 'table') return;
   const view = linked ? linkedViewForCurrentSchema(saved, target.data) : saved;
   const titleContains = databaseRowTransferTitleFilter(target.data, view);
+  const requestedTitleContains = 'rowId' in request ? request.titleContains : undefined;
   const titlePropertyId = titleContains ? target.data.schema.properties.find(({ type }) => type === 'title')?.id : undefined;
   if ((request.position === 'last' && (view.sorts.length || view.filters.length)) || (view.filters.length && !titleContains) ||
-    (expected && expected.titleContains !== titleContains) || view.chartSlices?.length ||
+    requestedTitleContains !== titleContains || view.chartSlices?.length ||
     view.groupBy || view.subGroupBy || view.subItemsFilter === 'children') return;
   if (titleContains && (!row || !titlePropertyId ||
     !databaseRowTransferTitleMatches(page?.title ?? String(row.cells[titlePropertyId] ?? ''), titleContains))) return;
@@ -122,6 +122,8 @@ export async function planDatabaseRowViewPlacement(
   const current = await readPlacement(db, context, placement, expected);
   if (!current) return;
   const { view, saved, linked, linkedHost, anchor, titleContains, titlePropertyId } = current;
+  // Descendants that come along with a row have no independently targeted drop.
+  if (titleContains && added.some(({ parentRowId }) => parentRowId)) return;
   const incoming = titleContains && titlePropertyId ? added.map((row) => {
     const title = String(row.cells[titlePropertyId] ?? '');
     if (databaseRowTransferTitleMatches(title, titleContains)) return row;
@@ -137,10 +139,9 @@ export async function planDatabaseRowViewPlacement(
   const snapshot: StoredDatabaseRowViewPlacement = {
     request: placement, anchor, linkedHost, previousOrder: saved.rowOrder,
     appliedOrderFingerprint: await rowMoveRawFingerprint(JSON.stringify(result.view.rowOrder)),
-    titleContains,
   };
   const confirmationKey = [anchor, linkedHost, linked && await rowMoveRawFingerprint(linked.viewJson)];
-  return { ...placementWrite(db, target, { ...data, rows }, current, result.view.rowOrder), added: incoming, snapshot, confirmationKey };
+  return { ...placementWrite(db, target, { ...data, rows }, current, result.view.rowOrder), added: incoming, snapshot, confirmationKey, titleContains };
 }
 
 export async function undoDatabaseRowViewPlacement(
