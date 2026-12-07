@@ -11501,6 +11501,63 @@ try {
   assert.equal(afterFlatLinkedDrag.rows.find(({ id }) => id === 'drag-descendant')?.parentRowId, 'drag-branch');
   assert.deepEqual(afterFlatLinkedDrag.views[0]?.rowOrder, flatSourceData.views[0]?.rowOrder);
   console.log('Verified: flat table reordering leaves hierarchy intact, linked order is independent, and parents-only counts exclude grandchildren');
+
+  stage = 'showing ancestor paths for nested table filter matches';
+  const branchFilter = (value: string) => [{ id: 'branch-title-filter', propertyId: 'title', operator: 'contains' as const, value }];
+  const setNestedFilter = (filter: 'all' | 'parents' | 'children', value: string) =>
+    mutate({ type: 'view.update', id: 'default', patch: { subItemsDisplay: 'nested', subItemsFilter: filter, filters: branchFilter(value) } }, dragSubItems.id);
+  await setNestedFilter('all', 'Delta revised');
+  await page.goto(`${origin}/${dragSubItems.id}`);
+  await descendantRow(mainTable).waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-b', 'drag-branch', 'drag-descendant']);
+  assert.equal(await descendantRow(mainTable).getAttribute('data-subitem-depth'), '2');
+  const filterRootToggle = mainTable.locator('tr[data-row-id="drag-parent-b"] .qdb-subitem-toggle');
+  await filterRootToggle.click();
+  await descendantRow(mainTable).waitFor({ state: 'hidden' });
+  await page.locator('.qdb-quick-filter-chip').filter({ hasText: 'Delta revised' }).click();
+  const branchFilterInput = page.locator('.qdb-quick-filter-popover:popover-open').getByRole('textbox', { name: t('dbx.filterValue') });
+  await branchFilterInput.fill('Charlie');
+  await branchFilterInput.press('Enter');
+  await branchRow(mainTable).waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-b', 'drag-branch']);
+  assert.equal(await filterRootToggle.getAttribute('aria-expanded'), 'true');
+
+  stage = 'applying nested parent-only and child-only filters';
+  await setNestedFilter('all', 'Bravo');
+  await page.reload();
+  await mainTable.locator('tr[data-row-id="drag-parent-b"]').waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-b']);
+  await setNestedFilter('parents', 'Bravo');
+  await page.reload();
+  await descendantRow(mainTable).waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), ['drag-parent-b', 'drag-branch', 'drag-descendant']);
+  await setNestedFilter('children', 'Bravo');
+  await page.reload();
+  await mainTable.waitFor();
+  assert.deepEqual(await tableRowIds(mainTable), []);
+
+  const branchGroupProperty = 'branch-group';
+  await mutate({ type: 'property.add', property: {
+    id: branchGroupProperty, name: '작업 분류', type: 'select', options: [
+      { id: 'parent-group', name: '상위 행 그룹', color: 'blue' },
+      { id: 'child-group', name: '하위 행 그룹', color: 'green' },
+    ],
+  } }, dragSubItems.id);
+  await mutate({ type: 'row.update', id: 'drag-parent-b', cells: { [branchGroupProperty]: 'parent-group' } }, dragSubItems.id);
+  await mutate({ type: 'row.update', id: 'drag-descendant', cells: { [branchGroupProperty]: 'child-group' } }, dragSubItems.id);
+  const linkedFilterView = await request<{ data: DbData; viewRevision: string }>(owner, dragSubItemsLinkApi);
+  await request(owner, dragSubItemsLinkApi, 'PATCH', {
+    view: { ...linkedFilterView.data.views[0], subItemsDisplay: 'nested', subItemsFilter: 'children', filters: branchFilter('Delta revised'),
+      groupBy: branchGroupProperty, groupSettings: { propertyId: branchGroupProperty, hideEmpty: true } },
+    viewRevision: linkedFilterView.viewRevision,
+  });
+  await page.goto(`${origin}/${dragSubItemsHost.id}?view=${dragSubItemsLink}`);
+  await descendantRow(linkedTable).waitFor();
+  assert.deepEqual(await tableRowIds(linkedTable), ['drag-parent-b', 'drag-branch', 'drag-descendant']);
+  assert.deepEqual(await tableRowIds(linkedTable.getByRole('rowgroup', { name: '상위 행 그룹', exact: true })),
+    ['drag-parent-b', 'drag-branch', 'drag-descendant']);
+  assert.equal(await descendantRow(linkedTable).getAttribute('data-subitem-depth'), '2');
+  console.log('Verified: nested filter matches retain their ancestor path in native and linked views, and changing the filter reopens the matching branch');
   await page.goto(`${origin}/${sourcesHost.id}`);
 
   stage = 'choosing and dismissing a view when connecting an existing source';

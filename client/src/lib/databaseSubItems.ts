@@ -63,18 +63,26 @@ export function subItemViewRows(
   const sortView = { ...view, filters: [], chartSlices: undefined };
   const matched = visibleRows(filteredData, sortView, query, dateContext);
   if (!query.trim() || flat) return matched;
+  return withSubItemAncestors(filteredData, sortView, matched, dateContext);
+}
 
-  // Keep parents for orientation while showing only matching branches during search.
-  const matching = new Set<string>();
-  const byId = new Map(filteredData.rows.map((row) => [row.id, row]));
+/** Supplies the ancestor labels needed to render the matched rows as a tree. */
+export function withSubItemAncestors(
+  data: DbData, view: DbView, matched: DbRow[], dateContext: DatabaseDateFilterContext,
+): DbRow[] {
+  if (!matched.some(({ parentRowId }) => parentRowId)) return matched;
+  const included = new Set(matched.map(({ id }) => id));
+  const byId = new Map(data.rows.map((row) => [row.id, row]));
   for (const row of matched) {
-    let current: DbRow | undefined = row;
-    while (current && !matching.has(current.id)) {
-      matching.add(current.id);
-      current = current.parentRowId ? byId.get(current.parentRowId) : undefined;
+    let parentId = row.parentRowId;
+    while (parentId && byId.has(parentId) && !included.has(parentId)) {
+      included.add(parentId);
+      parentId = byId.get(parentId)?.parentRowId;
     }
   }
-  return visibleRows(filteredData, sortView, '', dateContext).filter(({ id }) => matching.has(id));
+  if (included.size === matched.length) return matched;
+  return visibleRows({ ...data, rows: data.rows.filter(({ id }) => included.has(id)) },
+    { ...view, filters: [], chartSlices: undefined }, '', dateContext);
 }
 
 export interface SubItemEntry {

@@ -35,6 +35,7 @@ import {
   subItemTree,
   subItemViewRows,
   walkSubItems,
+  withSubItemAncestors,
   type SubItemOutline,
 } from '../../lib/databaseSubItems';
 import type { DbBulkRowMutation, DbChartSlice, DbDashboardFilter, DbDashboardRow, DbGroupSettings } from '../../../../worker/src/lib/database-types';
@@ -275,7 +276,7 @@ export function DatabaseSurface({
     [month, setMonth] = useState(
       () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
     );
-  const [folded, setFolded] = useState<{ query: string; ids: Set<string> }>();
+  const [folded, setFolded] = useState<{ context: string; ids: Set<string> }>();
   const frozenDate = data.dateFilterSnapshot;
   useDatabaseDayClock(!frozenDate && (filterConditions(view.filters).some((filter) => !!filter.relativeDate) ||
     !!view.conditionalColors?.some(({ condition }) => !!condition.relativeDate)));
@@ -302,19 +303,21 @@ export function DatabaseSurface({
     display === 'flat' && subItemFilter(view) === 'parents'
     ? new Map([...subItemTree(displayedRows).children].map(([id, children]) => [id, children.length]))
     : undefined;
-  const tree = display === 'flat' ? undefined : subItemTree(matches);
+  const treeRows = display === 'nested' ? withSubItemAncestors(displayData, view, matches, dateContext) : matches;
+  const tree = display === 'flat' ? undefined : subItemTree(treeRows);
   const allEntries = display === 'nested' && tree ? walkSubItems(tree.roots, tree.children) : undefined;
-  const collapsed = folded?.query === query ? folded.ids : new Set<string>();
+  const rowContext = JSON.stringify([view.id, query, view.filterMode, view.filters, view.chartSlices, view.subItemsDisplay, view.subItemsFilter]);
+  const collapsed = folded?.context === rowContext ? folded.ids : new Set<string>();
   const outline: SubItemOutline | undefined = allEntries
     ? {
         entries: new Map(allEntries.map((entry) => [entry.row.id, entry])),
         collapsed,
         toggle: (id) =>
           setFolded((current) => {
-            const ids = new Set(current?.query === query ? current.ids : []);
+            const ids = new Set(current?.context === rowContext ? current.ids : []);
             if (ids.has(id)) ids.delete(id);
             else ids.add(id);
-            return { query, ids };
+            return { context: rowContext, ids };
           }),
       }
     : undefined;
@@ -747,7 +750,7 @@ export function DatabaseSurface({
         view={view}
         rows={rows.slice(0, limit)}
         selectableRows={rows}
-        selectionContext={JSON.stringify([query, view.filterMode, view.filters, view.chartSlices, view.subItemsDisplay, view.subItemsFilter])}
+        selectionContext={rowContext}
         summaryRows={summaryRows}
         outline={outline}
         subItemCounts={flatParentCounts}
