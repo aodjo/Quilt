@@ -703,6 +703,16 @@ export type DbTableRowParentMove = {
   historyId?: string;
 };
 
+export type DbBoardRowMove = {
+  type: 'view.row.boardMove';
+  id: string;
+  rowId: string;
+  beforeId: string | null;
+  cells: Record<string, DbValue>;
+  expectedRevision: number;
+  historyId?: string;
+};
+
 export type DbMutation =
   | { type: 'database.lock'; scope: 'everyone' | 'personal'; locked: boolean }
   | { type: 'database.rowLayout.reset' }
@@ -794,6 +804,7 @@ export type DbMutation =
   | { type: 'view.row.order'; id: string; rowOrder: string[]; expectedSorts: DbSort[]; historyId?: string }
   | DbTableRowGroupMove
   | DbTableRowParentMove
+  | DbBoardRowMove
   | { type: 'view.timeline.column.move'; id: string; propertyId: string; targetId: string; side: 'before' | 'after' }
   | { type: 'view.timeline.column.aggregate'; id: string; propertyId: string; aggregation: DbViewAggregation | '' }
   | { type: 'view.column.resize'; id: string; propertyId: string; width: number }
@@ -801,10 +812,11 @@ export type DbMutation =
   | { type: 'view.move'; id: string; beforeId: string | null }
   | { type: 'view.delete'; id: string };
 
-export type DbTableRowOrderMutation = Extract<DbMutation, { type: 'view.row.move' | 'view.row.order' | 'view.row.groupMove' | 'view.row.parentMove' }>;
+export type DbViewRowOrderMutation = Extract<DbMutation, { type: 'view.row.move' | 'view.row.order' | 'view.row.groupMove' | 'view.row.parentMove' | 'view.row.boardMove' }>;
 
-export function isDatabaseTableRowOrderMutation(action: DbMutation): action is DbTableRowOrderMutation {
-  return action?.type === 'view.row.move' || action?.type === 'view.row.order' || action?.type === 'view.row.groupMove' || action?.type === 'view.row.parentMove';
+export function isDatabaseViewRowOrderMutation(action: DbMutation): action is DbViewRowOrderMutation {
+  return action?.type === 'view.row.move' || action?.type === 'view.row.order' || action?.type === 'view.row.groupMove' ||
+    action?.type === 'view.row.parentMove' || action?.type === 'view.row.boardMove';
 }
 
 export type DbBulkRowMutation = Extract<DbMutation, {

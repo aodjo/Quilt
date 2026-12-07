@@ -192,6 +192,7 @@ function mutationIdentity(action: DbMutation) {
       target = JSON.stringify([action.axis, action.propertyId, action.dateBucket, action.key]);
       break;
     case 'view.row.move': target = action.rowId ?? JSON.stringify(action.rowIds); break;
+    case 'view.row.boardMove': target = action.rowId; break;
     case 'view.row.order': break;
     case 'view.row.groupMove': target = JSON.stringify(action.rowIds); break;
     case 'view.row.parentMove': target = JSON.stringify(action.rowIds); break;
@@ -1444,7 +1445,10 @@ function DatabasePanel({
         }
         onMoveBoardRow={
           canConfigure && !view.sorts.length && !savedView?.sorts.length
-            ? (rowId, beforeId) => perform({ type: 'view.row.move', id: view.id, rowId, beforeId })
+            ? (rowId, beforeId, cells) => perform(cells
+                ? { type: 'view.row.boardMove', id: view.id, rowId, beforeId, cells,
+                    expectedRevision: data.revision, historyId: crypto.randomUUID() }
+                : { type: 'view.row.move', id: view.id, rowId, beforeId })
             : undefined
         }
         onReorderTableRow={canConfigure && !archivedOnly ? reorderTableRow : undefined}

@@ -8366,6 +8366,74 @@ test('the primary data source can be trashed and restored without changing its c
   } finally { await f.close(); }
 });
 
+test('manual board card moves save grouping and order together in native and linked views', async () => {
+  const f = await fixture();
+  try {
+    await f.mutate({ type: 'property.add', property: { id: 'state', name: 'State', type: 'select', options: [
+      { id: 'ready', name: 'Ready', color: 'gray' }, { id: 'working', name: 'Working', color: 'blue' },
+    ] } });
+    await f.mutate({ type: 'property.add', property: { id: 'lane', name: 'Lane', type: 'select', options: [
+      { id: 'regular', name: 'Regular', color: 'gray' }, { id: 'urgent', name: 'Urgent', color: 'red' },
+    ] } });
+    await f.addRow('moved', 'Move me', { state: 'ready', lane: 'regular' });
+    await f.addRow('first', 'First card', { state: 'working', lane: 'urgent' });
+    await f.addRow('last', 'Last card', { state: 'working', lane: 'urgent' });
+    const [table] = (await f.get()).views;
+    const originalOrder = ['moved', 'first', 'last'];
+    const placedOrder = ['first', 'moved', 'last'];
+    const board = await f.mutate({ type: 'view.add', view: { ...table!, id: 'board', type: 'board', name: 'Board',
+      rowOrder: originalOrder, groupBy: 'state', subGroupBy: 'lane' } });
+    const readBoard = (data: DbData) => data.views.find(({ id }) => id === 'board');
+    const check = (data: DbData, rowOrder: string[], state: string, lane: string) => {
+      assert.deepEqual(readBoard(data)?.rowOrder, rowOrder);
+      assert.deepEqual(data.rows.find(({ id }) => id === 'moved')?.cells, { title: 'Move me', state, lane });
+    };
+    const action = { type: 'view.row.boardMove', id: 'board', rowId: 'moved', beforeId: 'last',
+      cells: { state: 'working', lane: 'urgent' }, expectedRevision: board.revision, historyId: 'native_board_move' } as const;
+    const write = (move: DbMutation) => f.req('owner', f.endpoint + '/mutate', 'POST', move);
+    const history = (historyId: string, direction: 'undo' | 'redo') =>
+      f.mutate({ type: 'row.history', historyId, direction, requestId: historyId + '_' + direction });
+
+    assert.equal((await write({ ...action, cells: { title: 'Unexpected edit' } })).status, 400);
+    check(await f.get(), originalOrder, 'ready', 'regular');
+    const moved = await f.mutate(action);
+    check(moved, placedOrder, 'working', 'urgent');
+    assert.equal(moved.rowHistory?.changed, true);
+    assert.equal((await write({ ...action, historyId: 'stale_board_move' })).status, 409);
+    check(await history(action.historyId, 'undo'), originalOrder, 'ready', 'regular');
+    check(await history(action.historyId, 'redo'), placedOrder, 'working', 'urgent');
+    const sorted = await f.mutate({ type: 'view.update', id: 'board', patch: { sorts: [{ propertyId: 'title', direction: 'asc' }] } });
+    assert.equal((await write({ ...action, expectedRevision: sorted.revision, historyId: 'sorted_board_move' })).status, 400);
+    check(await f.get(), placedOrder, 'working', 'urgent');
+    await f.mutate({ type: 'view.update', id: 'board', patch: { sorts: [] } });
+
+    const host = await f.create('Linked board destination'), linkId = crypto.randomUUID();
+    const linked = `/api/database/linked/${linkId}`;
+    const link = await f.req('owner', `/api/database/${host.id}/linked-sources`, 'POST', { id: linkId, sourceId: f.page.id });
+    assert.equal(link.status, 200, await link.clone().text());
+    const getLinked = async () => {
+      const response = await f.req('owner', linked);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as { data: DbData; viewRevision: string };
+    };
+    const copy = await f.req('owner', linked + '/copy-view', 'POST', { sourceViewId: 'board', viewRevision: (await getLinked()).viewRevision });
+    assert.equal(copy.status, 200, await copy.clone().text());
+    const before = await getLinked();
+    assert.equal(before.data.views[0]?.type, 'board');
+    const linkedAction = { ...action, id: linkId, beforeId: 'first', cells: { state: 'ready', lane: 'regular' },
+      expectedRevision: before.data.revision, historyId: 'linked_board_move' };
+    const result = await f.req('owner', linked + '/row-move', 'POST', { action: linkedAction, viewRevision: before.viewRevision });
+    assert.equal(result.status, 200, await result.clone().text());
+    assert.equal((await result.json() as { rowHistory?: { changed: boolean } }).rowHistory?.changed, true);
+    check(await f.get(), placedOrder, 'ready', 'regular');
+    assert.deepEqual((await getLinked()).data.views[0]?.rowOrder, originalOrder);
+    check(await history(linkedAction.historyId, 'undo'), placedOrder, 'working', 'urgent');
+    assert.deepEqual((await getLinked()).data.views[0]?.rowOrder, before.data.views[0]?.rowOrder);
+    check(await history(linkedAction.historyId, 'redo'), placedOrder, 'ready', 'regular');
+    assert.deepEqual((await getLinked()).data.views[0]?.rowOrder, originalOrder);
+  } finally { await f.close(); }
+});
+
 test('a linked table can copy an original saved view while retaining its own settings and permission checks', async () => {
   const f = await fixture();
   try {

@@ -321,7 +321,7 @@ import type {
   DbValue,
   DbMutation,
   DbRowHistoryResult,
-  DbTableRowOrderMutation,
+  DbViewRowOrderMutation,
   DbView,
 } from '../../../worker/src/lib/database-types';
 export type {
@@ -1263,7 +1263,7 @@ export function updateLinkedDatabaseView(id: string, view: DbView, viewRevision:
   });
 }
 
-export function moveLinkedTableRows(action: DbTableRowOrderMutation, viewRevision: string) {
+export function moveLinkedViewRows(action: DbViewRowOrderMutation, viewRevision: string) {
   return request<{ success: boolean; rowHistory?: DbRowHistoryResult }>(`${BASE}/database/linked/${encodeURIComponent(action.id)}/row-move`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

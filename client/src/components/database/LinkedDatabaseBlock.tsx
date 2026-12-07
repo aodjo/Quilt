@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Ref
 import { ArrowUpRight, Pin, PinOff, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
-import { DATABASE_FILTER_LIMIT, isDatabaseTableRowOrderMutation, type DbFilterExpression, type DbLinkedPropertyOperation, type DbRowOpenMode, type DbTableRowOrderMutation } from '../../../../worker/src/lib/database-types';
+import { DATABASE_FILTER_LIMIT, isDatabaseViewRowOrderMutation, type DbFilterExpression, type DbLinkedPropertyOperation, type DbRowOpenMode, type DbViewRowOrderMutation } from '../../../../worker/src/lib/database-types';
 import { countFilterExpressions, filterConditions, isFilterGroup, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import { canPinSidebarView } from '../../../../worker/src/lib/sidebar-types';
 import { useAppContext } from '../../App';
@@ -136,8 +136,8 @@ export function LinkedDatabaseBlock({
     ? JSON.stringify([workspaceId.current, sourceId, actorId]) : undefined;
   const history = useDatabaseRowHistory(historyKey, (action) => {
     if (!sourceId) return Promise.reject(new DOMException('Database changed', 'AbortError'));
-    if (result && isDatabaseTableRowOrderMutation(action) && action.historyId) {
-      return api.moveLinkedTableRows(action, result.viewRevision).then(({ rowHistory }) => ({ ...result.data, rowHistory }));
+    if (result && isDatabaseViewRowOrderMutation(action) && action.historyId) {
+      return api.moveLinkedViewRows(action, result.viewRevision).then(({ rowHistory }) => ({ ...result.data, rowHistory }));
     }
     return api.mutateDatabase(sourceId, action, workspaceId.current);
   }, { databaseId: sourceId, workspaceId: workspaceId.current });
@@ -433,7 +433,7 @@ export function LinkedDatabaseBlock({
   const reorderLinkedRow = async (rowIds: string | string[], beforeId: string | null, clearSorts = false, groupChange?: TableRowGroupChange) => {
     if (Array.isArray(rowIds) && canEdit && actorId) {
       const historyId = crypto.randomUUID();
-      let action: DbTableRowOrderMutation;
+      let action: DbViewRowOrderMutation;
       if (groupChange) {
         action = { type: 'view.row.groupMove', id: linkId, rowIds, beforeId, expectedRevision: data.revision, historyId, ...groupChange };
       } else if (clearSorts) {
@@ -613,8 +613,18 @@ export function LinkedDatabaseBlock({
             : undefined
         }
         onMoveBoardRow={
-          !readOnly && result.canConfigure && !selectedView.sorts.length
-            ? (rowId, beforeId) => void reorderLinkedRow(rowId, beforeId)
+          !readOnly && result.canConfigure && !selectedView.sorts.length && !sharedView.sorts.length
+            ? (rowId, beforeId, cells) => {
+                if (!cells) {
+                  void reorderLinkedRow(rowId, beforeId);
+                  return;
+                }
+                runColumnAction(async () => {
+                  await mutate({ type: 'view.row.boardMove', id: linkId, rowId, beforeId, cells,
+                    expectedRevision: data.revision, historyId: crypto.randomUUID() });
+                  await refresh.current();
+                });
+              }
             : undefined
         }
         onReorderTableRow={!readOnly && result.canConfigure ? reorderLinkedRow : undefined}

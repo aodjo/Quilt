@@ -3602,13 +3602,16 @@ export function applyDatabaseMutation(
       break;
     }
     case 'view.row.move':
-    case 'view.row.groupMove': {
+    case 'view.row.groupMove':
+    case 'view.row.boardMove': {
       const target = findView(action.id);
-      if (action.type === 'view.row.groupMove' && data.revision !== action.expectedRevision)
+      if (action.type !== 'view.row.move' && data.revision !== action.expectedRevision)
         throw new DatabaseTableRowGroupMoveConflictError('The database changed. Refresh before moving the rows.');
-      const rowIds = action.type === 'view.row.move' && action.rowIds === undefined
-        ? [findRow(action.rowId).id] : normalizeBulkDatabaseRowIds(action.rowIds);
+      const rowIds = action.type === 'view.row.boardMove' || (action.type === 'view.row.move' && action.rowIds === undefined)
+        ? [findRow(action.rowId).id]
+        : normalizeBulkDatabaseRowIds(action.rowIds);
       if (target.sorts.length) fail('Clear the view sort before reordering rows');
+      if (action.type === 'view.row.boardMove' && target.type !== 'board') fail('Board view required');
       const selected = new Set(rowIds);
       const before = action.beforeId === null ? null : findRow(action.beforeId).id;
       const order = [...new Set([...(target.rowOrder ?? []), ...data.rows.map((entry) => entry.id)])];
@@ -3632,6 +3635,14 @@ export function applyDatabaseMutation(
           return { row, cells: normalizeCellEdits({ [action.propertyId]: entry.value }, 'replace') };
         });
         cellsChanged = applyRowEdits(edits, 'replace');
+      }
+      if (action.type === 'view.row.boardMove') {
+        const groupId = getGroupProperty(data, target)?.id;
+        const subgroupId = getGroupProperty(data, target, 'subgroup')?.id;
+        const cells = normalizeCellEdits(action.cells, 'replace');
+        if (!cells.length || cells.some(([key]) => key !== groupId && key !== subgroupId))
+          fail('The board grouping properties have changed');
+        cellsChanged = applyRowEdits([{ row: findRow(rowIds[0]!), cells }], 'replace');
       }
       const orderChanged = !stationary.every((key, index) => key === order[index]);
       if (!orderChanged && !cellsChanged) return data;

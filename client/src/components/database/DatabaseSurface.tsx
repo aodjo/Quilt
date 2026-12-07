@@ -99,7 +99,7 @@ interface Props {
   onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
   onTimelineTableVisibility?: (visible: boolean) => void;
   onMoveTimelineRow?: (rowId: string, beforeId: string | null) => void;
-  onMoveBoardRow?: (rowId: string, beforeId: string | null) => void;
+  onMoveBoardRow?: (rowId: string, beforeId: string | null, cells?: Record<string, DbValue>) => void;
   onReorderTableRow?: ReorderTableRow;
   onReparentTableRows?: (move: TableRowParentMove) => Promise<unknown>;
   confirmTableReorderSorts?: boolean;

@@ -30,6 +30,7 @@ export interface DatabaseRowHistoryDiff {
   viewOrder?: {
     id: string;
     linked?: true;
+    type?: 'board';
     before: Pick<DbView, 'rowOrder' | 'sorts'>;
     after: Pick<DbView, 'rowOrder' | 'sorts'>;
   };
@@ -44,8 +45,21 @@ export function databaseViewOrderHistoryDiff(before: DbView, after: DbView, link
   const previous = viewOrder(before), next = viewOrder(after);
   return {
     types: {}, edits: [], appended: [],
-    ...(!sameValue(previous, next) && { viewOrder: { id: before.id, ...(linked && { linked: true as const }), before: previous, after: next } }),
+    ...(!sameValue(previous, next) && {
+      viewOrder: {
+        id: before.id,
+        ...(linked && { linked: true as const }),
+        ...(before.type === 'board' && { type: 'board' as const }),
+        before: previous,
+        after: next,
+      },
+    }),
   };
+}
+
+export function databaseBoardMoveHistoryDiff(before: DbData, after: DbData, previousView: DbView, nextView: DbView, linked = false): DatabaseRowHistoryDiff {
+  const { viewOrder } = databaseViewOrderHistoryDiff(previousView, nextView, linked);
+  return { ...databaseRowHistoryDiff(before, after), ...(viewOrder && { viewOrder }) };
 }
 
 const rowIdentity = ({ id, createdAt }: DbRow): RowIdentity => ({ id, createdAt });
@@ -110,7 +124,7 @@ export function applyDatabaseRowHistory(
     const change = diff.viewOrder;
     const view = views.find(({ id }) => id === change.id);
     const expected = undo ? change.after : change.before;
-    if (!view || view.type !== 'table' || !sameValue(viewOrder(view), expected) || structureLockedFor(data, actorId))
+    if (!view || view.type !== (change.type ?? 'table') || !sameValue(viewOrder(view), expected) || structureLockedFor(data, actorId))
       throw new DatabaseRowHistoryConflictError();
     const next = undo ? change.before : change.after;
     views = views.map((entry) => entry.id === view.id ? { ...entry, rowOrder: next.rowOrder, sorts: next.sorts } : entry);

@@ -8,7 +8,7 @@ import {
   DATABASE_FORM_SUBMISSION_ACCESS,
   DATABASE_ROW_LAYOUT_FIELDS,
   DATABASE_VIEW_TYPES,
-  isDatabaseTableRowOrderMutation,
+  isDatabaseViewRowOrderMutation,
   supportsNestedSubItems,
   withDefaultSubItemFilter,
   MAX_BUTTON_CONFIRMATION_LENGTH,
@@ -95,7 +95,7 @@ import {
 import { formUploadKey, isFormFileKey, MAX_FORM_FILE_BYTES, MAX_FORM_FILES_PER_QUESTION } from '../lib/database-form-files';
 import { pruneDependencyLinks } from '../lib/database-dependencies';
 import { databaseUniqueId, parseDatabaseUniqueId } from '../lib/database-unique-id';
-import { applyDatabaseRowHistory, databaseRowHistoryDiff, databaseRowParentHistoryDiff, databaseViewOrderHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
+import { applyDatabaseRowHistory, databaseBoardMoveHistoryDiff, databaseRowHistoryDiff, databaseRowParentHistoryDiff, databaseViewOrderHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
 import {
   databaseRowHistoryEntry,
   databaseRowHistoryPrecondition,
@@ -1970,12 +1970,12 @@ databaseRouter.post('/linked/:linkId/properties', async (c) => {
   }
 });
 
-async function reorderLinkedTableRows(c: Context<AppEnv>) {
+async function reorderLinkedViewRows(c: Context<AppEnv>) {
   try {
     const db = c.env.DB, actorId = c.get('userId'), linkId = c.req.param('linkId')!;
     const body = await readBody(c) as { action?: DbMutation; viewRevision?: unknown } | null;
-    if (!body?.action || !isDatabaseTableRowOrderMutation(body.action) || body.action.id !== linkId || typeof body.viewRevision !== 'string')
-      return deny('Invalid linked table row move');
+    if (!body?.action || !isDatabaseViewRowOrderMutation(body.action) || body.action.id !== linkId || typeof body.viewRevision !== 'string')
+      return deny('Invalid linked view row move');
     const { source, link, canConfigure, destination, destinationContent } = await openLinkedView(c, linkId);
     if (!canConfigure) return deny('Destination document is read-only', 403);
     if (permissionRank(await pagePermission(db, actorId, source, false)) < permissionRank('edit'))
@@ -1996,7 +1996,8 @@ async function reorderLinkedTableRows(c: Context<AppEnv>) {
 
     const old = await stored(db, source);
     const view = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, old.data);
-    if (view.type !== 'table') return deny('Table view required');
+    const boardMove = body.action.type === 'view.row.boardMove';
+    if (view.type !== (boardMove ? 'board' : 'table')) return deny(boardMove ? 'Board view required' : 'Table view required');
     // The linked view has its own layout. The source only receives the row edits.
     const applied = applyDatabaseMutation({ ...old.data, structureLock: undefined, views: [view], defaultViewId: view.id }, body.action, actorId);
     const changed = applied.revision !== old.data.revision;
@@ -2005,11 +2006,14 @@ async function reorderLinkedTableRows(c: Context<AppEnv>) {
     await validateReferences(db, actorId, source, next, old.data);
     const viewJson = JSON.stringify(applied.views[0]);
     const parentDiff = history && body.action.type === 'view.row.parentMove' && databaseRowParentHistoryDiff(old.data, applied);
-    const diff = history && (parentDiff || databaseViewOrderHistoryDiff(view, applied.views[0]!, true));
-    const rowHistory = history && { ...history, changed: !!(diff?.parents?.length || diff?.viewOrder), diff };
+    const diff = history && (boardMove ? databaseBoardMoveHistoryDiff(old.data, applied, view, applied.views[0]!, true)
+      : parentDiff || databaseViewOrderHistoryDiff(view, applied.views[0]!, true));
+    const rowHistory = history && { ...history, changed: !!(diff?.edits.length || diff?.parents?.length || diff?.viewOrder), diff };
     if (!await commit(db, source, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), {
       linkedViewWrite: { id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId },
-      editorId: actorId, trackRowEdits: body.action.type === 'view.row.groupMove' || body.action.type === 'view.row.parentMove', rowHistory,
+      editorId: actorId,
+      trackRowEdits: boardMove || body.action.type === 'view.row.groupMove' || body.action.type === 'view.row.parentMove',
+      rowHistory,
     })) {
       const previous = await previousResult();
       if (previous) return c.json({ success: true, rowHistory: previous });
@@ -2020,8 +2024,8 @@ async function reorderLinkedTableRows(c: Context<AppEnv>) {
     return errorResponse(c, error);
   }
 }
-databaseRouter.post('/linked/:linkId/row-group-move', reorderLinkedTableRows);
-databaseRouter.post('/linked/:linkId/row-move', reorderLinkedTableRows);
+databaseRouter.post('/linked/:linkId/row-group-move', reorderLinkedViewRows);
+databaseRouter.post('/linked/:linkId/row-move', reorderLinkedViewRows);
 
 databaseRouter.get('/linked/:linkId', async (c) => {
   try {
@@ -2601,7 +2605,7 @@ interface DatabaseMutationResult {
 type RecordRowHistory = Omit<Extract<DatabaseRowHistoryWrite, { type: 'record' }>, 'changed' | 'diff'>;
 
 async function requestedRowHistory(action: DbMutation, actorId: string): Promise<RecordRowHistory | undefined> {
-  if (isDatabaseTableRowOrderMutation(action)) {
+  if (isDatabaseViewRowOrderMutation(action)) {
     const { historyId, ...payload } = action;
     return historyId === undefined ? undefined : {
       type: 'record', id: normalizeDatabaseHistoryId(historyId), actorId, hash: await requestFingerprint(JSON.stringify(payload)),
@@ -3351,20 +3355,23 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
         children.push({ pageId: row.pageId, row, content: '', sourcePageId: original.pageId });
       }
     }
-    const movedRows = action.type === 'view.row.groupMove' || action.type === 'view.row.parentMove';
+    const boardMove = action.type === 'view.row.boardMove';
+    const movedRows = boardMove || action.type === 'view.row.groupMove' || action.type === 'view.row.parentMove';
     const isBulk = action.type === 'row.bulkUpdate' || action.type === 'row.bulkDelete' ||
       action.type === 'row.bulkDuplicate' || action.type === 'row.paste' || movedRows;
     const trackRowEdits = movedRows || (action.type.startsWith('row.') && action.type !== 'row.move' &&
       action.type !== 'row.delete' && action.type !== 'row.bulkDelete');
     let rowHistory: DatabaseCommitOptions['rowHistory'];
     if (historyIntent) {
-      if (isDatabaseTableRowOrderMutation(action)) {
+      if (isDatabaseViewRowOrderMutation(action)) {
         const previous = old.data.views.find(({ id }) => id === action.id);
         const view = next.views.find(({ id }) => id === action.id);
-        if (previous?.type !== 'table' || view?.type !== 'table') return deny('Table view required');
+        const type = boardMove ? 'board' : 'table';
+        if (previous?.type !== type || view?.type !== type) return deny(boardMove ? 'Board view required' : 'Table view required');
         const parentDiff = action.type === 'view.row.parentMove' && databaseRowParentHistoryDiff(old.data, next);
-        const diff = parentDiff || databaseViewOrderHistoryDiff(previous, view);
-        rowHistory = { ...historyIntent, changed: !!(diff.parents?.length || diff.viewOrder), diff };
+        const diff = boardMove ? databaseBoardMoveHistoryDiff(old.data, next, previous, view)
+          : parentDiff || databaseViewOrderHistoryDiff(previous, view);
+        rowHistory = { ...historyIntent, changed: !!(diff.edits.length || diff.parents?.length || diff.viewOrder), diff };
       } else {
         rowHistory = { ...historyIntent, changed, ...(changed && { diff: databaseRowHistoryDiff(old.data, next) }) };
       }

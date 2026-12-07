@@ -43,7 +43,7 @@ interface Props {
   onAdd?: (cells: Record<string, DbValue>, mode: 'page') => Promise<DbRow | undefined>;
   onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
   onChangeGroups?: (axis: Axis, settings: DbGroupSettings) => void;
-  onMoveRow?: (rowId: string, beforeId: string | null) => void;
+  onMoveRow?: (rowId: string, beforeId: string | null, cells?: Record<string, DbValue>) => void;
 }
 
 interface BoardDocumentDrop {
@@ -256,7 +256,7 @@ export function BoardGrid({
     const move = cardDrop(source, group, lane);
     if (!move) return;
     const { row, cells, reclassified } = move;
-    if (reclassified) {
+    if (reclassified && !rowsMovable) {
       onUpdateCells?.(row, cells);
       return;
     }
@@ -264,13 +264,23 @@ export function BoardGrid({
       '.qdb-card[data-row-id]',
     );
     const targetId = target?.dataset.rowId;
-    if (targetId === source.rowId) return;
+    if (targetId === source.rowId && !reclassified) return;
     const siblings = members.filter(({ id }) => id !== source.rowId);
     const index = siblings.findIndex(({ id }) => id === targetId);
-    const targetRect = target?.getBoundingClientRect();
-    const after = !!targetRect && event.clientY >= targetRect.top + targetRect.height / 2;
-    const beforeId = index < 0 ? null : (siblings[index + (after ? 1 : 0)]?.id ?? null);
-    onMoveRow?.(source.rowId, beforeId);
+    let beforeId: string | null;
+    if (target && index >= 0) {
+      const rect = target.getBoundingClientRect();
+      const after = event.clientY >= rect.top + rect.height / 2;
+      beforeId = siblings[index + Number(after)]?.id ?? null;
+    } else {
+      const cards = [...event.currentTarget.querySelectorAll<HTMLElement>(':scope > .qdb-card[data-row-id]')]
+        .filter((card) => card.dataset.rowId !== row.id);
+      const next = cards.find((card) => event.clientY < card.getBoundingClientRect().top);
+      const last = cards.at(-1);
+      const lastIndex = siblings.findIndex(({ id }) => id === last?.dataset.rowId);
+      beforeId = next?.dataset.rowId ?? (lastIndex >= 0 ? siblings[lastIndex + 1]?.id ?? null : null);
+    }
+    onMoveRow?.(row.id, beforeId, reclassified ? cells : undefined);
   };
   const cardDrag = (row: DbRow, group: Bucket, lane?: Bucket): BoardCardDrag | undefined =>
     cardsDraggable

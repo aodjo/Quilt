@@ -2293,10 +2293,22 @@ try {
   };
   const groupOrigin = groupCard(groupPriority.normal, groupStatus.ready, '이동할 카드');
   const groupDestination = boardCell(groupPriority.urgent, groupStatus.working);
-  const movedCard = await groupAction('row.update', () => groupOrigin.dragTo(groupDestination));
-  assert.deepEqual(trackedRowUpdate(movedCard.action), {
-    type: 'row.update',
-    id: 'group-move',
+  const targetCard = groupCard(groupPriority.urgent, groupStatus.working, '진행 중인 카드');
+  const columnRect = await groupDestination.boundingBox();
+  const cardRect = await targetCard.boundingBox();
+  assert.ok(columnRect && cardRect);
+  const movedCard = await groupAction('view.row.boardMove', () => groupOrigin.dragTo(groupDestination, {
+    targetPosition: { x: 50, y: cardRect.y - columnRect.y - 4 },
+  }));
+  assert.equal(movedCard.action.type, 'view.row.boardMove');
+  const { historyId: boardMoveHistory, expectedRevision, ...boardMove } = movedCard.action;
+  assert.equal(typeof boardMoveHistory, 'string');
+  assert.equal(typeof expectedRevision, 'number');
+  assert.deepEqual(boardMove, {
+    type: 'view.row.boardMove',
+    id: groupBoardView.id,
+    rowId: 'group-move',
+    beforeId: 'group-work',
     cells: { status: 'working', priority: 'urgent' },
   });
   assert.deepEqual(movedCard.data.rows.find(({ id }) => id === 'group-move')?.cells, {
@@ -2304,7 +2316,10 @@ try {
     status: 'working',
     priority: 'urgent',
   });
+  await groupPage.reload();
   await groupCard(groupPriority.urgent, groupStatus.working, '이동할 카드').waitFor();
+  assert.deepEqual(await groupDestination.locator('.qdb-card').evaluateAll((cards) =>
+    cards.map((card) => card.getAttribute('data-row-id'))), ['group-move', 'group-work']);
   assert.equal(await groupOrigin.count(), 0);
   const beforeGroupCreation = new Set(movedCard.data.rows.map(({ id }) => id));
   const createdCard = await groupAction('row.add', () =>
