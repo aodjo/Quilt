@@ -89,7 +89,7 @@ export async function exportDocumentPdf({ page, ...options }: DocumentExportPdfO
 
 async function exportPdfPackage(source: PackageRoot, options: Omit<DocumentExportPdfOptions, 'page'>) {
   const {
-    titleFallback = 'Untitled', createFolders, choices, signal, loadPage, loadLinkedView, loadAsset,
+    titleFallback = 'Untitled', createFolders, signal, loadPage, loadLinkedView, loadAsset,
     includeFiles = true, loadFont = loadDatabasePdfFont,
   } = options;
   signal?.throwIfAborted();
@@ -142,7 +142,7 @@ async function exportPdfPackage(source: PackageRoot, options: Omit<DocumentExpor
   }
 
   async function addTable(source: DatabaseExportData, id: string, entry: Entry) {
-    const projection = projectDatabaseExport(source, choices);
+    const projection = projectDatabaseExport({ ...options, ...source });
     const table: TableEntry = { ...entry, kind: 'table', projection, source, rows: new Map() };
     seen.set(id, table);
     planned.push(table);
@@ -230,7 +230,7 @@ async function exportPdfPackage(source: PackageRoot, options: Omit<DocumentExpor
         if (!id || !linked || linkedIds.has(id)) continue;
         if (block.props.linkedDisplay === 'page' && linked.sourceId && seen.has(linked.sourceId)) continue;
         linkedIds.add(id);
-        yield* tableFileUrls(projectDatabaseExport(linked, choices));
+        yield* tableFileUrls(projectDatabaseExport({ ...options, ...linked }));
       } else if (block.type !== 'codeBlock' && block.type !== 'mathBlock') {
         for (const inline of block.content)
           if (inline.type === 'text' && inline.styles.link) yield inline.styles.link;

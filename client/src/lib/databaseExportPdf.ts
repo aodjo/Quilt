@@ -234,10 +234,10 @@ export async function createDatabasePdfLayout(options: Pick<DatabaseExportPdfOpt
 }
 
 export async function renderDatabaseTablePdf(options: DatabaseExportPdfOptions, navigation?: TableNavigation) {
-  const { data, choices, origin, includeFiles = true, signal, titleFallback = 'Untitled' } = options;
+  const { data, origin, includeFiles = true, signal, titleFallback = 'Untitled' } = options;
   const title = data.title || titleFallback;
   const { pdf, font, pageWidth, pageHeight, outer, available, ratio, wrap, finish } = await createDatabasePdfLayout(options, title);
-  const { rows, properties, getCell } = projectDatabaseExport(options, choices);
+  const { rows, properties, getCell } = projectDatabaseExport(options);
   const bodySize = 10 * ratio;
   const bodyLine = 15 * ratio;
   const padding = 6 * ratio;

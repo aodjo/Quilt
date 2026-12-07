@@ -2,10 +2,12 @@ import { zipSync, type Zippable } from 'fflate';
 import { csvField } from '../../../worker/src/lib/csv';
 import type { DbData, DbProperty, DbRow, DbValue, DbView } from '../../../worker/src/lib/database-types';
 import { isSafeDocumentLink } from '../../../worker/src/lib/document-blocks';
+import { isDateRangeRollup } from '../../../worker/src/lib/database-group-buckets';
 import { isLinkedViewId } from '../../../worker/src/lib/database-linked';
 import { supportsPropertyComments } from '../../../worker/src/lib/database-property-comments';
 import { UPLOAD_IMAGE_PATH as DATABASE_EXPORT_UPLOAD } from '../../../worker/src/lib/upload-format';
 import type { Comment } from './api';
+import { formatDatabaseRollupDuration } from './databaseCells';
 import { subItemViewRows } from './databaseSubItems';
 import { rowValue, valueText, viewProperties } from './databaseView';
 import type { Block, InlineContent } from './editor/block-types';
@@ -83,7 +85,8 @@ export function databaseExportSafeName(name: string) {
   return windowsDevice.test(base) ? `_${base}` : base;
 }
 
-function exportValueFormatter(data: DbData, property: DbProperty, choices: DatabaseExportOptions['choices']) {
+function exportValueFormatter(data: DbData, property: DbProperty, choices: DatabaseExportOptions['choices'], locale: string) {
+  if (isDateRangeRollup(property)) return (value: DbValue) => formatDatabaseRollupDuration(value, locale);
   if (property.type === 'checkbox') return (value: DbValue) => String(value === true);
   if (property.type === 'relation' || personTypes.has(property.type)) {
     const labels = property.type === 'relation' ? data.relationOptions?.[property.id]
@@ -197,7 +200,8 @@ function documentBlocks(content: string): Block[] | undefined {
   }
 }
 
-export function projectDatabaseExport({ data, view }: DatabaseExportData, choices?: DatabaseExportOptions['choices']) {
+export function projectDatabaseExport({ data, view, choices, locale = 'en' }:
+  DatabaseExportData & Pick<ArchiveOptions, 'choices' | 'locale'>) {
   const relationOptions = Object.assign(
     Object.create(null) as NonNullable<DbData['relationOptions']>, data.relationOptions,
   );
@@ -210,7 +214,7 @@ export function projectDatabaseExport({ data, view }: DatabaseExportData, choice
   const titleProperty = data.schema.properties.find(({ type }) => type === 'title');
   const formattedProperties = new Map([
     ...properties, ...(titleProperty && !properties.includes(titleProperty) ? [titleProperty] : []),
-  ].map((property) => [property.id, exportValueFormatter(data, property, choices)]));
+  ].map((property) => [property.id, exportValueFormatter(data, property, choices, locale)]));
   const getCell = (row: DbRow, property: DbProperty) => {
     const value = rowValue(data, row, property), text = formattedProperties.get(property.id)!(value);
     return { text, numeric: typeof value === 'number' && Number.isFinite(value) && text === String(value) };
@@ -320,7 +324,7 @@ async function htmlArchive(
   options: ArchiveOptions, source: ArchiveRoot, base: string, fallback: string, add: AddArchiveFile,
 ) {
   const { includeSubpages, createFolders, loadLinkedView,
-    includeFiles = true, choices, signal, locale = 'en', titleFallback = 'Untitled', loadComments, commentLabels } = options;
+    includeFiles = true, signal, locale = 'en', titleFallback = 'Untitled', loadComments, commentLabels } = options;
   const root = { path: `${base}.html`, title: source.title };
   const files = new Map<string, string | Uint8Array>();
   const pagePaths = new Map([[source.id, root.path]]);
@@ -365,7 +369,7 @@ async function htmlArchive(
       const content = await loadLinkedView(page.id, id);
       signal?.throwIfAborted();
       if (!content) continue;
-      const projection = projectDatabaseExport(content, choices);
+      const projection = projectDatabaseExport({ ...options, ...content });
       await assets.prepare(projectionFileUrls(projection));
       const title = projection.data.title || titleFallback;
       views.set(id, { title, sourceId: content.sourceId, table: exportHtmlTable(title,
@@ -400,7 +404,7 @@ async function htmlArchive(
         const childTitle = child.title || titleFallback;
         const childStem = allocate(nextFolder, childTitle, 'html');
         const childEntry = { path: `${childStem}.html`, title: childTitle };
-        await addDatabase(projectDatabaseExport(child.database, choices), child.id, childEntry, createFolders ? childStem : '', entry);
+        await addDatabase(projectDatabaseExport({ ...options, ...child.database }), child.id, childEntry, createFolders ? childStem : '', entry);
         children.push(localLink(entry, childEntry));
       }
     }
@@ -500,9 +504,9 @@ async function zipExport(base: string, signal: AbortSignal | undefined, write: (
 }
 
 export async function exportDatabase(options: DatabaseExportOptions): Promise<{ blob: Blob; filename: string }> {
-  const { data, databaseId, titleFallback = 'Untitled', includeSubpages, createFolders, choices, signal } = options;
+  const { data, databaseId, titleFallback = 'Untitled', includeSubpages, createFolders, signal } = options;
   signal?.throwIfAborted();
-  const projected = projectDatabaseExport(options, choices);
+  const projected = projectDatabaseExport(options);
   const { rows, properties, titleProperty, getCell } = projected;
   const fallback = databaseExportSafeName(titleFallback) || 'Untitled';
   const base = databaseExportSafeName(data.title) || fallback;
@@ -557,7 +561,7 @@ export async function exportDatabase(options: DatabaseExportOptions): Promise<{ 
 }
 
 async function documentMarkdownArchive(options: DocumentExportOptions, base: string, fallback: string, add: AddArchiveFile) {
-  const { page, includeSubpages, createFolders, includeFiles = true, loadLinkedView, choices, signal, titleFallback = 'Untitled' } = options;
+  const { page, includeSubpages, createFolders, includeFiles = true, loadLinkedView, signal, titleFallback = 'Untitled' } = options;
   const files = new Map<string, string | Uint8Array>();
   const renderers: Array<() => void> = [];
   const allocate = databaseExportArchivePaths(fallback, `${base}.md`);
@@ -600,7 +604,7 @@ async function documentMarkdownArchive(options: DocumentExportOptions, base: str
       if (!child) continue;
       const childTitle = child.title || titleFallback;
       if (child.type === 'database' && child.database) {
-        children.push(await writeDatabase(child.id, childTitle, folder, projectDatabaseExport(child.database, choices)));
+        children.push(await writeDatabase(child.id, childTitle, folder, projectDatabaseExport({ ...options, ...child.database })));
       } else if (child.type === 'doc') {
         const added = await writeDocument(childTitle, allocate(folder, childTitle, 'md'), child);
         if (added) children.push(added);
@@ -620,7 +624,7 @@ async function documentMarkdownArchive(options: DocumentExportOptions, base: str
         if (!data) continue;
         const linkedTitle = data.data.title || titleFallback;
         const target = { path: `${allocate(folder, linkedTitle, 'csv')}.csv`, title: linkedTitle };
-        await addCsv(target, projectDatabaseExport(data, choices));
+        await addCsv(target, projectDatabaseExport({ ...options, ...data }));
         linked.set(linkId, (display) => {
           const path = display === 'page' && data.sourceId ? paths.get(data.sourceId) : undefined;
           return linkTo(entry, path ? { path, title: linkedTitle } : target);

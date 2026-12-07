@@ -45,6 +45,9 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
     schema: { properties: [
       { id: 'title', type: 'title', name: '제목' },
       { id: 'memo', type: 'text', name: '보이는 열' },
+      { id: 'related', type: 'relation', name: '관계', relation: { databaseId: 'nested-db' } },
+      { id: 'duration', type: 'rollup', name: '기간',
+        rollup: { relationPropertyId: 'related', propertyId: 'date', aggregation: 'date_range' } },
       { id: 'secret', type: 'text', name: '숨긴 열' },
       { id: 'file', type: 'file', name: '첨부' },
       { id: 'hidden-file', type: 'file', name: '숨긴 파일' },
@@ -57,11 +60,15 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
       { id: 'filtered', pageId: 'private', cells: { title: '필터된 항목', file: ['/uploads/filtered.jpg'] } },
     ],
   });
+  data.computed = { row: { duration: '2026-12-07T09:00:00+09:00/2026-12-07T12:00:00+09:00' } };
   const linkedViewId = '168b02f4-17df-499c-88ca-77d36afbc928';
   const schema = { properties: [{ id: 'title', type: 'title', name: '제목' }] };
   const nested = normalizeDatabase({ title: '중첩 표', schema, rows: [{ id: 'nested', cells: { title: '하위 행 하나' } }] });
-  const linked = normalizeDatabase({ title: '연결 보기', schema: { properties: [...schema.properties, { id: 'file', type: 'file', name: '참조' }] },
-    rows: [{ id: 'linked', cells: { title: '연결된 표의 행', file: ['/uploads/linked.gif'] } }] });
+  const linked = normalizeDatabase({ title: '연결 보기', schema: { properties: [
+    ...schema.properties, { id: 'file', type: 'file', name: '참조' },
+    ...data.schema.properties.filter(({ id }) => id === 'related' || id === 'duration'),
+  ] }, rows: [{ id: 'linked', cells: { title: '연결된 표의 행', file: ['/uploads/linked.gif'] } }] });
+  linked.computed = { linked: { duration: '2026-12-05/2026-12-07' } };
   const block = (id: string, type: string, text: string, props = {}) => ({
     id, type, content: text ? [{ type: 'text', text, styles: {} }] : [], props, children: [],
   });
@@ -97,7 +104,7 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
     ['linked.gif', Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64')],
   ]);
   let fontLoads = 0;
-  const view = { ...data.views[0], hiddenProperties: ['secret', 'hidden-file'],
+  const view = { ...data.views[0], hiddenProperties: ['secret', 'hidden-file', 'related'],
     filters: [{ id: 'exclude', propertyId: 'title', operator: 'not_equals' as const, value: '필터된 항목' }] };
   const options = {
     data, view, origin: 'https://quilt.example', databaseId: 'host', locale: 'ko', createFolders: true,
@@ -132,12 +139,15 @@ test('PDF ZIP uses real scoped descendants with offline file, relative navigatio
   for (const [name, bytes] of originals) assert.deepEqual(files[`assets/${name}`], new Uint8Array(bytes));
   const root = await PDFDocument.load(files['한글 자료.pdf']);
   assert.match(documentText(root), /참고 메모/);
-  assert.doesNotMatch(documentText(root), /비공개 내용|숨긴 열|필터된 항목/);
+  assert.match(documentText(root), /3시간/);
+  assert.doesNotMatch(documentText(root), /비공개 내용|숨긴 열|필터된 항목|2026-12-07T/);
   assert.deepEqual(linkValues(root, 'GoToR'), ['한글 자료/같은 항목.pdf', '한글 자료/같은 항목 (2).pdf']);
   const row = await PDFDocument.load(files['한글 자료/같은 항목.pdf']);
   assert.match(documentText(row), /본문 제목.*참고 메모|참고 메모.*본문 제목/s);
   assert.match(documentText(row), /원래 본문에 적힌 실제 문장.*완료 항목.* {4}console\.log\(code\);.*연결된 표의 행/s);
-  assert.doesNotMatch(documentText(row), /비공개 내용|공개할 수 없는 본문/);
+  assert.match(documentText(row), /기간: 3시간/);
+  assert.match(documentText(row), /연결된 표의 행.*2일/);
+  assert.doesNotMatch(documentText(row), /비공개 내용|공개할 수 없는 본문|2026-12-0[57]/);
   assert.deepEqual(linkValues(row, 'GoToR'), ['../한글 자료.pdf', '같은 항목/중첩 문서.pdf', '같은 항목/중첩 표.pdf']);
   const links = linkValues(row, 'URI');
   assert.deepEqual(links.slice(0, 3), ['https://quilt.example/uploads/my-image.png', 'https://example.org/first', 'https://example.org/second']);

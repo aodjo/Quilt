@@ -150,6 +150,53 @@ test('ZIP CSV keeps view order, human property labels, Unicode, and spreadsheet-
   assert.equal(files['_팀_업무.csv'], `\uFEFF금액,'@제목,완료,담당,관계,상태,날짜,수식,전화\r\n-12,"'\u200b=수식,""인용""\n다음 줄",true,김 담당,보이는 행,준비,2026-12-04/2026-12-06,-24,'+82 10 1234\r\n`);
 });
 
+test('database and linked view exports use localized rollup durations and preserve ordinary dates', async () => {
+  const data = normalizeDatabase({
+    title: 'Tasks',
+    schema: { properties: [
+      { id: 'title', type: 'title', name: 'Task' },
+      { id: 'date', type: 'date', name: 'Date' },
+      { id: 'duration', type: 'rollup', name: 'Duration',
+        rollup: { relationPropertyId: 'related', propertyId: 'linked-date', aggregation: 'date_range' } },
+      { id: 'related', type: 'relation', name: 'Related', relation: { databaseId: 'linked-db' } },
+    ] },
+    rows: [
+      { id: 'example', cells: { title: 'Duration sample', date: '2026-12-07' } },
+      { id: 'empty', cells: { title: 'Empty duration' } },
+      { id: 'filtered', cells: { title: 'Excluded' } },
+    ],
+    views: [{ id: 'export', type: 'table', name: 'Export view', hiddenProperties: ['related'],
+      filters: [{ id: 'include', propertyId: 'title', operator: 'contains', value: 'duration' }] }],
+  });
+  const range = '2026-12-07T10:00:00+09:00/2026-12-07T13:00:00+09:00';
+  data.computed = { example: { duration: range }, empty: { duration: null } };
+  const view = data.views[0];
+  const linkedViewId = '88888888-8888-4888-8888-888888888888';
+  const page: DatabaseExportPage = { id: 'doc', title: 'Report', type: 'doc', parentId: null,
+    content: JSON.stringify([{ id: 'inline', type: 'linkedDatabase', props: { linkedViewId }, content: [], children: [] }]) };
+  const archiveOptions = { includeSubpages: false, createFolders: false, locale: 'ko' };
+  const databaseOptions = { ...archiveOptions, databaseId: 'db', data, view };
+  const documentOptions = { ...archiveOptions, page, loadLinkedView: async () => ({ data, view }) };
+  const [csv, html, linkedCsv, linkedHtml, english] = await Promise.all([
+    exportDatabase(databaseOptions),
+    exportDatabase({ ...databaseOptions, format: 'html' }),
+    exportDocument(documentOptions),
+    exportDocument({ ...documentOptions, format: 'html' }),
+    exportDatabase({ ...databaseOptions, locale: 'en' }),
+  ]);
+  const csvText = '\uFEFFTask,Date,Duration\r\nDuration sample,2026-12-07,3시간\r\nEmpty duration,,\r\n';
+  assert.equal((await entries(csv.blob))['Tasks.csv'], csvText);
+  assert.equal((await entries(linkedCsv.blob))['Tasks.csv'], csvText);
+  assert.equal((await entries(english.blob))['Tasks.csv'], csvText.replace('3시간', '3 hours'));
+  for (const [result, file] of [[html, 'Tasks.html'], [linkedHtml, 'Report.html']] as const) {
+    const contents = (await entries(result.blob))[file];
+    assert.match(contents, /<td>Duration sample<\/td><td>2026-12-07<\/td><td>3시간<\/td>/);
+    assert.match(contents, /<td>Empty duration<\/td><td><\/td><td><\/td>/);
+    assert.doesNotMatch(contents, /2026-12-07T|Excluded/);
+  }
+  assert.equal(data.computed.example.duration, range);
+});
+
 test('ZIP revalidates parentage before including Markdown and safely allocates nested and duplicate filenames', async () => {
   const data = normalizeDatabase({
     title: '업무',

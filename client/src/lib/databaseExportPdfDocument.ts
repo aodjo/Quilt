@@ -58,7 +58,7 @@ export function* databasePdfDocumentStrings(content: DatabasePdfDocumentContent,
   for (const linked of content.linked.values()) {
     yield linked.data.title || linked.view.name;
     if (linked.sourceId) yield content.resolvePage(linked.sourceId)?.title || '';
-    const projected = projectDatabaseExport(linked, options.choices);
+    const projected = projectDatabaseExport({ ...options, ...linked });
     for (const property of projected.properties) yield property.name;
     for (const row of projected.rows) for (const property of projected.properties)
       yield databaseCellText(projected, row, property, options.includeFiles);
@@ -220,7 +220,7 @@ export async function renderDatabaseDocumentPdf(content: DatabasePdfDocumentCont
           const title = saved.data.title || target?.title || saved.view.name;
           write(title, { indent, size: 13 * ratio, link: target ? { path: target.path } : undefined });
           if (target && block.props.linkedDisplay === 'page') break;
-          const projected = projectDatabaseExport(saved, options.choices);
+          const projected = projectDatabaseExport({ ...options, ...saved });
           if (projected.properties.length) write(projected.properties.map(({ name }) => name).join('  |  '), { indent, muted: true });
           for (const row of projected.rows) {
             write(projected.properties.map((property) => databaseCellText(projected, row, property, options.includeFiles)).join('  |  '),
