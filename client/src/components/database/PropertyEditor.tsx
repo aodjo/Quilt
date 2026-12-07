@@ -102,6 +102,7 @@ export function PropertyEditor({
   const [uniqueIdPrefix, setUniqueIdPrefix] = useState(property?.uniqueIdPrefix ?? '');
   const [button, setButton] = useState<DbButtonSettings>(property?.button ?? {});
   const [databaseId, setDatabaseId] = useState(property?.relation?.databaseId ?? '');
+  const [relationLimit, setRelationLimit] = useState(property?.relation?.limit);
   const [relationId, setRelationId] = useState(property?.rollup?.relationPropertyId ?? '');
   const [targetPropertyId, setTargetPropertyId] = useState(property?.rollup?.propertyId ?? '');
   const [aggregation, setAggregation] = useState<DbRollupAggregation>(
@@ -307,7 +308,7 @@ export function PropertyEditor({
     if (type === 'formula') result.formula = formula.trim();
     if (type === 'unique_id') result.uniqueIdPrefix = prefix;
     if (type === 'button') result.button = button;
-    if (type === 'relation') result.relation = { databaseId };
+    if (type === 'relation') result.relation = { databaseId, ...(relationLimit && { limit: relationLimit }) };
     if (type === 'rollup')
       result.rollup = { relationPropertyId: relationId, propertyId: targetPropertyId, aggregation };
     setBusy(true);
@@ -630,26 +631,39 @@ export function PropertyEditor({
             </label>
           )}
           {type === 'relation' && (
-            <label>
-              {t('dbx.property.relatedDatabase')}
-              <select
-                value={databaseId}
-                disabled={busy}
-                onChange={(event) => setDatabaseId(event.target.value)}
-              >
-                <option value="">{t('dbx.property.chooseDatabase')}</option>
-                {databaseId && !databases.some((item) => item.id === databaseId) && (
-                  <option value={databaseId} disabled>
-                    {t('dbx.property.unavailableTarget')}
-                  </option>
-                )}
-                {databases.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.title || t('common.untitled')}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <>
+              <label>
+                {t('dbx.property.relatedDatabase')}
+                <select
+                  value={databaseId}
+                  disabled={busy}
+                  onChange={(event) => setDatabaseId(event.target.value)}
+                >
+                  <option value="">{t('dbx.property.chooseDatabase')}</option>
+                  {databaseId && !databases.some((item) => item.id === databaseId) && (
+                    <option value={databaseId} disabled>
+                      {t('dbx.property.unavailableTarget')}
+                    </option>
+                  )}
+                  {databases.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.title || t('common.untitled')}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                {t('dbx.property.relationLimit')}
+                <select
+                  value={relationLimit ?? ''}
+                  disabled={busy}
+                  onChange={(event) => setRelationLimit(event.target.value === '1' ? 1 : undefined)}
+                >
+                  <option value="">{t('dbx.property.relationLimitUnlimited')}</option>
+                  <option value="1">{t('dbx.property.relationLimitOne')}</option>
+                </select>
+              </label>
+            </>
           )}
           {type === 'rollup' && (
             <>

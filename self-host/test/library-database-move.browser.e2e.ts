@@ -2919,6 +2919,116 @@ try {
   assert.equal((await request<DbData>(calendarApi)).rows.find(({ id }) => id === createdEventId)?.cells[activeDateId], creationDate);
   console.log('Verified calendar date actions appear on hover and create a row with the selected date.');
 
+  stage = 'selecting, searching and unlinking relations in the native table';
+  const relationPickerSource = await makePage('관계형 선택 검증', { type: 'database' });
+  const relationPickerTarget = await makePage('관계형에서 선택할 페이지', { type: 'database' });
+  const relationPickerApi = `/api/database/${relationPickerSource.id}`;
+  const relationPickerTargetApi = `/api/database/${relationPickerTarget.id}`;
+  const relationPickerProperty = { id: 'relation-picker-links', name: '연결 페이지', type: 'relation',
+    relation: { databaseId: relationPickerTarget.id } };
+  const relationPickerItem = 'relation-picker-item';
+  const alphaRelation = { id: 'picker-alpha', title: '연결 알파' };
+  const betaRelation = { id: 'picker-beta', title: '연결 베타' };
+  for (const entry of [alphaRelation, betaRelation]) {
+    await request(`${relationPickerTargetApi}/mutate`, 'POST', { type: 'row.add', row: {
+      id: entry.id, cells: { title: entry.title }, createdAt: now, updatedAt: now,
+    } });
+  }
+  await request(`${relationPickerApi}/mutate`, 'POST', { type: 'property.add', property: relationPickerProperty });
+  await request(`${relationPickerApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: relationPickerItem, cells: { title: '관계형을 편집할 항목', [relationPickerProperty.id]: [alphaRelation.id] },
+    createdAt: now, updatedAt: now,
+  } });
+  const relationDialog = page.getByRole('dialog', {
+    name: relationPickerProperty.name, exact: true,
+  }).and(page.locator('.qdb-cell-popover:popover-open'));
+  const relationSearch = relationDialog.getByRole('combobox', { name: '연결된 페이지 검색', exact: true });
+  const linkedRelations = relationDialog.getByRole('group', { name: '선택함', exact: true });
+  const availableRelation = (title: string) => relationDialog.getByRole('option', { name: title, exact: true });
+  const unlinkRelation = (title: string) => linkedRelations.getByRole('button', { name: `${title} 연결 해제`, exact: true });
+  const relationPickerRow = page.locator(`.qdb-table tr[data-row-id="${relationPickerItem}"]`);
+  const openRelationCell = () => relationPickerRow.getByRole('button', { name: relationPickerProperty.name, exact: true }).click();
+  const readRelations = async () => (await request<DbData>(relationPickerApi)).rows.find(({ id }) => id === relationPickerItem)?.cells[relationPickerProperty.id];
+  const commitRelations = async (expected: string[], action: () => Promise<void>) => {
+    const [saved] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${relationPickerApi}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.update'),
+      action(),
+    ]);
+    assert.ok(saved.ok(), await saved.text());
+    assert.deepEqual(await readRelations(), expected);
+  };
+  await page.goto(`${origin}/${relationPickerSource.id}`);
+  await openRelationCell();
+  await unlinkRelation(alphaRelation.title).waitFor();
+  assert.equal(await availableRelation(alphaRelation.title).count(), 0);
+  await relationSearch.fill('베타');
+  await availableRelation(betaRelation.title).waitFor();
+  await relationSearch.press('ArrowDown');
+  assert.equal(await relationSearch.getAttribute('aria-activedescendant'), await availableRelation(betaRelation.title).getAttribute('id'));
+  await commitRelations([alphaRelation.id, betaRelation.id], () => relationSearch.press('Enter'));
+  await unlinkRelation(betaRelation.title).waitFor();
+  await relationSearch.press('Escape');
+  await relationDialog.waitFor({ state: 'hidden' });
+
+  stage = 'enforcing a one-page relation limit after changing it in the property editor';
+  const relationEditor = page.getByRole('dialog', { name: '속성 편집', exact: true });
+  const limitSelect = relationEditor.getByRole('combobox', { name: '제한', exact: true });
+  const openRelationEditor = async () => {
+    await page.getByRole('button', { name: `${relationPickerProperty.name} 속성 편집`, exact: true }).click();
+    await page.locator('.qdb-column-menu:popover-open').getByRole('button', { name: '속성 편집', exact: true }).click();
+    await limitSelect.waitFor();
+  };
+  const saveRelationEditor = async () => {
+    await relationEditor.getByRole('button', { name: '저장', exact: true }).click();
+    await relationEditor.waitFor({ state: 'hidden' });
+  };
+  const readRelationSettings = async () => (await request<DbData>(relationPickerApi)).schema.properties.find(({ id }) => id === relationPickerProperty.id)?.relation;
+  await openRelationEditor();
+  assert.equal(await limitSelect.inputValue(), '');
+  assert.deepEqual(await limitSelect.locator('option').allTextContents(), ['제한 없음', '1개 페이지']);
+  await limitSelect.selectOption('1');
+  await saveRelationEditor();
+  assert.deepEqual(await readRelationSettings(), { databaseId: relationPickerTarget.id, limit: 1 });
+  assert.deepEqual(await readRelations(), [alphaRelation.id, betaRelation.id]);
+  await page.reload();
+  await openRelationCell();
+  await relationDialog.getByRole('listbox', { name: '선택 변경', exact: true }).waitFor();
+  await unlinkRelation(alphaRelation.title).waitFor();
+  assert.equal(await unlinkRelation(betaRelation.title).count(), 0);
+  await availableRelation(betaRelation.title).waitFor();
+  await commitRelations([betaRelation.id], () => unlinkRelation(alphaRelation.title).click());
+  await unlinkRelation(betaRelation.title).waitFor();
+  await commitRelations([alphaRelation.id], () => availableRelation(alphaRelation.title).click());
+  await relationDialog.waitFor({ state: 'hidden' });
+
+  stage = 'applying the same relation picker in native row detail and linked table and row detail';
+  const openRelationDetail = async () => {
+    await relationPickerRow.locator('.qdb-open-row').click();
+    await page.locator(`.qdb-row-detail [data-property-id="${relationPickerProperty.id}"]`)
+      .getByRole('button', { name: relationPickerProperty.name, exact: true }).click();
+  };
+  await openRelationDetail();
+  await commitRelations([], () => unlinkRelation(alphaRelation.title).click());
+  await relationDialog.getByRole('listbox', { name: '페이지 선택', exact: true }).waitFor();
+  const relationPickerLink = crypto.randomUUID();
+  await request(`/api/database/${linkHost.id}/linked-sources`, 'POST', { id: relationPickerLink, sourceId: relationPickerSource.id });
+  await page.goto(`${origin}/${linkHost.id}?view=${relationPickerLink}`);
+  await openRelationCell();
+  await commitRelations([alphaRelation.id], () => availableRelation(alphaRelation.title).click());
+  await relationDialog.waitFor({ state: 'hidden' });
+  await openRelationDetail();
+  await commitRelations([betaRelation.id], () => availableRelation(betaRelation.title).click());
+  await relationDialog.waitFor({ state: 'hidden' });
+  await page.goto(`${origin}/${relationPickerSource.id}`);
+  await openRelationEditor();
+  assert.equal(await limitSelect.inputValue(), '1');
+  await limitSelect.selectOption('');
+  await saveRelationEditor();
+  assert.deepEqual(await readRelationSettings(), { databaseId: relationPickerTarget.id });
+  assert.deepEqual(await readRelations(), [betaRelation.id]);
+  console.log('Verified limits, search, unlinking and replacement across native and linked relation pickers.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');

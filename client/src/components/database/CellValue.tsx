@@ -24,6 +24,7 @@ import { useI18n } from '../../i18n';
 import { formatDatabaseRollupDuration } from '../../lib/databaseCells';
 import { DatabaseButtonCell, type RunDatabaseButton } from './DatabaseButtonCell';
 import { DatabasePlaceInput } from './DatabasePlaceInput';
+import { RelationPicker } from './RelationPicker';
 import './cell-editor.css';
 
 export interface CellChoice {
@@ -666,11 +667,7 @@ function ChoiceEditor({
         .filter((key) => !options.some((option) => option.id === key))
         .map((key) => ({
           id: key,
-          title: t(
-            property.type === 'relation'
-              ? 'dbx.cell.unavailableRelation'
-              : 'dbx.cell.unknownChoice',
-          ),
+          title: t('dbx.cell.unknownChoice'),
           color: 'gray' as const,
         }))
     : [];
@@ -1569,6 +1566,15 @@ export function CellEditor(props: CellEditorProps) {
             <FileEditor {...props} />
           ) : property.type === 'place' ? (
             <DatabasePlaceInput value={value} autoFocus onChange={(next) => { onChange(next); finish(true); }} />
+          ) : property.type === 'relation' ? (
+            <RelationPicker
+              limit={property.relation?.limit}
+              value={listValue(value)}
+              choices={props.choices}
+              onChange={onChange}
+              onClose={finish}
+              onOpen={props.onOpenRelatedPage && ((id) => props.onOpenRelatedPage?.(property, id))}
+            />
           ) : (
             <ChoiceEditor {...props} onEditStatusProperty={editStatusProperty} finish={finish} />
           )}

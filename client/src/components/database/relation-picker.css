@@ -1,0 +1,46 @@
+.qdb-relation-selected {
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.qdb-relation-page > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.qdb-relation-page > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qdb-relation-page-label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 8px;
+}
+
+.qdb-relation-unlink {
+  display: grid;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.qdb-relation-unlink:hover,
+.qdb-relation-unlink:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
