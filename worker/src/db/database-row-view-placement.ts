@@ -1,10 +1,12 @@
 import { structureLockedFor } from '../lib/database';
 import { databaseRowValue } from '../lib/database-chart';
+import { databaseGroupMode } from '../lib/database-group-buckets';
 import { databaseFixedGroupMembers, databaseGroupMembers } from '../lib/database-grouping';
 import { linkedViewForCurrentSchema } from '../lib/database-linked';
 import type { DatabaseRowViewPlacement } from '../lib/database-row-move-types';
 import { databaseRowTransferGroup } from '../lib/database-row-transfer-group';
 import { databaseRowTransferTitleFilter, databaseRowTransferTitleMatches } from '../lib/database-row-transfer-title';
+import { statusCategoryForOption } from '../lib/database-status';
 import type { DbData, DbRow, DbValue, DbView } from '../lib/database-types';
 import type { DatabaseSnapshot } from './database-row-move';
 import { rowMoveRawFingerprint } from './database-row-move-undo-receipt';
@@ -69,15 +71,20 @@ async function readPlacement(
   if (!saved || saved.id !== request.viewId || saved.type !== 'table') return;
   const view = linked ? linkedViewForCurrentSchema(saved, target.data) : saved;
   const requestedGroup = request.group;
-  let reassignedGroup: { propertyId: string; value: DbValue } | undefined;
+  let reassignedGroup: { propertyId: string; value: DbValue; categoryOptions?: ReadonlySet<string> } | undefined;
   let boundaryRowId: string | undefined;
   if (view.groupBy || requestedGroup) {
     const property = databaseRowTransferGroup(target.data, view);
     if (!requestedGroup || property?.id !== requestedGroup.propertyId ||
       view.groupSettings?.hidden?.includes(requestedGroup.key)) return;
-    const members = (candidate: DbRow) => databaseGroupMembers(property, databaseRowValue(target.data, candidate, property));
-    const member = (row ? members(row) : databaseFixedGroupMembers(property)).find(({ key }) => key === requestedGroup.key);
+    const settings = view.groupSettings;
+    const members = (candidate: DbRow) =>
+      databaseGroupMembers(property, databaseRowValue(target.data, candidate, property), undefined, undefined, settings);
+    const member = (row ? members(row) : databaseFixedGroupMembers(property, undefined, settings))
+      .find(({ key }) => key === requestedGroup.key);
     if (!member) return;
+    const category = member.bucket?.kind === 'statusCategory' ? member.bucket.category : undefined;
+    if (databaseGroupMode(property, settings) === 'statusCategory' && (!category || typeof member.value !== 'string')) return;
     if (!row) {
       const rows = new Map(target.data.rows.map((candidate) => [candidate.id, candidate]));
       const order = [...new Set([...(view.rowOrder ?? []), ...rows.keys()])];
@@ -90,7 +97,11 @@ async function readPlacement(
       if (!boundaryRowId && view.groupSettings?.hideEmpty !== false) return;
       if (property.type === 'status' && member.value === null) return;
     }
-    if (!row || property.type === 'select') reassignedGroup = { propertyId: property.id, value: member.value };
+    if (!row || property.type === 'select' || category) {
+      const categoryOptions = category && new Set(property.options?.flatMap((option) =>
+        statusCategoryForOption(option) === category ? [option.id] : []));
+      reassignedGroup = { propertyId: property.id, value: member.value, ...(categoryOptions && { categoryOptions }) };
+    }
   }
   const titleContains = databaseRowTransferTitleFilter(target.data, view);
   const requestedTitleContains = 'rowId' in request ? request.titleContains : undefined;
@@ -141,6 +152,7 @@ function placementWrite(
 export async function planDatabaseRowViewPlacement(
   db: D1Database, context: PlacementContext & {
     added: DbRow[]; placement: DatabaseRowViewPlacement; stamp: number; expected?: StoredDatabaseRowViewPlacement;
+    unmappedGroupRowIds?: ReadonlySet<string>;
   },
 ) {
   const { target, data, added, placement, stamp, expected } = context;
@@ -161,8 +173,12 @@ export async function planDatabaseRowViewPlacement(
     return title.length > 1000 || !databaseRowTransferTitleMatches(title, titleContains);
   })) return;
   if (reassignedGroup) {
-    const { propertyId, value } = reassignedGroup;
-    incoming = incoming.map((row) => row.parentRowId ? row : { ...row, cells: { ...row.cells, [propertyId]: value } });
+    const { propertyId, value, categoryOptions } = reassignedGroup;
+    const assign = (row: DbRow) => !row.parentRowId && (!categoryOptions ||
+      context.unmappedGroupRowIds?.has(row.id) || !categoryOptions.has(String(row.cells[propertyId] ?? '')));
+    // Replay uses the concrete Status saved by the original move, even if the first option changes.
+    if (expected && categoryOptions && incoming.some(assign)) return;
+    incoming = incoming.map((row) => assign(row) ? { ...row, cells: { ...row.cells, [propertyId]: value } } : row);
   }
   const orderPlacement = boundaryRowId ? {
     viewId: placement.viewId, rowId: boundaryRowId, position: placement.position === 'first' ? 'before' as const : 'after' as const,

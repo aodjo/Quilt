@@ -454,8 +454,17 @@ export async function moveDatabaseRows(
     if (target) propertyChanges = [...propertyMappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]);
   }
   const targetBase = target ? { ...target.data, schema: { ...target.data.schema, properties }, subItemsEnabled } : null;
+  const requestedGroupId = rowViewPlacement?.group?.propertyId;
+  const categoryDrop = rowViewPlacement?.group?.key.startsWith('statusCategory:');
+  const unmappedGroupSources = categoryDrop && transferredCells ? new Set(transferredCells.losses.flatMap(
+    ({ sourceRowId, sourcePropertyId }) => propertyMappings.get(sourcePropertyId)?.id === requestedGroupId ? [sourceRowId] : [],
+  )) : undefined;
+  const unmappedGroupRowIds = unmappedGroupSources?.size
+    ? new Set(added.flatMap((row, index) => unmappedGroupSources.has(pages[index]!.source.id) ? [row.id] : []))
+    : undefined;
   const positioned = rowViewPlacement && target && targetBase ? await planDatabaseRowViewPlacement(db, {
     actorId, workspaceId, target, data: targetBase, added, placement: rowViewPlacement, stamp, expected: replay?.snapshot.rowViewPlacement,
+    unmappedGroupRowIds,
   }) : undefined;
   if (rowViewPlacement && !positioned) {
     if (replay) return redoConflict();
