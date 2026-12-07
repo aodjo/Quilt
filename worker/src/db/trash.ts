@@ -30,6 +30,7 @@ import type { WorkspaceRestoreDestination } from '../lib/workspace-content-types
 import { workspaceTrashOriginalSql, workspaceTrashOwnerSql, workspaceTrashPrivateSql, type WorkspaceTrashActor } from './workspace-trash-access';
 import { ownedDatabaseSourceHost } from './database-owned-sources';
 import { reconcileDatabaseRowTrashRelations, type DatabaseRowTrashRelationGuard } from './database-row-trash-relations';
+import { reconcileDatabaseTreeTrashRelations, type TrashDatabaseSnapshot } from './database-tree-trash-relations';
 
 export { canAccessTrashMeta } from './access';
 
@@ -953,7 +954,7 @@ async function restoreTrashSnapshot(
   }
 
   const results = await db.batch(checks);
-  const contentRow = subtree ? subtree.content : rawContent ?? undefined;
+  let contentRow = subtree ? subtree.content : rawContent ?? undefined;
   if (primary && contentRow?.type !== 'database')
     throw new DatabaseRowRestoreConflict('The data source snapshot is unavailable.');
   const parentExists = ((results[0]?.results ?? []) as unknown[]).length > 0;
@@ -991,6 +992,20 @@ async function restoreTrashSnapshot(
     restored.parentId = null;
   }
 
+  const databaseSnapshots: TrashDatabaseSnapshot[] = (subtree?.tree ?? []).flatMap(({ item, content }) =>
+    item.pageMeta.type === 'database' && content?.type === 'database'
+      ? [{ page: item.pageMeta, trashId: item.trashId, savedContent: content.content, content: content.content }] : []);
+  if (meta.type === 'database' && contentRow?.type === 'database' && rawContent?.type === 'database')
+    databaseSnapshots.push({ page: restored, trashId: id, savedContent: rawContent.content, content: contentRow.content, primary });
+  let reconciledTree: Awaited<ReturnType<typeof reconcileDatabaseTreeTrashRelations>>;
+  try {
+    reconciledTree = await reconcileDatabaseTreeTrashRelations(db, databaseSnapshots, restoringActorId ?? workspace?.actorId);
+  } catch (error) {
+    throw new DatabaseRowRestoreConflict(error instanceof Error ? error.message : 'A related database is unavailable');
+  }
+  const reconciledContent = reconciledTree.contents.get(pageId);
+  if (reconciledContent !== undefined) contentRow = { type: 'database', content: reconciledContent };
+
   // The entry may have expired, been purged, or been restored since we read it.
   // Check before any write, including an ordinary document restore.
   const workspaceGuard = workspace ? `AND ${workspaceTrashOwnerSql('trash_meta')}
@@ -1017,6 +1032,7 @@ async function restoreTrashSnapshot(
     ) THEN 1 ELSE json('database_tree_restore_conflict') END`)
       .bind(JSON.stringify(expected), item.deletedAt, primary ? 1 : 0, id, id, ...(subtree.token ? [subtree.token] : [])));
   }
+  statements.push(...reconciledTree.guards.map(({ require }) => require), ...reconciledTree.repairs);
   if (databaseRestore) {
     statements.push(...databaseRestore.guards.map(({ require }) => require));
     const now = Date.now(),
@@ -1075,10 +1091,12 @@ async function restoreTrashSnapshot(
   }
   for (const child of subtree?.tree ?? []) {
     const page = child.item.pageMeta;
+    const changedContent = reconciledTree.contents.get(page.id);
+    const content = changedContent === undefined ? child.content : { type: 'database', content: changedContent };
     appendRestoredPageStatements(db, statements, { ...page, id: child.item.pageId,
       scope: restored.scope, teamId: restored.teamId, updatedAt: restored.updatedAt,
       ownerId: toPrivate ? workspace.actorId : page.ownerId,
-    }, child.item, child.content, favoriteUsers);
+    }, child.item, content, favoriteUsers);
   }
   if (primary) statements.push(
     db.prepare('DELETE FROM database_retired_primary_sources WHERE host_id=? AND trash_id=?').bind(pageId, id),
@@ -1104,6 +1122,11 @@ async function restoreTrashSnapshot(
         if (databaseAttempt < 7) return restoreTrashSnapshot(db, id, window, workspace, databaseAttempt + 1, restoringActorId, additionalGuard);
         throw new DatabaseRowRestoreConflict('The original parent changed repeatedly. Retry restoring the page.');
       }
+    }
+    if (String(error).includes('malformed JSON') && reconciledTree.guards.length &&
+        (await db.batch(reconciledTree.guards.map(({ check }) => check))).some(({ results }) => !results.length)) {
+      if (databaseAttempt < 7) return restoreTrashSnapshot(db, id, window, workspace, databaseAttempt + 1, restoringActorId, additionalGuard);
+      throw new DatabaseRowRestoreConflict('A related database changed repeatedly. Retry restoring the database.');
     }
     if (workspace && String(error).includes('UNIQUE constraint failed: pages_meta.id'))
       throw new WorkspaceTrashRestoreConflict('restoreChanged');

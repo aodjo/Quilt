@@ -11048,6 +11048,158 @@ test('restoring a full database restores its co-deleted row bodies and descendan
   }
 });
 
+for (const primary of [false, true]) test(`restoring a ${primary ? 'retired primary source' : 'whole database'} reconciles a reused external peer row ID`, async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const peer = await f.create('External linked rows');
+    const peerApi = `/api/database/${peer.id}`;
+    const savePeer = async (action: DbMutation) => {
+      const response = await f.req('owner', peerApi + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    const stamp = new Date().toISOString();
+    const addPeer = (id: string, title = id) => savePeer({ type: 'row.add', row: {
+      id, cells: { title }, createdAt: stamp, updatedAt: stamp,
+    } });
+    for (const id of ['reuse', 'keep', 'also-trashed']) await addPeer(id);
+    const paired = await f.mutate({ type: 'property.add', inverseName: 'Backlink', property: {
+      id: 'linked', name: 'Linked', type: 'relation', relation: { databaseId: peer.id },
+    } });
+    const inverse = paired.schema.properties.find(({ id }) => id === 'linked')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    await f.addRow('source');
+    await f.mutate({ type: 'row.update', id: 'source', cells: { linked: ['keep', 'reuse', 'also-trashed'] } });
+    const opening = await f.req('owner', f.endpoint + '/row/source/page');
+    assert.equal(opening.status, 200);
+    const { pageId } = await opening.json() as { pageId: string };
+    const body = templateBody('External link reconciliation keeps the database row body');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: body })).status, 200);
+    if (primary) {
+      assert.equal((await f.req('owner', `${f.endpoint}/owned-sources`, 'POST', { id: crypto.randomUUID() })).status, 201);
+      const removed = await f.req('owner', `${f.endpoint}/owned-sources/${f.page.id}?views=1`, 'DELETE');
+      assert.equal(removed.status, 200, await removed.clone().text());
+    } else assert.equal((await f.req('owner', `/api/pages/${f.page.id}`, 'DELETE')).status, 200);
+    const removed = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(f.page.id);
+    assert.ok(removed?.trash_id);
+    await savePeer({ type: 'row.bulkDelete', ids: ['reuse', 'also-trashed'] });
+    let raced = false;
+    if (primary) await addPeer('reuse', 'A distinct row reusing the old logical ID');
+    else f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('database_tree_restore_peer_changed'))) {
+        raced = true;
+        await addPeer('reuse', 'A distinct row reusing the old logical ID');
+      }
+      return batch(statements);
+    };
+    const restored = await f.req('owner', `/api/trash/${String(removed.trash_id)}/restore`, 'POST');
+    assert.equal(restored.status, 200, await restored.clone().text());
+    if (!primary) assert.equal(raced, true);
+    f.db.batch = batch;
+    const data = await f.get();
+    const row = data.rows.find(({ id }) => id === 'source');
+    assert.equal(row?.pageId, pageId);
+    assert.deepEqual(row?.cells.linked, ['keep', 'also-trashed']);
+    assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)?.content, body);
+    const peerData = await (await f.req('owner', peerApi)).json() as DbData;
+    assert.equal(peerData.rows.find(({ id }) => id === 'reuse')?.cells[inverse], undefined);
+    assert.deepEqual(peerData.rows.find(({ id }) => id === 'keep')?.cells[inverse], ['source']);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
+test('restoring a whole database detaches a dormant field whose opposite archive was purged', async () => {
+  const f = await fixture();
+  try {
+    const peer = await f.create('Counterpart archive holder');
+    const peerApi = `/api/database/${peer.id}`;
+    const stamp = new Date().toISOString();
+    const added = await f.req('owner', peerApi + '/mutate', 'POST', { type: 'row.add', row: {
+      id: 'target', cells: { title: 'Target' }, createdAt: stamp, updatedAt: stamp,
+    } });
+    assert.equal(added.status, 200);
+    const paired = await f.mutate({ type: 'property.add', inverseName: 'Inverse', property: {
+      id: 'forward', name: 'Forward', type: 'relation', relation: { databaseId: peer.id, limit: 1 },
+    } });
+    const inverse = paired.schema.properties.find(({ id }) => id === 'forward')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    await f.addRow('active');
+    await f.addRow('older');
+    await f.mutate({ type: 'row.bulkUpdate', ids: ['active', 'older'], cells: { forward: ['target'] } });
+    await f.mutate({ type: 'property.delete', id: 'forward' });
+    const archived = async (api: string) => (await (await f.req('owner', api + '/deleted-properties')).json() as {
+      properties: DbDeletedProperty[];
+    }).properties[0]!;
+    const forward = await archived(f.endpoint), opposite = await archived(peerApi);
+    const half = await f.req('owner', `${f.endpoint}/deleted-properties/${forward.deletionId}/restore`, 'POST');
+    assert.equal(half.status, 200, await half.clone().text());
+    await f.mutate({ type: 'row.delete', id: 'older' });
+    const oldRow = f.db.sqlite.prepare(`SELECT trash_id FROM trash_meta WHERE page_meta_json ->> '$._databaseRow.id'='older'`).get();
+    assert.ok(oldRow?.trash_id);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}`, 'DELETE')).status, 200);
+    const rootTrash = () => f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(f.page.id);
+    const firstRoot = rootTrash();
+    assert.ok(firstRoot?.trash_id);
+    const stillDormant = await f.req('owner', `/api/trash/${String(firstRoot.trash_id)}/restore`, 'POST');
+    assert.equal(stillDormant.status, 200, await stillDormant.clone().text());
+    assert.equal((await f.get()).schema.properties.find(({ id }) => id === 'forward')?.relation?.inversePropertyId, inverse);
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}`, 'DELETE')).status, 200);
+    const root = rootTrash();
+    assert.ok(root?.trash_id);
+    const purge = await f.req('owner', `${peerApi}/deleted-properties/${opposite.deletionId}`, 'DELETE');
+    assert.equal(purge.status, 200, await purge.clone().text());
+    const restored = await f.req('owner', `/api/trash/${String(root.trash_id)}/restore`, 'POST');
+    assert.equal(restored.status, 200, await restored.clone().text());
+    const data = await f.get();
+    assert.deepEqual(data.schema.properties.find(({ id }) => id === 'forward')?.relation, { databaseId: peer.id, limit: 1 });
+    assert.deepEqual(data.rows.map(({ id, cells }) => [id, cells.forward]), [['active', ['target']]]);
+    const restoreRow = await f.req('owner', `/api/trash/${String(oldRow.trash_id)}/restore`, 'POST');
+    assert.equal(restoreRow.status, 200, await restoreRow.clone().text());
+    assert.deepEqual((await f.get()).rows.find(({ id }) => id === 'older')?.cells.forward, ['target']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('whole database Trash restores reciprocal pairs captured together with their owned source', async () => {
+  const f = await fixture();
+  try {
+    const peerId = crypto.randomUUID(), peerApi = `/api/database/${peerId}`;
+    const created = await f.req('owner', `${f.endpoint}/owned-sources`, 'POST', { id: peerId });
+    assert.equal(created.status, 201, await created.clone().text());
+    const stamp = new Date().toISOString();
+    const added = await f.req('owner', peerApi + '/mutate', 'POST', { type: 'row.add', row: {
+      id: 'owned', cells: { title: 'Owned' }, createdAt: stamp, updatedAt: stamp,
+    } });
+    assert.equal(added.status, 200, await added.clone().text());
+    const paired = await f.mutate({ type: 'property.add', inverseName: 'Host backlink', property: {
+      id: 'linked', name: 'Linked', type: 'relation', relation: { databaseId: peerId },
+    } });
+    const inverse = paired.schema.properties.find(({ id }) => id === 'linked')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    await f.addRow('host');
+    const source = await f.mutate({ type: 'row.update', id: 'host', cells: { linked: ['owned'] } });
+    const peer = await (await f.req('owner', peerApi)).json() as DbData;
+    assert.equal((await f.req('owner', `/api/pages/${f.page.id}`, 'DELETE')).status, 200);
+    const trash = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(f.page.id);
+    assert.ok(trash?.trash_id);
+    const restored = await f.req('owner', `/api/trash/${String(trash.trash_id)}/restore`, 'POST');
+    assert.equal(restored.status, 200, await restored.clone().text());
+    const restoredHost = await f.get();
+    const restoredPeer = await (await f.req('owner', peerApi)).json() as DbData;
+    assert.equal(restoredHost.revision, source.revision);
+    assert.equal(restoredPeer.revision, peer.revision);
+    assert.deepEqual(restoredHost.rows[0]?.cells.linked, ['owned']);
+    assert.deepEqual(restoredPeer.rows[0]?.cells[inverse], ['host']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('legacy full database Trash restores direct row documents and rolls back when a snapshot is concurrently purged', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);

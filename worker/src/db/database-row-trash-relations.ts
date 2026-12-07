@@ -7,7 +7,7 @@ import { pagePermissionRankQuery, permissionRank } from './permissions';
 import { pageArchiveExistsSql } from './page-archives';
 import { recordPageEditor } from './page-editors';
 
-interface RestorePeer {
+export interface RestorePeer {
   id: string;
   createdAt: number;
   content: string;
@@ -26,22 +26,18 @@ const activeDatabase = `FROM pages_meta live JOIN page_content body ON body.page
     AND NULLIF(live.wrapped_key,'') IS NULL AND NOT ${retiredPrimarySourceSql('live.id', 'live.created_at')}`;
 const values = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
 
-function guarded(db: D1Database, query: string, bindings: unknown[]): DatabaseRowTrashRelationGuard {
+export function databaseRestoreGuard(
+  db: D1Database, query: string, bindings: unknown[], target: 'row' | 'tree' = 'row',
+): DatabaseRowTrashRelationGuard {
   return {
-    require: db.prepare(`SELECT CASE WHEN ${query} THEN 1 ELSE json('database_row_restore_peer_changed') END`).bind(...bindings),
+    require: db.prepare(`SELECT CASE WHEN ${query} THEN 1 ELSE json('database_${target}_restore_peer_changed') END`).bind(...bindings),
     check: db.prepare(`SELECT 1 WHERE ${query}`).bind(...bindings),
   };
 }
 
-/** Live peers own the current membership. An absent peer row can still return from Trash later. */
-export async function reconcileDatabaseRowTrashRelations(
-  db: D1Database, parent: Page, data: DbData, rowId: string, before: Record<string, unknown>,
-  dormantAtDeletion: ReadonlySet<string>, actorId?: string,
-): Promise<{ cells: Record<string, unknown>; rows: DbRow[]; guards: DatabaseRowTrashRelationGuard[]; writes: D1PreparedStatement[] }> {
-  const properties = data.schema.properties.filter(({ relation }) => relation?.inversePropertyId && !relation.inverseArchiveId);
-  if (!properties.length) return { cells: before, rows: data.rows, guards: [], writes: [] };
-  const targetIds = [...new Set(properties.map(({ relation }) => relation!.databaseId).filter((id) => id !== parent.id))];
-  const workspaceId = parent.workspaceId ?? null;
+export async function readDatabaseRestorePeers(
+  db: D1Database, workspaceId: string | null, targetIds: readonly string[], actorId?: string,
+) {
   const record = new Map<string, RestorePeer>();
   if (targetIds.length) {
     const { results } = await db.prepare(`WITH actor(id) AS (VALUES (?))
@@ -55,6 +51,34 @@ export async function reconcileDatabaseRowTrashRelations(
       .bind(actorId ?? null, workspaceId, JSON.stringify(targetIds)).all<RestorePeer>();
     for (const peer of results) record.set(peer.id, peer);
   }
+  return record;
+}
+
+export function databaseRestorePeerGuard(
+  db: D1Database, workspaceId: string | null, id: string, peer?: RestorePeer, actorId?: string,
+  required?: number, writing = false, target: 'row' | 'tree' = 'row',
+) {
+  const query = `${peer ? 'EXISTS' : 'NOT EXISTS'}(SELECT 1 ${activeDatabase} AND live.id=?
+    ${peer ? "AND live.created_at=? AND body.content=?" : ''}
+    ${required ? `AND (${pagePermissionRankQuery(!writing, 'live.id')})>=?` : ''}
+    ${peer && target === 'tree' ? `AND (${pageArchiveExistsSql('live.id')})=?` : ''}
+    ${writing ? `AND NOT ${pageArchiveExistsSql('live.id')}` : ''})`;
+  const bindings = [workspaceId, id, ...(peer ? [peer.createdAt, peer.content] : []),
+    ...(required ? [...Array<string | undefined>(4).fill(actorId), required] : []),
+    ...(peer && target === 'tree' ? [peer.archived] : [])];
+  return databaseRestoreGuard(db, query, bindings, target);
+}
+
+/** Live peers own the current membership. An absent peer row can still return from Trash later. */
+export async function reconcileDatabaseRowTrashRelations(
+  db: D1Database, parent: Page, data: DbData, rowId: string, before: Record<string, unknown>,
+  dormantAtDeletion: ReadonlySet<string>, actorId?: string,
+): Promise<{ cells: Record<string, unknown>; rows: DbRow[]; guards: DatabaseRowTrashRelationGuard[]; writes: D1PreparedStatement[] }> {
+  const properties = data.schema.properties.filter(({ relation }) => relation?.inversePropertyId && !relation.inverseArchiveId);
+  if (!properties.length) return { cells: before, rows: data.rows, guards: [], writes: [] };
+  const targetIds = [...new Set(properties.map(({ relation }) => relation!.databaseId).filter((id) => id !== parent.id))];
+  const workspaceId = parent.workspaceId ?? null;
+  const record = await readDatabaseRestorePeers(db, workspaceId, targetIds, actorId);
   const datasets = new Map<string, DbData | undefined>([[parent.id, data]]);
   const access = new Map<string, number>();
   const edits = new Map<string, Map<string, DbRow>>();
@@ -119,23 +143,13 @@ export async function reconcileDatabaseRowTrashRelations(
     }
     cells[id] = reconciled;
   }
-  const guards = targetIds.map((id): DatabaseRowTrashRelationGuard => {
-    const peer = record.get(id);
-    const required = access.get(id);
-    const writing = edits.has(id);
-    const query = `${peer ? 'EXISTS' : 'NOT EXISTS'}(SELECT 1 ${activeDatabase} AND live.id=?
-      ${peer ? "AND live.created_at=? AND body.content=?" : ''}
-      ${required ? `AND (${pagePermissionRankQuery(!writing, 'live.id')})>=?` : ''}
-      ${writing ? `AND NOT ${pageArchiveExistsSql('live.id')}` : ''})`;
-    const bindings = [workspaceId, id, ...(peer ? [peer.createdAt, peer.content] : []),
-      ...(required ? [...Array<string | undefined>(4).fill(actorId), required] : [])];
-    return guarded(db, query, bindings);
-  });
+  const guards = targetIds.map((id) => databaseRestorePeerGuard(db, workspaceId, id, record.get(id), actorId,
+    access.get(id), edits.has(id)));
   const writes: D1PreparedStatement[] = [];
   for (const [id, changed] of edits) {
     const pages = [...new Set([...changed.values()].flatMap(({ pageId }) => pageId ?? []))];
     if (pages.length) {
-      const rows = guarded(db, `NOT EXISTS(
+      const rows = databaseRestoreGuard(db, `NOT EXISTS(
       SELECT 1 FROM json_each(?) wanted WHERE NOT EXISTS (
         SELECT 1 FROM pages_meta row_page WHERE row_page.id=wanted.value AND row_page.parent_id=?
           AND row_page.workspace_id IS ? AND row_page.type='doc' AND NULLIF(row_page.wrapped_key,'') IS NULL
