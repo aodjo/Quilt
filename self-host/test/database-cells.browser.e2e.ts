@@ -271,15 +271,14 @@ try {
   assert.equal(pageBounds.headingOffset, 0, 'Heading and table must share the same left edge');
   const geometry = await current
     .locator('.qdb-table tbody tr[data-row-id="single"]')
-    .evaluate((element) =>
-      [...element.querySelectorAll('td')].map((cell) => ({
-        width: cell.getBoundingClientRect().width,
-        className: cell.className,
-      })),
-    );
-  assert.ok(Math.abs(geometry[0].width - 280) < 2, `Title must be 280px, got ${geometry[0].width}`);
-  assert.ok(Math.abs(geometry[1].width - 40) < 2, `Actions must be 40px, got ${geometry[1].width}`);
-  const titleHeaderIcon = current.locator('.qdb-property-row th').first().locator('.qdb-property-icon');
+    .evaluate((element) => ({
+      title: element.querySelector('td[data-property-id="title"]')!.getBoundingClientRect().width,
+      action: element.querySelector('td.qdb-action-column')!.getBoundingClientRect().width,
+      spacer: element.querySelector('td.qdb-table-spacer')!.getBoundingClientRect().width,
+    }));
+  assert.ok(Math.abs(geometry.title - 280) < 2, `Title must be 280px, got ${geometry.title}`);
+  assert.ok(Math.abs(geometry.action - 40) < 2, `Actions must be 40px, got ${geometry.action}`);
+  const titleHeaderIcon = current.locator('.qdb-property-row th[scope="col"]').first().locator('.qdb-property-icon');
   const titlePageIcon = cell('single', 'title').locator('.qdb-cell-page-icon');
   const assertTitleIconsAligned = async () => {
     const header = await titleHeaderIcon.boundingBox();
@@ -296,8 +295,8 @@ try {
   await singleRowCheck.click();
   await current.locator('.qdb-page-heading').hover();
   assert.ok(
-    geometry[2].width > 400,
-    `Trailing spacer must absorb the content width, got ${geometry[2].width}`,
+    geometry.spacer > 400,
+    `Trailing spacer must absorb the content width, got ${geometry.spacer}`,
   );
   assert.equal(
     await current.locator('.qdb-table tbody').locator('input,textarea,select').count(),
@@ -3677,7 +3676,10 @@ try {
   await settings.getByRole('button', { name: t('dbx.save'), exact: true }).click();
   await settings.waitFor({ state: 'hidden' });
   await settled();
-  const titleCalculate = current.locator('tfoot td').first().getByRole('button');
+  const calculate = (name: string) => current.locator('tfoot').getByRole('button', {
+    name: t('dbx.calculateProperty', { name }), exact: true,
+  });
+  const titleCalculate = calculate('제목');
   await titleCalculate.hover();
   await titleCalculate.click();
   let summary = current.locator('.qdb-summary-menu:popover-open');
@@ -3692,10 +3694,8 @@ try {
     .click();
   await settled();
   assert.equal((await get()).views[0].aggregations?.title, 'count');
-  const amountIndex = (await get()).schema.properties.findIndex(
-    (property) => property.id === 'amount',
-  );
-  await current.locator('tfoot td').nth(amountIndex).getByRole('button').click();
+  const amountCalculate = calculate('금액');
+  await amountCalculate.click();
   summary = current.locator('.qdb-summary-menu:popover-open');
   await summary
     .getByRole('menuitemradio', { name: t('dbx.property.aggregate.sum'), exact: true })
@@ -3709,7 +3709,7 @@ try {
     .getByRole('menuitemradio', { name: t('dbx.noCalculation'), exact: true })
     .click();
   await settled();
-  await current.locator('tfoot td').nth(amountIndex).getByRole('button').click();
+  await amountCalculate.click();
   await current
     .locator('.qdb-summary-menu:popover-open')
     .getByRole('menuitemradio', { name: t('dbx.noCalculation'), exact: true })
