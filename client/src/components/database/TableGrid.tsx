@@ -37,7 +37,7 @@ import { useTableRowSelection } from './useTableRowSelection';
 import { useTableCellSelection, type TableCellPosition as Position } from './useTableCellSelection';
 import { planTableClipboardPaste } from './tableClipboardPaste';
 import { showTableRowDragPreview } from './tableRowDragPreview';
-import { useSidebarDocumentImport, type SidebarDocumentTarget } from './useSidebarDocumentImport';
+import { useSidebarDocumentImport, type SidebarDocumentPlacement, type SidebarDocumentTarget } from './useSidebarDocumentImport';
 import { SubItemToggle } from './SubItemToggle';
 import { RowDiscussionMarker } from './RowDiscussionMarker';
 import type { DatabaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
@@ -317,7 +317,9 @@ export function TableGrid({
   const dismissSidebarDrag = useRef<() => void>(undefined);
   const rowDragEscape = useRef<AbortController>(undefined);
   const [rowDrop, setRowDrop] = useState<
-    { kind: 'row' | 'import'; key: string; side: RowDropSide } | { kind: 'group' | 'sub-item'; key: string }
+    { kind: 'row'; key: string; side: RowDropSide } |
+    { kind: 'import'; key: string; side: RowDropSide | 'inside' } |
+    { kind: 'group' | 'sub-item'; key: string }
   >();
   const [sortedDrop, setSortedDrop] = useState<{ scope: string; rowIds: string[]; beforeId: string | null }>();
   const [clipboardBusy, setClipboardBusy] = useState(false);
@@ -373,8 +375,8 @@ export function TableGrid({
         }))
     : [];
   const grouped = !!groupProperty;
-  const canImport = !readOnly && (!groupProperty || canImportIntoDatabaseGroup(groupProperty));
-  const sidebarImport = useSidebarDocumentImport(databaseId, view.id, canImport ? sidebarDocumentTarget : undefined);
+  const canInsertSidebarPage = !groupProperty || canImportIntoDatabaseGroup(groupProperty);
+  const sidebarImport = useSidebarDocumentImport(databaseId, view.id, readOnly ? undefined : sidebarDocumentTarget);
   const groupsByKey = new Map(sortedGroups.map((group) => [group.key, group]));
   const canChangeGroup = !!onUpdate && !readOnly && !!groupProperty && !derived.has(groupProperty.type) &&
     sortedGroups.length > 1;
@@ -531,6 +533,7 @@ export function TableGrid({
     if (rowDrop?.kind !== 'row' || rowDrop.key !== key || rowDrop.side !== side) setRowDrop({ kind: 'row', key, side });
   };
   const sidebarGroupPosition = (position: LibraryDatabaseDropPosition, groupKey?: string): LibraryDatabaseDropPosition | undefined => {
+    if (!canInsertSidebarPage) return;
     if (!groupProperty) return position;
     const group = groupKey === undefined ? undefined : groupsByKey.get(groupKey);
     if (!group || groupBucketCellValue(groupProperty, group) === undefined) return;
@@ -545,7 +548,7 @@ export function TableGrid({
   };
   const sidebarImportDrop = (
     event: Pick<globalThis.DragEvent, 'type' | 'dataTransfer' | 'preventDefault'>,
-    key: string, position: LibraryDatabaseDropPosition | undefined, side: RowDropSide,
+    key: string, position: SidebarDocumentPlacement | undefined, side: RowDropSide | 'inside',
   ) => {
     const dataTransfer = event.dataTransfer;
     if (!dataTransfer?.types.includes(SIDEBAR_DOCUMENT_DRAG)) return false;
@@ -559,6 +562,10 @@ export function TableGrid({
       setRowDrop(undefined);
       const pageId = dataTransfer.getData(SIDEBAR_DOCUMENT_DRAG);
       if (pageId) {
+        if ('insideRowId' in position) {
+          void sidebarImport.receive(pageId, position);
+          return true;
+        }
         const confirm = !!onReorderRow && (confirmReorderSorts || view.sorts.length > 0);
         const section = position.group ? groupsByKey.get(position.group.key)?.placements ?? [] : placements;
         let beforeId: string | null = null;
@@ -592,6 +599,14 @@ export function TableGrid({
     const indicator = rowDrop?.key === key && (rowDrop.kind === 'import' ||
       (rowDrop.kind === 'row' && draggingRow.current?.scope === reorderScope)) ? rowDrop.side : undefined;
     const handleSidebarDocument = (event: DragEvent<HTMLTableRowElement>, position: RowDropPosition | undefined) => {
+      if (!event.dataTransfer.types.includes(SIDEBAR_DOCUMENT_DRAG)) return false;
+      const propertyCell = event.target instanceof Element ? event.target.closest('td[data-property-id]') : null;
+      if (position && propertyCell?.parentElement === event.currentTarget) {
+        const { top, bottom, height } = event.currentTarget.getBoundingClientRect();
+        const edge = Math.min(8, height / 4);
+        if (event.clientY >= top + edge && event.clientY < bottom - edge)
+          return sidebarImportDrop(event, key, { insideRowId: position.target.row.id }, 'inside');
+      }
       const target = importPosition ?? (position && sidebarGroupPosition(
         { position: position.side, rowId: position.target.row.id }, position.target.groupKey,
       ));
@@ -691,7 +706,7 @@ export function TableGrid({
     if (edge === 'after' && !hasAddRow && last) markRowDrop(last.key, 'after');
     else markRowDrop(tableEdgeKey(group?.key, edge), edge === 'before' ? 'after' : 'before');
   });
-  const canDropOnPage = !readOnly && (!!onReorderRow || !!onReparentRows || !!sidebarImport.receive);
+  const canDropOnPage = !readOnly && (!!onReorderRow || !!onReparentRows || (canInsertSidebarPage && !!sidebarImport.receive));
   useEffect(() => {
     const region = tablePageDropRegion?.current;
     if (!region || !canDropOnPage) return;

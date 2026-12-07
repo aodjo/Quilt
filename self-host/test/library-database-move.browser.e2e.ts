@@ -279,16 +279,43 @@ try {
 
   stage = 'importing a sidebar document before confirming sort removal';
   const sortedDocument = await makePage('정렬된 표에 떨어뜨릴 문서');
+  const tableNestedDocuments = await Promise.all([
+    [titleProperty.id, '표의 제목 셀 가운데로 옮길 문서'],
+    ['quantity', '표의 속성 셀 가운데로 옮길 문서'],
+  ].map(async ([propertyId, name]) => {
+    const document = await makePage(name);
+    const text = `${name}의 원래 본문`;
+    await saveBody(document, text);
+    return { propertyId, document, text };
+  }));
   const sorts = [{ propertyId: titleProperty.id, direction: 'asc' as const }];
   await mutate({ type: 'view.update', id: nativeViewId, patch: { sorts } });
   await page.goto(`${origin}/${target.id}`);
   const sortedRows = page.locator('.qdb-table tr[data-row-id]');
   await sortedRows.first().waitFor();
+  const removeSorts = page.getByRole('dialog', { name: /정렬/ });
+  stage = 'nesting sidebar documents through the middle of a sorted table row';
+  const beforeTableNesting = await request<DbData>(databaseApi);
+  for (const { propertyId, document, text } of tableNestedDocuments) {
+    const nestedMove = await dragDocumentTo(document, rowAt(nativeInserted.rowId).locator(`td[data-property-id="${propertyId}"]`));
+    assert.deepEqual(nestedMove.request().postDataJSON(), {
+      ids: [document.id],
+      destination: { kind: 'page', pageId: nativeInserted.pageId },
+      rowDestination: { databaseId: target.id, rowId: nativeInserted.rowId },
+    });
+    assert.equal((await readBody(document, text)).parentId, nativeInserted.pageId);
+  }
+  const afterTableNesting = await request<DbData>(databaseApi);
+  assert.deepEqual(afterTableNesting.views, beforeTableNesting.views);
+  assert.deepEqual(afterTableNesting.rows, beforeTableNesting.rows);
+  assert.equal(await removeSorts.count(), 0);
+  console.log('Verified table cell centers nest original pages without changing rows, order, or sorts.');
+
+  stage = 'importing a sidebar document before confirming sort removal';
   const lastSortedRow = await sortedRows.last().getAttribute('data-row-id');
   assert.ok(lastSortedRow);
   const sortedMove = await dragDocument(sortedDocument, lastSortedRow, 'after');
   const { record: sortedInserted } = await verifyRow(await sortedMove.json() as LibraryMoveResult, sortedDocument);
-  const removeSorts = page.getByRole('dialog', { name: /정렬/ });
   await removeSorts.waitFor();
   assert.deepEqual((await request<DbData>(databaseApi)).views[0].sorts, sorts);
   await removeSorts.getByRole('button', { name: '제거', exact: true }).click();
