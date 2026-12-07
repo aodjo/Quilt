@@ -5,10 +5,11 @@ const previewCells = (row: HTMLTableRowElement) =>
 
 export function showTableRowDragPreview(
   event: ReactDragEvent<HTMLButtonElement>,
-  source: HTMLTableRowElement,
-  otherRows: HTMLTableRowElement[],
+  handleRow: HTMLTableRowElement,
+  rows: HTMLTableRowElement[],
 ) {
-  const document = source.ownerDocument;
+  if (!rows.length) return;
+  const document = handleRow.ownerDocument;
   const overlay = document.createElement('div');
   overlay.className = 'qdb-table-row-drag-overlay';
   overlay.inert = true;
@@ -21,7 +22,7 @@ export function showTableRowDragPreview(
   table.prepend(columns);
 
   let width = 0;
-  for (const cell of previewCells(source)) {
+  for (const cell of previewCells(handleRow)) {
     const column = document.createElement('col');
     const cellWidth = cell.getBoundingClientRect().width;
     column.style.width = `${cellWidth}px`;
@@ -30,12 +31,13 @@ export function showTableRowDragPreview(
   }
   table.style.width = `${width}px`;
 
-  // Keep the grabbed row next to the pointer, then show the remaining rows in table order.
+  // Anchor the last row at the pointer so a long selection extends upward.
   let height = 0;
-  for (const row of [source, ...otherRows]) {
-    if (height >= document.documentElement.clientHeight) break;
+  const maxHeight = document.documentElement.clientHeight;
+  for (let index = rows.length - 1; index >= 0 && height < maxHeight; index--) {
+    const row = rows[index];
     height += row.getBoundingClientRect().height;
-    const preview = body.insertRow();
+    const preview = body.insertRow(0);
     preview.dataset.tableDragPreviewRow = row.dataset.rowId ?? '';
     for (const cell of previewCells(row)) {
       const clone = cell.cloneNode(true) as HTMLTableCellElement;
@@ -56,8 +58,8 @@ export function showTableRowDragPreview(
   document.body.append(overlay);
   event.dataTransfer.setDragImage(transparentImage, 0, 0);
 
-  const offsetX = event.clientX - source.cells[0].getBoundingClientRect().left;
-  const offsetY = event.clientY - source.getBoundingClientRect().top;
+  const offsetX = event.clientX - handleRow.cells[0].getBoundingClientRect().left;
+  const offsetY = event.clientY - handleRow.getBoundingClientRect().top + (body.rows[body.rows.length - 1]?.offsetTop ?? 0);
   const move = ({ clientX, clientY }: { clientX: number; clientY: number }) => {
     overlay.hidden = false;
     table.style.transform = `translate3d(${clientX - offsetX}px, ${clientY - offsetY}px, 0)`;

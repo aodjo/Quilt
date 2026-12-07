@@ -11316,14 +11316,28 @@ try {
   await groupRowSelection(mainTable, moveAlpha).check();
   await startTableRowDrag(mainTable, moveCharlie);
   assert.deepEqual(await dragPreview.locator('[data-table-drag-preview-row]').evaluateAll((rows) =>
-    rows.map((row) => row.getAttribute('data-table-drag-preview-row'))), [moveCharlie, moveAlpha]);
+    rows.map((row) => row.getAttribute('data-table-drag-preview-row'))), [moveAlpha, moveCharlie]);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await dragPreview.waitFor({ state: 'detached' });
+
+  stage = 'dragging only the selected rows from an unselected table handle';
+  await startTableRowDrag(mainTable, moveBravo);
+  assert.deepEqual(await dragPreview.locator('[data-table-drag-preview-row]').evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute('data-table-drag-preview-row'))), [moveAlpha, moveCharlie]);
+  assert.equal(await groupRowSelection(mainTable, moveBravo).getAttribute('aria-checked'), 'false');
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await dragPreview.waitFor({ state: 'detached' });
   const multiTableOrder = page.waitForResponse((response) => response.url().endsWith(`${groupMoveApi}/mutate`) &&
     response.request().postDataJSON()?.type === 'view.row.move');
-  await dropTableRowAtEdge(workingTableGroup(mainTable), moveCharlie, 'first');
-  assert.equal((await multiTableOrder).status(), 200);
+  await dropTableRowAtEdge(workingTableGroup(mainTable), moveBravo, 'first');
+  const multiOrderResponse = await multiTableOrder;
+  assert.equal(multiOrderResponse.status(), 200);
+  assert.deepEqual(multiOrderResponse.request().postDataJSON().rowIds, [moveAlpha, moveCharlie]);
+  assert.equal(await groupRowSelection(mainTable, moveBravo).getAttribute('aria-checked'), 'false');
+  assert.equal(await groupRowSelection(mainTable, moveAlpha).getAttribute('aria-checked'), 'true');
+  assert.equal(await groupRowSelection(mainTable, moveCharlie).getAttribute('aria-checked'), 'true');
   await page.reload();
   await workingTableGroup(mainTable).locator(`tr[data-row-id="${moveDelta}"]`).waitFor();
   assert.deepEqual(await tableRowIds(workingTableGroup(mainTable)), [moveAlpha, moveCharlie, moveBravo, moveDelta]);

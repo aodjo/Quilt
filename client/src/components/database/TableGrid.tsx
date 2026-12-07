@@ -533,27 +533,29 @@ export function TableGrid({
     }, edge === 'before' ? 'after' : 'before');
   const dragHandle = (placement: RowPlacement): TableRowDragHandle => ({
     onDragStart: (event) => {
-      const selected = selection.ids.size > 0;
-      const moving = new Map([[placement.row.id, placement]]);
-      if (selected) {
+      const moving = new Map<string, RowPlacement>();
+      if (selection.ids.size) {
         for (const candidate of placements) {
-          if (candidate.row.id === placement.row.id || !selection.ids.has(candidate.row.id)) continue;
+          if (!selection.ids.has(candidate.row.id)) continue;
           if (!moving.has(candidate.row.id) || candidate.groupKey === placement.groupKey) moving.set(candidate.row.id, candidate);
         }
-        if (!selection.ids.has(placement.row.id)) selection.toggleRow(placement, false);
       }
+      const selected = moving.size > 0;
+      const source = moving.get(placement.row.id) ?? moving.values().next().value ?? placement;
+      if (!selected) moving.set(source.row.id, source);
       const movingKeys = new Set([...moving.values()].map(({ key }) => key));
-      draggingRow.current = { scope: reorderScope, key: placement.key, keys: [...movingKeys], selected };
+      draggingRow.current = { scope: reorderScope, key: source.key, keys: [...movingKeys], selected };
       event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData(TABLE_ROW_DRAG, placement.key);
-      const row = event.currentTarget.closest<HTMLTableRowElement>('tr[data-row-id]');
-      if (row) {
-        const otherRows = placements.flatMap(({ key }) => {
-          if (key === placement.key || !movingKeys.has(key)) return [];
+      event.dataTransfer.setData(TABLE_ROW_DRAG, source.key);
+      const handleRow = event.currentTarget.closest<HTMLTableRowElement>('tr[data-row-id]');
+      if (handleRow) {
+        const previewRows = selected ? placements.flatMap(({ key }) => {
+          if (!movingKeys.has(key)) return [];
+          if (key === placement.key) return handleRow;
           return cells.current.get(key)?.values().next().value?.closest<HTMLTableRowElement>('tr[data-row-id]') ?? [];
-        });
+        }) : [handleRow];
         dismissRowDragPreview.current?.();
-        dismissRowDragPreview.current = showTableRowDragPreview(event, row, otherRows);
+        dismissRowDragPreview.current = showTableRowDragPreview(event, handleRow, previewRows);
       }
     },
     onDragEnd: clearRowDrag,
