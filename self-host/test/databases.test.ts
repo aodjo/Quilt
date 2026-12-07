@@ -5589,11 +5589,19 @@ test('a table-edge row move and its history keep the exact named anchor', async 
     assert.ok(arrival && undoId);
     const ids = async () => (await read()).rows.map(({ id }) => id);
     const sorted = async () => (await read()).views.find(({ id }) => id === 'sorted')!;
+    const afterMove = await read();
+    const movedOrder = afterMove.views.find(({ id }) => id === 'sorted')?.rowOrder;
     assert.deepEqual(await ids(), ['leading', arrival.rowId, 'anchor', 'trailing']);
-    assert.deepEqual((await sorted()).rowOrder, await ids());
+    assert.deepEqual(movedOrder, await ids());
     assert.deepEqual((await sorted()).sorts, sorts);
     assert.equal((await read()).views[0]?.rowOrder, undefined);
     await add('unrelated');
+    const beforeStaleClear = await read();
+    const staleClear = await f.req('owner', endpoint + '/mutate', 'POST', {
+      type: 'view.row.order', id: 'sorted', rowOrder: movedOrder, expectedSorts: sorts, expectedRevision: afterMove.revision,
+    });
+    assert.equal(staleClear.status, 409, await staleClear.clone().text());
+    assert.deepEqual(await read(), beforeStaleClear);
     const undone = await transfer({ undoId }, '/undo');
     assert.equal(undone.status, 200, await undone.clone().text());
     assert.deepEqual(await ids(), ['leading', 'anchor', 'trailing', 'unrelated']);
