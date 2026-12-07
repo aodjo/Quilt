@@ -62,7 +62,7 @@ async function readPlacement(
   const saved = linked ? JSON.parse(linked.viewJson) as DbView : target.data.views.find(({ id }) => id === request.viewId);
   if (!saved || saved.id !== request.viewId || saved.type !== 'table') return;
   const view = linked ? linkedViewForCurrentSchema(saved, target.data) : saved;
-  if (view.sorts.length || view.filters.length || view.chartSlices?.length ||
+  if ((request.position === 'last' && view.sorts.length) || view.filters.length || view.chartSlices?.length ||
     view.groupBy || view.subGroupBy || view.subItemsFilter === 'children') return;
 
   const linkedGuard = linked && libraryDatabaseLinkedPlacementGuard(actorId, workspaceId, target.page.id, view.id, linked);

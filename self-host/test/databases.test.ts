@@ -5569,13 +5569,16 @@ test('a table-edge row move and its history keep the exact named anchor', async 
     for (const id of ['leading', 'anchor', 'trailing']) await add(id);
     await f.addRow('moving');
     const nativeView = (await read()).views[0]!;
-    await save({ type: 'view.add', view: { ...nativeView, id: 'sorted', sorts: [{ propertyId: 'title', direction: 'asc' }] } });
-    const placement = { viewId: nativeView.id, rowId: 'anchor', position: 'before' };
+    const sorts = [{ propertyId: 'title', direction: 'asc' }] as const;
+    await save({ type: 'view.add', view: { ...nativeView, id: 'sorted', sorts: [...sorts] } });
+    await save({ type: 'view.add', view: { ...nativeView, id: 'filtered',
+      filters: [{ id: 'title-set', propertyId: 'title', operator: 'is_not_empty' }] } });
+    const placement = { viewId: 'sorted', rowId: 'anchor', position: 'before' };
     const args = { rowIds: ['moving'], destination: { kind: 'database', databaseId: destination.id }, placement };
     const transfer = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
       { 'X-Workspace-Id': f.workspace.id });
-    const sorted = await transfer({ ...args, placement: { ...placement, viewId: 'sorted' } });
-    assert.equal(sorted.status, 404, await sorted.clone().text());
+    const filtered = await transfer({ ...args, placement: { ...placement, viewId: 'filtered' } });
+    assert.equal(filtered.status, 404, await filtered.clone().text());
     const malformed = await transfer({ ...args, insertAtStart: true });
     assert.equal(malformed.status, 400, await malformed.clone().text());
     assert.deepEqual((await f.get()).rows.map(({ id }) => id), ['moving']);
@@ -5585,20 +5588,36 @@ test('a table-edge row move and its history keep the exact named anchor', async 
     const { rows: [arrival], undoId } = await moved.json() as { rows: Array<{ rowId: string; pageId: string }>; undoId: string };
     assert.ok(arrival && undoId);
     const ids = async () => (await read()).rows.map(({ id }) => id);
+    const sorted = async () => (await read()).views.find(({ id }) => id === 'sorted')!;
     assert.deepEqual(await ids(), ['leading', arrival.rowId, 'anchor', 'trailing']);
-    assert.deepEqual((await read()).views[0]?.rowOrder, await ids());
+    assert.deepEqual((await sorted()).rowOrder, await ids());
+    assert.deepEqual((await sorted()).sorts, sorts);
+    assert.equal((await read()).views[0]?.rowOrder, undefined);
     await add('unrelated');
     const undone = await transfer({ undoId }, '/undo');
     assert.equal(undone.status, 200, await undone.clone().text());
     assert.deepEqual(await ids(), ['leading', 'anchor', 'trailing', 'unrelated']);
-    assert.equal((await read()).views[0]?.rowOrder, undefined);
+    assert.equal((await sorted()).rowOrder, undefined);
+    assert.deepEqual((await sorted()).sorts, sorts);
     assert.equal((await f.get()).rows[0]?.pageId, arrival.pageId);
     const { redoId } = await undone.json() as { redoId: string };
     assert.ok(redoId);
 
+    const redone = await transfer({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    const { rows: [replayed], undoId: replayUndoId } = await redone.json() as {
+      rows: Array<{ rowId: string; pageId: string }>; undoId: string;
+    };
+    assert.deepEqual(replayed, arrival);
+    assert.deepEqual((await sorted()).rowOrder, ['leading', arrival.rowId, 'anchor', 'trailing', 'unrelated']);
+    assert.deepEqual((await sorted()).sorts, sorts);
+    const replayUndone = await transfer({ undoId: replayUndoId }, '/undo');
+    assert.equal(replayUndone.status, 200, await replayUndone.clone().text());
+    const { redoId: staleRedoId } = await replayUndone.json() as { redoId: string };
+
     await save({ type: 'row.delete', id: 'anchor' });
     await add('anchor', '2020-01-02T00:00:00.000Z');
-    const stale = await transfer({ redoId }, '/redo');
+    const stale = await transfer({ redoId: staleRedoId }, '/redo');
     assert.equal(stale.status, 409, await stale.clone().text());
     assert.deepEqual(await ids(), ['leading', 'trailing', 'unrelated', 'anchor']);
     assert.equal((await f.get()).rows[0]?.pageId, arrival.pageId);
@@ -5628,6 +5647,12 @@ test('linked table-edge moves roll back when the linked view changes before its 
     const linkedPath = `/api/database/linked/${viewId}`;
     const attached = await f.req('owner', `${f.endpoint}/linked-sources`, 'POST', { id: viewId, sourceId: destination.id });
     assert.equal(attached.status, 200, await attached.clone().text());
+    const sorts = [{ propertyId: 'title', direction: 'desc' }];
+    const linkedSnapshot = await (await f.req('owner', linkedPath)).json() as { data: DbData; viewRevision: string };
+    const configure = await f.req('owner', linkedPath, 'PATCH', {
+      viewRevision: linkedSnapshot.viewRevision, view: { ...linkedSnapshot.data.views[0]!, sorts },
+    });
+    assert.equal(configure.status, 200, await configure.clone().text());
     await f.addRow('moving');
     const transfer = () => f.req('owner', f.endpoint + '/rows/move', 'POST', {
       rowIds: ['moving'], destination: { kind: 'database', databaseId: destination.id },
@@ -5669,6 +5694,7 @@ test('linked table-edge moves roll back when the linked view changes before its 
     };
     assert.equal((await linked()).name, 'Concurrent name');
     assert.deepEqual((await linked()).rowOrder, ['anchor', arrival.rowId, 'retained']);
+    assert.deepEqual((await linked()).sorts, sorts);
     assert.deepEqual((await data()).rows.map(({ id }) => id), ['anchor', 'retained', arrival.rowId]);
     assert.equal((await data()).views[0]?.rowOrder, undefined);
     const undone = await f.req('owner', f.endpoint + '/rows/move/undo', 'POST', { undoId },
@@ -5676,6 +5702,7 @@ test('linked table-edge moves roll back when the linked view changes before its 
     assert.equal(undone.status, 200, await undone.clone().text());
     assert.equal((await linked()).rowOrder, undefined);
     assert.equal((await linked()).name, 'Concurrent name');
+    assert.deepEqual((await linked()).sorts, sorts);
   } finally {
     f.db.batch = batch;
     await f.close();
@@ -5697,11 +5724,14 @@ test('an empty table drop is atomic against its first concurrent row', async () 
     const transfer = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body, headers);
     await f.addRow('empty-first');
     await f.addRow('empty-second');
-    const viewId = (await read()).views[0]!.id;
+    const view = (await read()).views[0]!;
     const args = {
       rowIds: ['empty-first', 'empty-second'], destination: { kind: 'database', databaseId: target.id },
-      placement: { viewId, position: 'last' },
+      placement: { viewId: view.id, position: 'last' },
     };
+    await save({ type: 'view.add', view: { ...view, id: 'empty-sorted', sorts: [{ propertyId: 'title', direction: 'asc' }] } });
+    const sortedEmpty = await transfer({ ...args, placement: { ...args.placement, viewId: 'empty-sorted' } });
+    assert.equal(sortedEmpty.status, 404, await sortedEmpty.clone().text());
     const stamp = new Date().toISOString();
     const concurrent = { id: 'concurrent', cells: { title: 'Concurrent first item' }, createdAt: stamp, updatedAt: stamp };
     let intercepted = false;
