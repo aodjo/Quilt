@@ -1,15 +1,18 @@
 import {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent,
   type PointerEvent,
   type ReactNode,
 } from 'react';
 import { ChevronLeft, ChevronRight, List, MoveRight } from 'lucide-react';
 import type { DbData, DbProperty, DbRow, DbValue, DbView, DbViewAggregation } from '../../lib/api';
 import { rowValue, viewDateProperty } from '../../lib/databaseView';
+import { SIDEBAR_DOCUMENT_DRAG } from '../../lib/databaseRowSidebarDrag';
 import type { DatabaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import type { SubItemOutline } from '../../lib/databaseSubItems';
 import {
@@ -19,6 +22,8 @@ import {
   type GroupBucket,
 } from '../../lib/databaseGrouping';
 import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
+import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-grouping';
+import type { LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
 import { timelineColumns, timelineColumnWidth } from '../../../../worker/src/lib/database-timeline';
 import { useI18n } from '../../i18n';
 import {
@@ -31,6 +36,7 @@ import {
 import { TimelineDependencyEdges } from './TimelineDependencyEdges';
 import { useTimelineDependencies, type DependencyChange } from './useTimelineDependencies';
 import type { DatabaseRowDiscussions } from './rowDiscussions';
+import { useSidebarDocumentImport, type SidebarDocumentTarget } from './useSidebarDocumentImport';
 import './timeline.css';
 
 const HOUR = 3600000;
@@ -118,6 +124,8 @@ function timelineWindow(anchor: number, scale: Scale) {
 }
 
 interface Props {
+  databaseId?: string;
+  sidebarDocumentTarget?: SidebarDocumentTarget;
   data: DbData;
   view: DbView;
   rows: DbRow[];
@@ -140,6 +148,8 @@ interface Props {
 }
 
 export function TimelineGrid({
+  databaseId,
+  sidebarDocumentTarget,
   data,
   view,
   rows,
@@ -170,6 +180,15 @@ export function TimelineGrid({
   const [extraRows, setExtraRows] = useState({ limit: 0, extra: 0 });
   const [collapsedGroups, setCollapsedGroups] = useState<{ scope: string; keys: Set<string> }>();
   const [dropTarget, setDropTarget] = useState<TimelineDrop>();
+  const [documentDrop, setDocumentDrop] = useState<string>();
+  const sidebarImport = useSidebarDocumentImport(databaseId, view.id, sidebarDocumentTarget);
+  const canReceiveDocument = !!sidebarImport.receive;
+  useEffect(() => {
+    if (!canReceiveDocument) return;
+    const clear = () => setDocumentDrop(undefined);
+    document.addEventListener('dragend', clear);
+    return () => document.removeEventListener('dragend', clear);
+  }, [canReceiveDocument]);
   const [activePlacementId, setActivePlacementId] = useState<string>();
   const [viewport, setViewport] = useState<{ left: number; right: number; width: number }>();
   const [draft, setDraft] = useState<{ placementId: string; start: string; end: string }>();
@@ -371,6 +390,39 @@ export function TimelineGrid({
   const displayedCount = grouping ? loadedRowIds.size : displayedPlacements.length;
   const expandedRowCount = grouping ? expandedRowIds.size : available.length;
   const byPlacement = new Map(displayedPlacements.map((line) => [line.placementId, line]));
+  const receiveSidebarDocument = (event: DragEvent<HTMLDivElement>) => {
+    const { receive } = sidebarImport;
+    if (!receive || !startProperty || !event.dataTransfer.types.includes(SIDEBAR_DOCUMENT_DRAG)) return;
+    const target = event.target instanceof HTMLElement ? event.target : undefined;
+    const isBlankTrack = target?.classList.contains('qdb-timeline-track');
+    const isBlankGroup = target?.classList.contains('qdb-timeline-group');
+    const placement = isBlankTrack ? byPlacement.get(target?.parentElement?.dataset.placementId ?? '') : undefined;
+    const groupKey = isBlankGroup ? target?.dataset.groupKey : placement?.groupKey;
+    const group = groupKey === undefined ? undefined : writableGroups.get(groupKey);
+    const property = grouping?.property;
+    if ((!placement && !isBlankGroup) || (property && (!group || !canImportIntoDatabaseGroup(property) ||
+      ((property.id === startProperty.id || property.id === endProperty?.id) && group.value !== null)))) {
+      if (documentDrop) setDocumentDrop(undefined);
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'move';
+    if (event.type === 'dragover') {
+      const key = placement?.placementId ?? `group:${groupKey}`;
+      if (documentDrop !== key) setDocumentDrop(key);
+      return;
+    }
+    setDocumentDrop(undefined);
+    const pageId = event.dataTransfer.getData(SIDEBAR_DOCUMENT_DRAG);
+    if (!pageId) return;
+    const position: LibraryDatabaseDropPosition = {
+      ...(placement ? { position: 'after', rowId: placement.row.id } : { position: 'last' }),
+      ...(property && group && { group: { key: group.key, propertyId: property.id } }),
+    };
+    void receive(pageId, position);
+  };
   const groupPropertyId = grouping?.property.id;
   const canReclassify =
     !!onUpdate && !!grouping && grouping.groups.length > 1 && writableGroups.size > 0 &&
@@ -578,6 +630,7 @@ export function TimelineGrid({
         </div>
       )}
       {dependency.error && <p className="qdb-dependency-status" role="alert">{dependency.error}</p>}
+      {sidebarImport.error && <p className="qdb-error" role="alert">{sidebarImport.error}</p>}
       {!startProperty && <p className="qdb-empty">{t('dbx.chooseDateProperty')}</p>}
       {
         <div
@@ -623,7 +676,16 @@ export function TimelineGrid({
                 onAggregate={showRows ? onAggregate : undefined}
               />
             )}
-            <div ref={chart} className="qdb-timeline-chart">
+            <div
+              ref={chart}
+              className="qdb-timeline-chart"
+              onDragOver={receiveSidebarDocument}
+              onDrop={receiveSidebarDocument}
+              onDragLeave={(event) => {
+                if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
+                  setDocumentDrop(undefined);
+              }}
+            >
               <div className="qdb-timeline-axis">
                 {ticks.slice(0, -1).map((tick, index) => (
                   <span
@@ -641,7 +703,7 @@ export function TimelineGrid({
                       key={`group:${position.group.key}`}
                       group={position.group}
                       placeholder={showTable}
-                      dropTarget={groupDrop?.groupKey === position.group.key}
+                      dropTarget={groupDrop?.groupKey === position.group.key || documentDrop === `group:${position.group.key}`}
                     />
                   );
                 const { row, groupKey, placementId, start, end, from, until, plotted, past, upcoming, left, width } = position;
@@ -767,7 +829,7 @@ export function TimelineGrid({
                     data-subitem-depth={outline?.entries.get(row.id)?.depth}
                     data-insert={rowDrop?.placementId === placementId ? rowDrop.side : undefined}
                   >
-                    <div className="qdb-timeline-track">
+                    <div className="qdb-timeline-track" data-document-drop={documentDrop === placementId || undefined}>
                       {!plotted ? (
                         <span
                           className="qdb-timeline-no-date"

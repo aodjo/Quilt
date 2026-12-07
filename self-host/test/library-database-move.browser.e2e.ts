@@ -228,14 +228,14 @@ try {
   assert.equal((await readBody(dragged, draggedText)).parentId, null);
   await page.goto(`${origin}/${target.id}`);
   const rowAt = (id: string) => page.locator(`.qdb-table tr[data-row-id="${id}"]`);
-  const dragDocumentTo = async (document: Page, cell: Locator, position?: 'before' | 'after') => {
+  const dragDocumentTo = async (document: Page, cell: Locator, position?: 'before' | 'after', x = 36) => {
     const source = page.locator(`.sidebar .nav-row-link[href="/${document.id}"]`);
     await cell.waitFor();
     const bounds = await cell.boundingBox();
     assert.ok(bounds);
     const [response] = await Promise.all([
       page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/move' && entry.request().method() === 'POST'),
-      source.dragTo(cell, { targetPosition: { x: 36, y: position === 'before' ? 3 :
+      source.dragTo(cell, { targetPosition: { x, y: position === 'before' ? 3 :
         position === 'after' ? Math.floor(bounds.height) - 3 : bounds.height / 2 } }),
     ]);
     assert.ok(response.ok(), await response.text());
@@ -569,6 +569,75 @@ try {
   const unassignedData = await request<DbData>(groupedApi);
   assert.deepEqual(unassignedData.rows.find(({ id }) => id === unassignedRow?.rowId)?.cells[people.id], []);
   console.log('Verified People group assignments, saved positions, assignment notifications, and unassigned drops after membership changes.');
+
+  stage = 'dropping sidebar documents on blank timeline groups and tracks';
+  const timelineDatabase = await makePage('타임라인에서 문서를 옮길 데이터베이스', { type: 'database' });
+  const timelineApi = `/api/database/${timelineDatabase.id}`;
+  const timelineViewId = 'import-timeline';
+  const timelineAnchorId = 'timeline-anchor-row';
+  const timelineStart = { id: 'timeline-start', name: '타임라인 시작 날짜', type: 'date' as const };
+  const timelineEnd = { id: 'timeline-end', name: '타임라인 종료 날짜', type: 'date' as const };
+  const timelineToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date(now));
+  for (const property of [status, timelineStart, timelineEnd])
+    await request(`${timelineApi}/mutate`, 'POST', { type: 'property.add', property });
+  await request(`${timelineApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: timelineAnchorId, cells: { title: '타임라인 날짜가 있는 행', [status.id]: 'drop-active',
+      [timelineStart.id]: timelineToday, [timelineEnd.id]: timelineToday }, createdAt: now, updatedAt: now,
+  } });
+  await request(`${timelineApi}/mutate`, 'POST', { type: 'view.add', view: {
+    id: timelineViewId, name: '그룹 타임라인', type: 'timeline', filters: [], sorts: [],
+    dateProperty: timelineStart.id, timelineEndProperty: timelineEnd.id, groupBy: status.id, groupSettings,
+  } });
+  const timelineGroupDoc = await makePage('타임라인 빈 그룹에 놓을 문서');
+  const timelineTrackDoc = await makePage('타임라인 빈 트랙에 놓을 문서');
+  await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
+  const timelineChart = page.locator('.qdb-timeline-chart');
+  const timelineTrack = (id: string) => timelineChart.locator(`.qdb-timeline-row[data-row-id="${id}"] .qdb-timeline-track`);
+  const emptyTimelineGroup = timelineChart.locator(`.qdb-timeline-group[data-group-key='${groupKey('drop-ready')}']`);
+  const groupTimelineResponse = await dragDocumentTo(timelineGroupDoc, emptyTimelineGroup);
+  assert.deepEqual(groupTimelineResponse.request().postDataJSON(), {
+    ids: [timelineGroupDoc.id], destination: { kind: 'database', databaseId: timelineDatabase.id },
+    placement: { viewId: timelineViewId, position: 'last', group: { propertyId: status.id, key: groupKey('drop-ready') } },
+  });
+  const timelineGroupRow = ((await groupTimelineResponse.json()) as LibraryMoveResult).rows?.[0];
+  assert.equal(timelineGroupRow?.pageId, timelineGroupDoc.id);
+  assert.ok(timelineGroupRow);
+  await timelineTrack(timelineGroupRow.rowId).getByText('날짜 없음', { exact: true }).waitFor();
+
+  const bar = timelineTrack(timelineAnchorId).locator('.qdb-timeline-bar');
+  await bar.waitFor();
+  const sidebarType = 'application/x-quilt-sidebar-document';
+  const acceptedByBar = await bar.evaluate((element, type) => {
+    const transfer = new DataTransfer();
+    transfer.setData(type, 'blocked-document');
+    return !element.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  }, sidebarType);
+  assert.equal(acceptedByBar, false);
+  const track = timelineTrack(timelineAnchorId);
+  const [trackBounds, barBounds] = await Promise.all([track.boundingBox(), bar.boundingBox()]);
+  assert.ok(trackBounds && barBounds);
+  const blankX = barBounds.x + barBounds.width + 16 < trackBounds.x + trackBounds.width
+    ? barBounds.x + barBounds.width - trackBounds.x + 16 : 16;
+  const trackTimelineResponse = await dragDocumentTo(timelineTrackDoc, track, undefined, blankX);
+  assert.deepEqual(trackTimelineResponse.request().postDataJSON(), {
+    ids: [timelineTrackDoc.id], destination: { kind: 'database', databaseId: timelineDatabase.id },
+    placement: { viewId: timelineViewId, position: 'after', rowId: timelineAnchorId,
+      group: { propertyId: status.id, key: groupKey('drop-active') } },
+  });
+  const timelineTrackRow = ((await trackTimelineResponse.json()) as LibraryMoveResult).rows?.[0];
+  assert.equal(timelineTrackRow?.pageId, timelineTrackDoc.id);
+  assert.ok(timelineTrackRow);
+  await page.reload();
+  await timelineTrack(timelineTrackRow.rowId).getByText('날짜 없음', { exact: true }).waitFor();
+  const savedTimeline = await request<DbData>(timelineApi);
+  for (const [rowId, assignedStatus] of [[timelineGroupRow.rowId, 'drop-ready'], [timelineTrackRow.rowId, 'drop-active']]) {
+    const cells = savedTimeline.rows.find((row) => row.id === rowId)?.cells;
+    assert.equal(cells?.[status.id], assignedStatus);
+    assert.equal(cells?.[timelineStart.id] ?? null, null);
+    assert.equal(cells?.[timelineEnd.id] ?? null, null);
+  }
+  assert.equal(await bar.getAttribute('data-start'), timelineToday);
+  console.log('Verified blank timeline imports preserve the original page, assign the target group, and leave dates empty.');
 
   stage = 'dropping sidebar documents at grouped list row edges';
   const listDatabase = await makePage('목록에서 문서를 옮길 데이터베이스', { type: 'database' });

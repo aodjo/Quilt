@@ -647,6 +647,8 @@ export function DatabaseSurface({
   if (view.type === 'timeline') {
     return (
       <TimelineGrid
+        databaseId={databaseId}
+        sidebarDocumentTarget={readOnly ? undefined : sidebarDocumentTarget}
         data={displayData}
         view={view}
         rows={rows}

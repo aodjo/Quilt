@@ -6,6 +6,7 @@ import {
   databaseGroupMultiMode, databaseGroupToday, getGroupProperty,
 } from '../lib/database-grouping';
 import { databaseRowValue } from '../lib/database-chart';
+import { DATABASE_DATE_TYPES } from '../lib/database-date';
 import { supportsNestedSubItems, type DbData, type DbGroupSettings, type DbProperty, type DbRow, type DbValue, type DbView } from '../lib/database-types';
 import type { LibraryDatabaseDropGroup, LibraryDatabasePlacement } from '../lib/library-move-types';
 import { retiredPrimarySourceSql } from './database-owned-sources';
@@ -130,7 +131,7 @@ export function planLibraryDatabasePlacement(
   data: DbData, added: DbRow[], placement: LibraryDatabasePlacement, view: DbView, stamp: number,
   availableGroupValues: ReadonlyMap<string, ReadonlySet<string>>,
 ) {
-  if (view.type !== 'table' && view.type !== 'board' && view.type !== 'list') return;
+  if (view.type !== 'table' && view.type !== 'board' && view.type !== 'list' && view.type !== 'timeline') return;
   const anchor = 'rowId' in placement ? data.rows.find(({ id }) => id === placement.rowId) : undefined;
   if ('rowId' in placement && !anchor) return;
   const groups = [];
@@ -145,6 +146,11 @@ export function planLibraryDatabasePlacement(
     if (!group) return;
     groups.push(group);
     Object.assign(cells, group.cells);
+  }
+  if (view.type === 'timeline') {
+    const startId = view.dateProperty ?? data.schema.properties.find(({ type }) =>
+      DATABASE_DATE_TYPES.some((dateType) => type === dateType))?.id;
+    if (!startId || cells[startId] != null || (view.timelineEndProperty && cells[view.timelineEndProperty] != null)) return;
   }
   const parentRowId = data.subItemsEnabled && supportsNestedSubItems(view.type) && view.subItemsDisplay !== 'flat' ? anchor?.parentRowId : undefined;
   const incoming = groups.length || parentRowId ? added.map((row) => ({
