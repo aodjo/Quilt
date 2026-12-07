@@ -1389,6 +1389,9 @@ function DatabasePanel({
         key={`${view.id}:${archivedOnly}`}
         databaseId={pageId}
         tablePageDropRegion={embedded ? undefined : databaseSection}
+        sidebarDocumentTarget={canConfigure && !publicLink && !archivedOnly && !rowRelationScope ? {
+          beforeMove: async () => (await (flushRow.current?.() ?? true)) && !pending.current.length && !failed.current.length,
+        } : undefined}
         publicLink={publicLink}
         commentUser={publicCommentUser}
         activeRowId={rowId}

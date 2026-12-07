@@ -557,6 +557,9 @@ export function LinkedDatabaseBlock({
       <DatabaseSurface
         databaseId={loadedSourceId}
         tablePageDropRegion={tablePageDropRegion}
+        sidebarDocumentTarget={canConfigure && canEdit ? {
+          linked: true, beforeMove: async () => !history.busy && (await (flushRow.current?.() ?? true)),
+        } : undefined}
         activeRowId={currentRow?.id}
         data={data}
         view={selectedView}

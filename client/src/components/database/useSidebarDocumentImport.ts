@@ -1,0 +1,47 @@
+import { useRef, useState } from 'react';
+import type { LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
+import { useAppContext } from '../../App';
+import { useI18n } from '../../i18n';
+import * as api from '../../lib/api';
+import { notifyDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
+import { useOptionalWorkspaces } from '../../workspaces';
+import { useDatabaseActionHistory } from './useDatabaseActionHistory';
+
+export interface SidebarDocumentTarget {
+  linked?: true;
+  beforeMove: () => boolean | Promise<boolean>;
+}
+
+export function useSidebarDocumentImport(databaseId: string | undefined, viewId: string, target?: SidebarDocumentTarget) {
+  const workspace = useOptionalWorkspaces()?.active;
+  const { refreshPages } = useAppContext();
+  const { t } = useI18n();
+  const history = useDatabaseActionHistory();
+  const inFlight = useRef(false);
+  const scope = `${workspace?.id}:${databaseId}:${viewId}`;
+  const [failure, setFailure] = useState<{ scope: string; message: string }>();
+  const receive = !databaseId || !workspace || workspace.role === 'guest' || !target ? undefined :
+    async (pageId: string, position: LibraryDatabaseDropPosition) => {
+      if (inFlight.current || api.getWorkspaceId() !== workspace.id) return;
+      inFlight.current = true;
+      setFailure(undefined);
+      try {
+        await history.writeBarrier();
+        if (!await target.beforeMove() || api.getWorkspaceId() !== workspace.id)
+          throw new Error(t('page.actions.moveWaitForSave'));
+        const write = api.moveLibraryPages(workspace.id, [pageId], { kind: 'database', databaseId },
+          { ...position, viewId, linked: target.linked });
+        history.trackWrite(write);
+        const result = await write;
+        if (api.getWorkspaceId() !== workspace.id) return;
+        notifyDatabaseRowPlacement(workspace.id, [databaseId]);
+        void refreshPages().catch(() => undefined);
+        return result;
+      } catch (error) {
+        setFailure({ scope, message: error instanceof Error ? error.message : t('page.actions.moveFailed') });
+      } finally {
+        inFlight.current = false;
+      }
+    };
+  return { receive, error: failure?.scope === scope ? failure.message : undefined };
+}

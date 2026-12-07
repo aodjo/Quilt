@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState, useRef, useId, useMemo, type ReactNode, type RefObject } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
+import type { SidebarDocumentTarget } from './useSidebarDocumentImport';
 import {
   Archive,
   ChevronLeft,
@@ -70,6 +71,7 @@ export type { DatabaseRowDiscussions } from './rowDiscussions';
 interface Props {
   databaseId?: string;
   tablePageDropRegion?: RefObject<HTMLElement | null>;
+  sidebarDocumentTarget?: SidebarDocumentTarget;
   publicLink?: boolean;
   commentUser?: User;
   activeRowId?: string | null;
@@ -222,6 +224,7 @@ function RowActions({
 export function DatabaseSurface({
   databaseId,
   tablePageDropRegion,
+  sidebarDocumentTarget,
   publicLink,
   commentUser,
   activeRowId,
@@ -776,6 +779,7 @@ export function DatabaseSurface({
       <TableGrid
         databaseId={databaseId}
         tablePageDropRegion={tablePageDropRegion}
+        sidebarDocumentTarget={sidebarDocumentTarget}
         data={data}
         view={view}
         rows={rows.slice(0, limit)}

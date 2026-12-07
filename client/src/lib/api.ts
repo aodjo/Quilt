@@ -10,7 +10,7 @@ import type { AccountPageViewMode, PageAnalytics, PageAnalyticsPeriod, PageViewM
   WorkspacePageAnalyticsPolicy } from '../../../worker/src/lib/page-analytics-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
-import type { LibraryMoveDestination, LibraryMoveResult } from '../../../worker/src/lib/library-move-types';
+import type { LibraryMoveDestination, LibraryMoveRequest, LibraryMoveResult } from '../../../worker/src/lib/library-move-types';
 import type { WorkspaceCopyRequest, WorkspaceCopyResult } from '../../../worker/src/lib/workspace-copy-types';
 import type { DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../../worker/src/lib/database-row-move-types';
 import type { SidebarChange, SidebarLayout } from '../../../worker/src/lib/sidebar-types';
@@ -880,10 +880,11 @@ export function removeLibraryVisits(workspaceId: string, ids: string[]) {
   });
 }
 
-export function moveLibraryPages(workspaceId: string, ids: string[], destination: LibraryMoveDestination) {
+export function moveLibraryPages(workspaceId: string, ids: string[], destination: LibraryMoveDestination,
+  placement?: LibraryMoveRequest['placement']) {
   return request<LibraryMoveResult>(`${BASE}/library/move`, {
     method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ids, destination }),
+    body: JSON.stringify({ ids, destination, placement }),
   });
 }
 

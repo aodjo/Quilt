@@ -2,7 +2,7 @@ import { PageIconMark } from './PageIconMark';
 import { useState, useId } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import type { TreeNode } from '../lib/api';
-import { databaseRowSidebarDrag, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../lib/databaseRowSidebarDrag';
+import { databaseRowSidebarDrag, SIDEBAR_DOCUMENT_DRAG, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../lib/databaseRowSidebarDrag';
 import { useI18n } from '../i18n';
 import { SidebarDatabaseViews } from './SidebarDatabaseViews';
 
@@ -127,6 +127,8 @@ export function SidebarItem({
 
   const handleDragStart = (e: React.DragEvent) => {
     e.dataTransfer.setData('text/plain', item.id);
+    if (item.type === 'doc' && item.permission === 'full' && !item.archived && !item.wrappedKey)
+      e.dataTransfer.setData(SIDEBAR_DOCUMENT_DRAG, item.id);
     e.dataTransfer.effectAllowed = 'move';
     const row = (e.target as HTMLElement).closest('.nav-row') as HTMLElement;
     if (row) {

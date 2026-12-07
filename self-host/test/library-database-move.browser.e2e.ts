@@ -208,6 +208,93 @@ try {
   assert.equal(new URL(page.url()).pathname, `/${directSource.id}`);
   await page.reload();
   await page.locator('.document-page').getByText(directSourceBody, { exact: true }).waitFor();
+
+  stage = 'dragging a sidebar document between rows of a native table';
+  const dragged = await makePage('사이드바에서 표 중간으로 옮길 페이지');
+  const draggedChild = await makePage('드래그해도 함께 남는 하위 페이지', { parentId: dragged.id });
+  const draggedText = '드래그로 위치를 바꾼 뒤에도 같은 주소의 본문';
+  await saveBody(dragged, draggedText);
+  await saveBody(draggedChild, childBody);
+  const nativeOrder = [directlyMoved.rowId, directSource.id, moved.rowId];
+  const nativeViewId = finalDb.views[0].id;
+  await mutate({ type: 'view.row.order', id: nativeViewId, rowOrder: nativeOrder, expectedSorts: [] });
+  const stalePlacement = await owner.request.post(`${origin}/api/library/move`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { ids: [dragged.id], destination: { kind: 'database', databaseId: target.id },
+      placement: { viewId: nativeViewId, position: 'before', rowId: 'no-longer-present' } },
+  });
+  assert.equal(stalePlacement.status(), 409);
+  assert.equal((await readBody(dragged, draggedText)).parentId, null);
+  await page.goto(`${origin}/${target.id}`);
+  const rowAt = (id: string) => page.locator(`.qdb-table tr[data-row-id="${id}"]`);
+  const dragDocument = async (document: Page, rowId: string, position: 'before' | 'after') => {
+    const source = page.locator(`.sidebar .nav-row-link[href="/${document.id}"]`);
+    const cell = rowAt(rowId).locator('td[data-property-id="title"]');
+    await cell.waitFor();
+    const bounds = await cell.boundingBox();
+    assert.ok(bounds);
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/move' && entry.request().method() === 'POST'),
+      source.dragTo(cell, { targetPosition: { x: 36, y: position === 'before' ? 3 : Math.floor(bounds.height) - 3 } }),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    return response;
+  };
+  const intoNative = await dragDocument(dragged, directSource.id, 'before');
+  assert.deepEqual(intoNative.request().postDataJSON(), { ids: [dragged.id],
+    destination: { kind: 'database', databaseId: target.id }, placement: { viewId: nativeViewId, position: 'before', rowId: directSource.id } });
+  const { record: nativeInserted } = await verifyRow(await intoNative.json() as LibraryMoveResult, dragged);
+  await rowAt(nativeInserted.rowId).waitFor();
+  const nativeOrderAfter = [nativeOrder[0], nativeInserted.rowId, ...nativeOrder.slice(1)];
+  assert.deepEqual((await request<DbData>(databaseApi)).views[0].rowOrder, nativeOrderAfter);
+  assert.equal((await readBody(dragged, draggedText)).parentId, target.id);
+  assert.equal((await readBody(draggedChild, childBody)).parentId, dragged.id);
+
+  stage = 'dropping a sidebar document into a linked view’s independent row order';
+  const linkHost = await makePage('사이드바 드래그의 연결 보기', { type: 'database' });
+  const linkedDocument = await makePage('사이드바에서 연결 보기에 넣을 페이지');
+  const linkId = crypto.randomUUID();
+  await request(`/api/database/${linkHost.id}/linked-sources`, 'POST', { id: linkId, sourceId: target.id });
+  const linkApi = `/api/database/linked/${linkId}`;
+  const link = await request<{ viewRevision: string; data: DbData }>(linkApi);
+  const linkOrder = [...nativeOrderAfter].reverse();
+  await request(linkApi, 'PATCH', { viewRevision: link.viewRevision, view: { ...link.data.views[0], rowOrder: linkOrder } });
+  await page.goto(`${origin}/${linkHost.id}?view=${linkId}`);
+  const intoLink = await dragDocument(linkedDocument, linkOrder[0], 'after');
+  assert.deepEqual(intoLink.request().postDataJSON().placement,
+    { viewId: linkId, linked: true, position: 'after', rowId: linkOrder[0] });
+  const { record: linkedInserted } = await verifyRow(await intoLink.json() as LibraryMoveResult, linkedDocument);
+  await rowAt(linkedInserted.rowId).waitFor();
+  const linkedOrderAfter = [linkOrder[0], linkedInserted.rowId, ...linkOrder.slice(1)];
+  assert.deepEqual((await request<{ data: DbData }>(linkApi)).data.views[0].rowOrder, linkedOrderAfter);
+  assert.deepEqual((await request<DbData>(databaseApi)).views[0].rowOrder, nativeOrderAfter);
+  await page.reload();
+  await rowAt(linkedInserted.rowId).waitFor();
+  assert.deepEqual(await page.locator('.qdb-table tr[data-row-id]').evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute('data-row-id'))), linkedOrderAfter);
+  console.log('Verified sidebar document drops before and after rows, stored native and linked order, page identity, and preserved child documents.');
+
+  stage = 'importing a sidebar document before confirming sort removal';
+  const sortedDocument = await makePage('정렬된 표에 떨어뜨릴 문서');
+  const sorts = [{ propertyId: titleProperty.id, direction: 'asc' as const }];
+  await mutate({ type: 'view.update', id: nativeViewId, patch: { sorts } });
+  await page.goto(`${origin}/${target.id}`);
+  const sortedRows = page.locator('.qdb-table tr[data-row-id]');
+  await sortedRows.first().waitFor();
+  const lastSortedRow = await sortedRows.last().getAttribute('data-row-id');
+  assert.ok(lastSortedRow);
+  const sortedMove = await dragDocument(sortedDocument, lastSortedRow, 'after');
+  const { record: sortedInserted } = await verifyRow(await sortedMove.json() as LibraryMoveResult, sortedDocument);
+  const removeSorts = page.getByRole('dialog', { name: /정렬/ });
+  await removeSorts.waitFor();
+  assert.deepEqual((await request<DbData>(databaseApi)).views[0].sorts, sorts);
+  await removeSorts.getByRole('button', { name: '제거', exact: true }).click();
+  await removeSorts.waitFor({ state: 'detached' });
+  const afterRemovingSorts = (await request<DbData>(databaseApi)).views[0];
+  assert.deepEqual(afterRemovingSorts.sorts, []);
+  assert.deepEqual(afterRemovingSorts.rowOrder?.slice(-2), [lastSortedRow, sortedInserted.rowId]);
+  console.log('Verified the existing sort survives the import until confirmation, then the imported page uses the chosen drop position.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');

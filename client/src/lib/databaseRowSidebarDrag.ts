@@ -2,6 +2,7 @@ import type { LibraryMoveDestination } from '../../../worker/src/lib/library-mov
 import type { DatabaseRowMoveSibling } from '../../../worker/src/lib/database-row-move-types';
 
 export const TABLE_ROW_DRAG = 'application/x-quilt-table-row';
+export const SIDEBAR_DOCUMENT_DRAG = 'application/x-quilt-sidebar-document';
 
 export interface DatabaseRowSidebarTarget {
   destination: LibraryMoveDestination;
