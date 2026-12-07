@@ -26,7 +26,7 @@ import {
   groupBuckets,
 } from '../../lib/databaseGrouping';
 import type { SubItemEntry, SubItemOutline } from '../../lib/databaseSubItems';
-import { allowedCellAggregations } from '../../lib/databaseCells';
+import { allowedCellAggregations, formatDatabaseRollupDuration } from '../../lib/databaseCells';
 import { CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
 import type { RunDatabaseRowButton } from './DatabaseButtonCell';
 import { useI18n } from '../../i18n';
@@ -1290,6 +1290,9 @@ export function TableGrid({
         const statusDisplay = property.type === 'status' ? view.statusDisplay?.[property.id] : undefined;
         const statusCheckbox = statusDisplay === 'checkbox';
         const value = rowValue(data, row, property);
+        const cellLabel = property.type === 'rollup' && property.rollup?.aggregation === 'date_range'
+          ? formatDatabaseRollupDuration(value, locale)
+          : valueText(data, property, value);
         const entry = title ? outline?.entries.get(row.id) : undefined;
         const expandable = !!entry && (entry.childCount > 0 || canOpenEmptySubItems);
         const expanded = !!entry && subItemsExpanded(entry);
@@ -1321,7 +1324,7 @@ export function TableGrid({
             }
             aria-selected={active || inCellRange}
             aria-readonly={!editable}
-            aria-label={`${property.name}: ${valueText(data, property, value) || t('dbx.cell.empty')}`}
+            aria-label={`${property.name}: ${cellLabel || t('dbx.cell.empty')}`}
             aria-keyshortcuts={shortcuts}
             style={sticky(columnIndex)}
             className={`${active ? 'qdb-selected-cell' : ''}${editing ? ' qdb-editing-cell' : ''}${title ? ' qdb-title-grid-cell' : ''}${sticky(columnIndex) ? ' qdb-frozen-column' : ''}${view.wrappedProperties?.includes(property.id) ? ' qdb-wrap-cell' : ''}${columnIndex === 0 && selection.enabled ? ' qdb-table-selection-cell' : ''}`}

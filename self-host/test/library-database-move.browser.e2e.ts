@@ -2649,6 +2649,7 @@ try {
   await page.goto(`${origin}/${formulaCalendar.id}?view=${durationData.defaultViewId}`);
   await assertDurationTable();
   const copiedDurationCell = page.locator(`.qdb-table tr[data-row-id="${timedDurationId}"] td[data-property-id="${rangeRollupId}"]`);
+  assert.equal(await copiedDurationCell.getAttribute('aria-label'), `${rangeRollupName}: 4시간`);
   await copiedDurationCell.focus();
   assert.equal(await copiedDurationCell.evaluate((cell) => {
     const data = new DataTransfer();
