@@ -104,6 +104,7 @@ export function databaseFormResponseQuestions(questions: DbFormQuestion[], prope
       ...question,
       label: question.label || property.name,
       type: property.type,
+      ...(property.relation?.limit === 1 && { maxChoices: 1 }),
       ...(property.options && {
         options: property.options.map(({ id, name, color }) => ({ id, name, color })),
       }),

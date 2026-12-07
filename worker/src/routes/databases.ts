@@ -54,6 +54,7 @@ import {
   DatabaseTableRowGroupMoveConflictError,
   dependencySettingsForSchema,
   DatabaseValidationError,
+  databaseRelationLimitsAllowChanges,
   materializeTemplateContent,
   normalizeBulkDatabaseRowIds,
   normalizeDatabasePaste,
@@ -639,7 +640,7 @@ async function validateReferences(
   for (const prop of next.schema.properties) {
     const old = previous.schema.properties.find((entry) => entry.id === prop.id);
     if (prop.relation) {
-      const changed = !equal(old?.relation, prop.relation);
+      const changed = old?.relation?.databaseId !== prop.relation.databaseId;
       const changedCells = cells.filter(
         ({ current, previous }) => changed || !equal(previous?.[prop.id], current[prop.id]),
       );
@@ -651,16 +652,16 @@ async function validateReferences(
             if (!ids.has(reference)) deny('Related row not found');
       }
     }
-    const oldRelation = old?.rollup
+    const oldRelationTarget = old?.rollup
       ? previous.schema.properties.find((entry) => entry.id === old.rollup!.relationPropertyId)
-          ?.relation
+          ?.relation?.databaseId
       : undefined;
-    const newRelation = prop.rollup
+    const newRelationTarget = prop.rollup
       ? next.schema.properties.find((entry) => entry.id === prop.rollup!.relationPropertyId)
-          ?.relation
+          ?.relation?.databaseId
       : undefined;
     const rollup = prop.rollup;
-    if (rollup && (!equal(old?.rollup, rollup) || !equal(oldRelation, newRelation))) {
+    if (rollup && (!equal(old?.rollup, rollup) || oldRelationTarget !== newRelationTarget)) {
       const relation = next.schema.properties.find((entry) => entry.id === rollup.relationPropertyId)!;
       const target = await resolve(relation) ?? deny('Related database is not accessible', 403);
       const properties = target.schema.properties;
@@ -960,6 +961,8 @@ async function prepareDatabaseCommit(
     formSubmission, formSubmissionEdit, trackRowEdits,
     buttonEditedPages, buttonPageIcon, formUpload, formPeople, formRelations, formPropertyHistory }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
+  if (next !== old.data && !restoredProperty && !databaseRelationLimitsAllowChanges(old.data, next))
+    deny('A relation is limited to one page');
   const edited = recordEdit && databaseContentsChanged(old.data, next);
   const now = repeatCreation?.processedAt ?? Date.now(),
     token = crypto.randomUUID(),
@@ -2472,8 +2475,9 @@ async function planDatabaseDuplicateEntry(
     uniqueIdCounter: undefined, structureLock: undefined, dateFilterSnapshot: undefined, publishedRowLayout: undefined,
     views: data.views.map((view) => withoutDatabaseFormSharing(duplicateDashboard(view, source.id, ids))),
     schema: { properties: data.schema.properties.map((prop) => {
-      const databaseId = prop.relation && ids.get(prop.relation.databaseId);
-      return databaseId ? { ...prop, relation: { databaseId } } : prop;
+      const relation = prop.relation;
+      const databaseId = relation && ids.get(relation.databaseId);
+      return databaseId ? { ...prop, relation: { ...relation, databaseId } } : prop;
     }) },
   });
   const referencedIds = [

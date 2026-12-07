@@ -1,4 +1,4 @@
-import { databaseRowDescendantRows, normalizeDatabase, structureLockedFor } from '../lib/database';
+import { databaseRelationLimitsAllowChanges, databaseRowDescendantRows, normalizeDatabase, structureLockedFor } from '../lib/database';
 import { rowTransferCells, rowTransferProperties, rowTransferTopology } from '../lib/database-row-transfer';
 import type { DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveStructureLoss } from '../lib/database-row-move-types';
 import type { DbData, DbProperty, DbRow } from '../lib/database-types';
@@ -456,6 +456,7 @@ export async function moveDatabaseRows(
       ? { ...view, rowOrder: [...incomingIds, ...view.rowOrder] } : view) : target.data.views,
     subItemsEnabled } : null;
   if (target && targetToken && nextTarget) {
+    if (!databaseRelationLimitsAllowChanges(target.data, nextTarget)) return redoConflict();
     if (replay) {
       let normalized: DbData;
       try { normalized = normalizeDatabase(nextTarget); } catch { return redoConflict(); }

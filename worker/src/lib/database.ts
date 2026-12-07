@@ -808,7 +808,8 @@ function property(
   }
   if (type === 'relation') {
     const relation = object(value.relation, 'relation');
-    result.relation = { databaseId: id(relation.databaseId) };
+    if (relation.limit !== undefined && relation.limit !== 1) fail('Invalid relation limit');
+    result.relation = { databaseId: id(relation.databaseId), ...(relation.limit === 1 && { limit: 1 }) };
   }
   if (type === 'rollup') {
     const rollup = object(value.rollup, 'rollup');
@@ -2631,6 +2632,27 @@ function ensureMapPlace(data: DbData, viewId: string, label?: string) {
   properties.push(property({ id: propertyId, type: 'place', name }));
 }
 
+/** Permit earlier excess links to remain or be removed while enforcing the limit on new links. */
+export function databaseRelationLimitsAllowChanges(before: DbData, after: DbData): boolean {
+  const capped = after.schema.properties.filter(({ relation }) => relation?.limit === 1);
+  if (!capped.length) return true;
+  const beforeTargets = new Map(before.schema.properties.map(({ id, relation }) => [id, relation?.databaseId]));
+  const allowedExisting = new Set(capped.filter(({ id, relation }) => beforeTargets.get(id) === relation?.databaseId)
+    .map(({ id }) => id));
+  const permits = <T extends Pick<DbRow, 'id' | 'cells'>>(beforeEntries: readonly T[], afterEntries: readonly T[]) => {
+    const original = new Map(beforeEntries.map(({ id, cells }) => [id, cells]));
+    return afterEntries.every(({ id, cells }) => capped.every(({ id: propertyId }) => {
+      const value = cells[propertyId];
+      if (!Array.isArray(value) || value.length <= 1) return true;
+      const previous = allowedExisting.has(propertyId) ? original.get(id)?.[propertyId] : undefined;
+      return Array.isArray(previous) && (value.length < previous.length
+        ? value.every((member) => previous.includes(member))
+        : value.length === previous.length && value.every((member, index) => member === previous[index]));
+    }));
+  };
+  return permits(before.rows, after.rows) && permits(before.templates ?? [], after.templates ?? []);
+}
+
 /** Granular replay against the latest revision; also used for client optimism. */
 export function applyDatabaseMutation(
   raw: DbData,
@@ -3763,6 +3785,7 @@ export function applyDatabaseMutation(
     default:
       fail('Unsupported database mutation');
   }
+  if (!databaseRelationLimitsAllowChanges(raw, data)) fail('A relation is limited to one page');
   data.revision++;
   return normalizeDatabase(data);
 }

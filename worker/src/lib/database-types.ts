@@ -172,7 +172,7 @@ export interface DbProperty {
   description?: string;
   icon?: string;
   formula?: string;
-  relation?: { databaseId: string };
+  relation?: { databaseId: string; limit?: 1 };
   rollup?: { relationPropertyId: string; propertyId: string; aggregation: DbRollupAggregation };
   numberFormat?: 'number' | 'percent' | 'currency';
   personNotifications?: 'users' | 'none';

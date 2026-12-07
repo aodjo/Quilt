@@ -195,7 +195,7 @@ function copySchema(data: DbData, maps: WorkspaceCopyContentMaps): DbData['schem
         return {
           ...fields,
           ...(copiedIcon && { icon: copiedIcon }),
-          ...(relation && { relation: { databaseId: maps.pageIds.get(relation.databaseId)! } }),
+          ...(relation && { relation: { ...relation, databaseId: maps.pageIds.get(relation.databaseId)! } }),
         };
       }),
   };

@@ -1,4 +1,4 @@
-import { DatabaseValidationError, normalizeDatabase, structureLockedFor } from './database';
+import { DatabaseValidationError, databaseRelationLimitsAllowChanges, normalizeDatabase, structureLockedFor } from './database';
 import type { DbData, DbPropertyType, DbRow, DbValue, DbView } from './database-types';
 
 export class DatabaseRowHistoryConflictError extends Error {
@@ -179,7 +179,9 @@ export function applyDatabaseRowHistory(
   }
   if (!diff.edits.length && !diff.appended.length && !diff.viewOrder && !diff.parents?.length) return data;
   try {
-    return normalizeDatabase({ ...data, rows, views, revision: data.revision + 1 });
+    const next = normalizeDatabase({ ...data, rows, views, revision: data.revision + 1 });
+    if (!databaseRelationLimitsAllowChanges(data, next)) conflict();
+    return next;
   } catch (error) {
     if (error instanceof DatabaseValidationError) throw new DatabaseRowHistoryConflictError();
     throw error;

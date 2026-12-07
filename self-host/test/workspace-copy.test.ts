@@ -70,9 +70,16 @@ test('workspace duplication keeps owned data sources and their rows in the copie
     const root = await f.page('Database with sources', { type: 'database' });
     const sourceId = crypto.randomUUID();
     await f.json('owner', `/api/database/${root.id}/owned-sources`, 'POST', { id: sourceId }, f.source.id);
+    const secondaryMutation = '/api/database/' + sourceId + '/mutate';
+    await f.json('owner', secondaryMutation, 'POST', {
+      type: 'property.add', property: { id: 'related', type: 'relation', name: 'Related', relation: { databaseId: sourceId, limit: 1 } },
+    }, f.source.id);
     const stamp = new Date().toISOString();
-    await f.json('owner', `/api/database/${sourceId}/mutate`, 'POST', {
+    await f.json('owner', secondaryMutation, 'POST', {
       type: 'row.add', row: { id: 'secondary', cells: { title: 'Secondary row' }, createdAt: stamp, updatedAt: stamp },
+    }, f.source.id);
+    await f.json('owner', secondaryMutation, 'POST', {
+      type: 'row.update', id: 'secondary', cells: { related: ['secondary'] },
     }, f.source.id);
     const response = await f.copy({ ids: [root.id], targetWorkspaceId: f.target.id,
       destination: { kind: 'private' }, requestId: crypto.randomUUID() });
@@ -85,6 +92,9 @@ test('workspace duplication keeps owned data sources and their rows in the copie
     assert.notEqual(views[0]?.sourceId, sourceId);
     const copied = await f.json<DbData>('owner', `/api/database/${views[0]!.sourceId}`, 'GET', undefined, f.target.id);
     assert.equal(copied.rows[0]?.cells.title, 'Secondary row');
+    assert.deepEqual(copied.schema.properties.find(({ id }) => id === 'related')?.relation,
+      { databaseId: views[0]!.sourceId, limit: 1 });
+    assert.deepEqual(copied.rows[0]?.cells.related, [copied.rows[0]?.id]);
   } finally { await f.close(); }
 });
 

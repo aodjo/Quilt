@@ -7,7 +7,7 @@ import {
   type LibraryMovedRow,
   type LibraryRowImportHistoryRequest,
 } from '../lib/library-move-types';
-import { normalizeDatabase, structureLockedFor } from '../lib/database';
+import { databaseRelationLimitsAllowChanges, normalizeDatabase, structureLockedFor } from '../lib/database';
 import { getGroupProperty } from '../lib/database-grouping';
 import { validDatabaseDay } from '../lib/database-date';
 import type { DbData, DbRow, DbView } from '../lib/database-types';
@@ -525,6 +525,7 @@ async function moveIntoDatabase(
     } catch {
       throw new LibraryMoveError('databaseCapacity');
     }
+    if (!databaseRelationLimitsAllowChanges(data, next)) throw new LibraryMoveError('databaseChanged');
     const serialized = JSON.stringify({ ...next, _commit: token });
     if (gesture && viewPlacement && appended.length === 1 && roots.length === 1) {
       const { id, createdAt, parentId, scope, teamId, ownerId, sortOrder, parentCreatedAt } = roots[0]!;
@@ -665,7 +666,9 @@ export async function applyLibraryRowImportHistory(
   const views = linked ? data.views : data.views.map((candidate) => candidate.id === gesture.viewId ? next.view : candidate);
   const token = crypto.randomUUID();
   const committed = [databaseId, token];
-  const json = JSON.stringify({ ...normalizeDatabase({ ...data, revision: data.revision + 1, views, rows: next.rows }), _commit: token });
+  const restored = normalizeDatabase({ ...data, revision: data.revision + 1, views, rows: next.rows });
+  if (!databaseRelationLimitsAllowChanges(data, restored)) throw rowImportConflict();
+  const json = JSON.stringify({ ...restored, _commit: token });
   if (new TextEncoder().encode(json).byteLength > 4 * 1024 * 1024) throw new LibraryMoveError('databaseCapacity');
 
   const linkedGuard = linked ? libraryDatabaseLinkedPlacementGuard(actorId, workspaceId, databaseId, gesture.viewId, linked) :

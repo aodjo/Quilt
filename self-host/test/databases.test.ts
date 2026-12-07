@@ -5107,6 +5107,75 @@ test('full database and ordinary document moves both reject inverse-edge races a
   }
 });
 
+test('one-page relations preserve old links and reject new over-limit edits atomically', async () => {
+  const f = await fixture();
+  try {
+    const relation = { databaseId: f.page.id };
+    for (const rowId of ['first', 'second', 'beta', 'gamma', 'delta']) await f.addRow(rowId);
+    await f.mutate({ type: 'property.add', property: { id: 'related', type: 'relation', name: 'Related', relation } });
+    await f.mutate({ type: 'row.update', id: 'first', cells: { related: ['beta', 'gamma', 'delta'] } });
+    const host = await f.create('Linked database');
+    const linkId = crypto.randomUUID();
+    assert.equal((await f.req('owner', '/api/database/' + host.id + '/linked-sources', 'POST', {
+      id: linkId, sourceId: f.page.id,
+    })).status, 200);
+    const limited = { ...relation, limit: 1 } as const;
+    await f.mutate({ type: 'property.update', id: 'related', patch: { relation: limited } });
+    const getRelation = (data: DbData) => data.schema.properties.find(({ id }) => id === 'related')?.relation;
+    const getLinks = (data: DbData, key: string) => data.rows.find(({ id }) => id === key)?.cells.related;
+    const saved = await f.get();
+    assert.deepEqual(getRelation(saved), limited);
+    assert.deepEqual(getLinks(saved, 'first'), ['beta', 'gamma', 'delta']);
+    const linkedResponse = await f.req('owner', '/api/database/linked/' + linkId);
+    assert.equal(linkedResponse.status, 200);
+    assert.deepEqual(getRelation((await linkedResponse.json() as { data: DbData }).data), limited);
+
+    const narrowed = await f.mutate({ type: 'row.update', id: 'first', cells: { related: ['beta', 'gamma'] } });
+    assert.deepEqual(getLinks(narrowed, 'first'), ['beta', 'gamma']);
+    const reject = async (action: DbMutation) => {
+      const response = await f.req('owner', f.endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 400);
+      assert.match(await response.text(), /limited to one page/);
+    };
+    await reject({ type: 'row.update', id: 'first', cells: { related: ['beta', 'delta'] } });
+    await reject({ type: 'row.update', id: 'first', cells: { related: ['gamma', 'beta'] } });
+    await reject({ type: 'row.bulkUpdate', ids: ['second', 'first'], cells: { related: ['delta'] }, mode: 'add' });
+    await reject({ type: 'row.paste', viewId: 'default', requestId: crypto.randomUUID(),
+      updates: [{ id: 'second', cells: { related: ['beta'] } }],
+      append: [{ id: 'invalid', cells: { related: ['beta', 'gamma'] } }],
+    });
+    const row = { id: 'invalid', cells: { related: ['beta', 'gamma'] }, createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString() };
+    await reject({ type: 'row.add', row });
+    const rejected = await f.get();
+    assert.equal(rejected.revision, narrowed.revision);
+    assert.deepEqual(rejected.rows, narrowed.rows);
+    const put = await f.req('owner', f.endpoint, 'PUT', { ...rejected, rows: [...rejected.rows, row] });
+    assert.equal(put.status, 400, await put.clone().text());
+    assert.equal((await f.get()).revision, narrowed.revision);
+
+    const historyId = crypto.randomUUID();
+    const replaced = await f.mutate({ type: 'row.update', id: 'first', cells: { related: ['delta'] }, historyId });
+    assert.deepEqual(getLinks(replaced, 'first'), ['delta']);
+    const staleUndo = await f.req('owner', f.endpoint + '/mutate', 'POST',
+      { type: 'row.history', historyId, direction: 'undo', requestId: crypto.randomUUID() });
+    assert.equal(staleUndo.status, 409, await staleUndo.clone().text());
+    assert.equal((await f.get()).revision, replaced.revision);
+    const singleReplacement = await f.mutate({ type: 'row.update', id: 'first', cells: { related: ['beta'] } });
+    assert.deepEqual(getLinks(singleReplacement, 'first'), ['beta']);
+    const malformed = await f.req('owner', f.endpoint + '/mutate', 'POST',
+      { type: 'property.update', id: 'related', patch: { relation: { ...relation, limit: 2 } } });
+    assert.equal(malformed.status, 400);
+    assert.match(await malformed.text(), /Invalid relation limit/);
+    await f.mutate({ type: 'property.update', id: 'related', patch: { relation } });
+    const uncapped = await f.mutate({ type: 'row.update', id: 'first', cells: { related: ['beta', 'gamma'] } });
+    assert.deepEqual(getRelation(uncapped), relation);
+    assert.deepEqual(getLinks(uncapped, 'first'), ['beta', 'gamma']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('duplicate database persists both content modes and remaps self relations and document identities', async () => {
   const f = await fixture();
   try {
@@ -5114,7 +5183,7 @@ test('duplicate database persists both content modes and remaps self relations a
       { id: 'ready', name: 'Ready', color: 'green' }, { id: 'later', name: 'Later', color: 'gray' },
     ] } });
     await f.mutate({ type: 'property.add', property: {
-      id: 'related', type: 'relation', name: 'Peer', relation: { databaseId: f.page.id },
+      id: 'related', type: 'relation', name: 'Peer', relation: { databaseId: f.page.id, limit: 1 },
     } });
     await f.mutate({ type: 'property.add', property: { id: 'archive_me', type: 'text', name: 'Old property' } });
     await f.mutate({ type: 'database.subItems', enabled: true });
@@ -5174,7 +5243,7 @@ test('duplicate database persists both content modes and remaps self relations a
     assert.equal(full.defaultTemplateId, 'starter');
     assert.deepEqual(full.rows.map(({ id, parentRowId, cells }) => [id, parentRowId, cells]),
       source.rows.map(({ id, parentRowId, cells }) => [id, parentRowId, cells]));
-    assert.equal(full.schema.properties.find(({ id }) => id === 'related')?.relation?.databaseId, page.id);
+    assert.deepEqual(full.schema.properties.find(({ id }) => id === 'related')?.relation, { databaseId: page.id, limit: 1 });
     assert.equal(full.relationOptions?.related.some(({ id, title }) => id === 'child' && title === 'Child'), true);
     assert.equal(visibleRows(full, full.views[0]).map(({ id }) => id).join(','), 'parent');
     assert.ok(full.rows[0].pageId && full.rows[0].pageId !== pageId);
