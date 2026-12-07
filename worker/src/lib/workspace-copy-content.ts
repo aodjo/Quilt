@@ -6,6 +6,7 @@ import { withoutDatabaseFormSharing } from './database-form';
 import { decodeDatabaseGroupKey } from './database-grouping';
 import { isLinkedViewId, linkedViewForCurrentSchema } from './database-linked';
 import { dependencySettingsForSchema, normalizeDatabase } from './database';
+import { copyDatabaseRelation } from './database-relation-copy';
 import type {
   DbChartGroupScope,
   DbDashboardFilter,
@@ -182,7 +183,7 @@ function canCopyProperty(
   return !current.relation || mappedDatabase(current.relation.databaseId);
 }
 
-function copySchema(data: DbData, maps: WorkspaceCopyContentMaps): DbData['schema'] {
+function copySchema(data: DbData, sourceId: string, maps: WorkspaceCopyContentMaps): DbData['schema'] {
   const properties = propertyMap(data);
   return {
     properties: data.schema.properties
@@ -195,7 +196,10 @@ function copySchema(data: DbData, maps: WorkspaceCopyContentMaps): DbData['schem
         return {
           ...fields,
           ...(copiedIcon && { icon: copiedIcon }),
-          ...(relation && { relation: { ...relation, databaseId: maps.pageIds.get(relation.databaseId)! } }),
+          ...(relation && { relation: copyDatabaseRelation(
+            sourceId, property, maps.pageIds.get(relation.databaseId),
+            relation.databaseId === sourceId ? data : maps.sourceDatabases?.get(relation.databaseId),
+          ) }),
         };
       }),
   };
@@ -366,7 +370,7 @@ export function copyWorkspaceDatabaseView(
   sourceId: string,
   maps: WorkspaceCopyContentMaps,
 ): DbView {
-  return copyView(view, data, { ...data, schema: copySchema(data, maps) }, sourceId, maps);
+  return copyView(view, data, { ...data, schema: copySchema(data, sourceId, maps) }, sourceId, maps);
 }
 
 export function copyWorkspaceDatabase(
@@ -374,7 +378,7 @@ export function copyWorkspaceDatabase(
   sourceId: string,
   maps: WorkspaceCopyContentMaps,
 ): DbData {
-  const schema = copySchema(data, maps);
+  const schema = copySchema(data, sourceId, maps);
   const activeIds = new Set(schema.properties.map(({ id }) => id));
   const originalProperties = propertyMap(data);
   const rowIds = maps.rowIds.get(sourceId);

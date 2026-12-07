@@ -5944,6 +5944,81 @@ test('one-page relations preserve old links and reject new over-limit edits atom
   }
 });
 
+test('duplicating a database preserves only reciprocal pairs inside the copied graph', async () => {
+  const f = await fixture();
+  try {
+    const outside = await f.create('External related database');
+    const ownedId = crypto.randomUUID();
+    const owned = await f.req('owner', `${f.endpoint}/owned-sources`, 'POST', { id: ownedId });
+    assert.equal(owned.status, 201, await owned.clone().text());
+    const mutate = async (id: string, action: DbMutation) => {
+      const response = await f.req('owner', `/api/database/${id}/mutate`, 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const stamp = new Date().toISOString();
+    for (const [id, rowIds] of [[f.page.id, ['first', 'second']], [outside.id, ['external']], [ownedId, ['owned']]] as const) {
+      for (const rowId of rowIds) await mutate(id, {
+        type: 'row.add', row: { id: rowId, cells: { title: rowId }, createdAt: stamp, updatedAt: stamp },
+      });
+    }
+
+    const connect = async (from: string, fromProperty: string, fromRow: string, to: string, toRow: string) => {
+      await mutate(from, { type: 'property.add', property: {
+        id: fromProperty, name: fromProperty, type: 'relation', relation: { databaseId: to },
+      } });
+      await mutate(from, { type: 'row.update', id: fromRow, cells: { [fromProperty]: [toRow] } });
+    };
+    const seedInverse = (databaseId: string, propertyId: string, peerId: string) => {
+      const stored = f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(databaseId)!;
+      const data = JSON.parse(String(stored.content)) as DbData;
+      data.schema.properties.find(({ id }) => id === propertyId)!.relation!.inversePropertyId = peerId;
+      f.db.sqlite.prepare('UPDATE page_content SET content=? WHERE page_id=?').run(JSON.stringify(data), databaseId);
+    };
+    const reciprocal = async (
+      left: string, leftProperty: string, leftRow: string, right: string, rightProperty: string, rightRow: string,
+    ) => {
+      await connect(left, leftProperty, leftRow, right, rightRow);
+      await connect(right, rightProperty, rightRow, left, leftRow);
+      seedInverse(left, leftProperty, rightProperty);
+      seedInverse(right, rightProperty, leftProperty);
+    };
+    await reciprocal(f.page.id, 'self_out', 'first', f.page.id, 'self_in', 'second');
+    await reciprocal(f.page.id, 'owned_out', 'first', ownedId, 'owned_in', 'owned');
+    await reciprocal(f.page.id, 'external_out', 'first', outside.id, 'external_in', 'external');
+
+    const read = async (id: string) => {
+      const response = await f.req('owner', `/api/database/${id}`);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    const relation = (data: DbData, id: string) => data.schema.properties.find((property) => property.id === id)?.relation;
+    const peerBefore = await read(outside.id);
+    assert.equal(relation(peerBefore, 'external_in')?.inversePropertyId, 'external_out');
+    const response = await f.req('owner', `${f.endpoint}/duplicate`, 'POST', {
+      withContent: true, requestId: crypto.randomUUID(),
+    });
+    assert.equal(response.status, 201, await response.clone().text());
+    const copy = await response.json() as Page;
+    const draft = await read(copy.id);
+    const ownedCopyId = relation(draft, 'owned_out')?.databaseId;
+    assert.ok(ownedCopyId && ownedCopyId !== ownedId);
+    assert.deepEqual(relation(draft, 'self_out'), { databaseId: copy.id, inversePropertyId: 'self_in' });
+    assert.deepEqual(relation(draft, 'self_in'), { databaseId: copy.id, inversePropertyId: 'self_out' });
+    assert.deepEqual(relation(draft, 'owned_out'), { databaseId: ownedCopyId, inversePropertyId: 'owned_in' });
+    const ownedCopy = await read(ownedCopyId);
+    assert.deepEqual(relation(ownedCopy, 'owned_in'), { databaseId: copy.id, inversePropertyId: 'owned_out' });
+    assert.deepEqual(draft.rows[0]?.cells.owned_out, ['owned']);
+    assert.deepEqual(ownedCopy.rows[0]?.cells.owned_in, ['first']);
+    assert.deepEqual(relation(draft, 'external_out'), { databaseId: outside.id });
+    assert.deepEqual(draft.rows[0]?.cells.external_out, ['external']);
+    await mutate(copy.id, { type: 'row.update', id: 'first', cells: { external_out: [] } });
+    assert.deepEqual((await read(outside.id)).rows, peerBefore.rows);
+    assert.deepEqual(relation(await read(outside.id), 'external_in'), relation(peerBefore, 'external_in'));
+  } finally {
+    await f.close();
+  }
+});
+
 test('duplicate database persists both content modes and remaps self relations and document identities', async () => {
   const f = await fixture();
   try {

@@ -121,6 +121,7 @@ import {
   DatabaseReciprocalRelationConflict, planReciprocalRelationEdits, reciprocalRelationSchemaUnchanged,
   type ReciprocalRelationDataset,
 } from '../lib/database-reciprocal-relations';
+import { copyDatabaseRelation } from '../lib/database-relation-copy';
 import { projectMissingDatabaseRelationRows } from '../lib/database-relation-availability';
 import { databaseDateFilterContextFromHeaders } from '../lib/database-date-filter';
 import {
@@ -2636,6 +2637,7 @@ function duplicateDashboard(view: DbView, sourceId: string, ids: ReadonlyMap<str
 async function planDatabaseDuplicateEntry(
   db: D1Database, actor: string, source: Page, destination: Page, withContent: boolean, ids: ReadonlyMap<string, string>,
   emptyDatabases: ReadonlySet<string>, original: Awaited<ReturnType<typeof stored>>,
+  originalSchemas: ReadonlyMap<string, DbData>,
 ) {
   const { data, raw } = original;
   const clearedRelations = new Set(data.schema.properties.flatMap(({ id, relation }) =>
@@ -2670,8 +2672,9 @@ async function planDatabaseDuplicateEntry(
     views: data.views.map((view) => withoutDatabaseFormSharing(duplicateDashboard(view, source.id, ids))),
     schema: { properties: data.schema.properties.map((prop) => {
       const relation = prop.relation;
-      const databaseId = relation && ids.get(relation.databaseId);
-      return databaseId ? { ...prop, relation: { ...relation, databaseId } } : prop;
+      return relation ? { ...prop, relation: copyDatabaseRelation(
+        source.id, prop, ids.get(relation.databaseId), originalSchemas.get(relation.databaseId),
+      ) } : prop;
     }) },
   });
   const referencedIds = [
@@ -2734,11 +2737,12 @@ databaseRouter.post('/:id/duplicate', async (c) => {
       const allDatabases = [...originals, ...nestedDatabases];
       const nestedData = await Promise.all(nestedDatabases.map((entry) => stored(db, entry, false)));
       const databases = [...originalData, ...nestedData];
+      const originalSchemas = new Map(allDatabases.map(({ id }, index) => [id, databases[index]!.data]));
       const drafts = await Promise.all(allDatabases.map((entry, index) => {
         const target: Page = destinations[index] ?? { ...entry, id: ids.get(entry.id)!, parentId: ids.get(entry.parentId!)!,
           scope: destination.scope, teamId: destination.teamId, ownerId, wrappedKey: null, createdAt: stamp, updatedAt: stamp };
         return planDatabaseDuplicateEntry(db, actor.id, entry, target, request.withContent && index < originals.length,
-          ids, emptyDatabases, databases[index]!);
+          ids, emptyDatabases, databases[index]!, originalSchemas);
       }));
       const plannedDatabases = new Map(drafts.map(({ destination, draft }) => [destination.id, draft]));
       const externalIds = [...new Set(drafts.flatMap(({ referencedIds }) => referencedIds.filter((id) => !plannedDatabases.has(id))))];

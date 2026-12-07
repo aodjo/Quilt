@@ -103,6 +103,50 @@ test('workspace duplication keeps owned data sources and their rows in the copie
   } finally { await f.close(); }
 });
 
+test('workspace duplication reconnects reciprocal properties and row IDs only when both databases are copied', async () => {
+  const f = await fixture();
+  try {
+    const left = await f.page('Left database', { type: 'database' });
+    const right = await f.page('Right database', { type: 'database' });
+    const stamp = new Date().toISOString();
+    const seed = (pageId: string, propertyId: string, inversePropertyId: string, rowId: string, peerId: string, peerRow: string) => {
+      const entry = f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)!;
+      const data = JSON.parse(String(entry.content)) as DbData;
+      data.schema.properties.push({
+        id: propertyId, name: propertyId, type: 'relation', relation: { databaseId: peerId, inversePropertyId },
+      });
+      data.rows.push({ id: rowId, cells: { title: rowId, [propertyId]: [peerRow] }, createdAt: stamp, updatedAt: stamp });
+      f.db.sqlite.prepare('UPDATE page_content SET content=? WHERE page_id=?').run(JSON.stringify(data), pageId);
+    };
+    seed(left.id, 'outgoing', 'incoming', 'left-row', right.id, 'right-row');
+    seed(right.id, 'incoming', 'outgoing', 'right-row', left.id, 'left-row');
+    const copy = async (ids: string[]) => {
+      const result = await f.copy({ ids, targetWorkspaceId: f.target.id, destination: { kind: 'private' },
+        requestId: crypto.randomUUID() });
+      assert.equal(result.status, 200, await result.clone().text());
+      const { copies } = await result.json() as WorkspaceCopyResult;
+      return new Map(copies.map(({ sourceId, pageId }) => [sourceId, pageId]));
+    };
+    const readCopy = (pageId: string) =>
+      f.json<DbData>('owner', `/api/database/${pageId}`, 'GET', undefined, f.target.id);
+    const together = await copy([left.id, right.id]);
+    const leftCopy = await readCopy(together.get(left.id)!);
+    const rightCopy = await readCopy(together.get(right.id)!);
+    const relation = (data: DbData, id: string) => data.schema.properties.find((property) => property.id === id)?.relation;
+    assert.deepEqual(relation(leftCopy, 'outgoing'), { databaseId: together.get(right.id), inversePropertyId: 'incoming' });
+    assert.deepEqual(relation(rightCopy, 'incoming'), { databaseId: together.get(left.id), inversePropertyId: 'outgoing' });
+    assert.notEqual(leftCopy.rows[0]?.id, 'left-row');
+    assert.notEqual(rightCopy.rows[0]?.id, 'right-row');
+    assert.deepEqual(leftCopy.rows[0]?.cells.outgoing, [rightCopy.rows[0]?.id]);
+    assert.deepEqual(rightCopy.rows[0]?.cells.incoming, [leftCopy.rows[0]?.id]);
+
+    const apart = await copy([left.id]);
+    const isolated = await readCopy(apart.get(left.id)!);
+    assert.equal(relation(isolated, 'outgoing'), undefined);
+    assert.equal(isolated.rows[0]?.cells.outgoing, undefined);
+  } finally { await f.close(); }
+});
+
 test('workspace duplication copies a real nested database and its saved attachments, without sharing or mutating the original', async () => {
   const f = await fixture();
   try {
