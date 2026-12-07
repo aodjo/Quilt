@@ -455,14 +455,17 @@ export function LinkedDatabaseBlock({
       await refresh.current();
     });
   };
-  const reorderLinkedRow = async (rowIds: string | string[], beforeId: string | null, clearSorts = false, groupChange?: TableRowGroupChange) => {
+  const reorderLinkedRow = async (
+    rowIds: string | string[], beforeId: string | null, clearSorts = false,
+    groupChange?: TableRowGroupChange, sortedFilteredRows?: readonly string[],
+  ) => {
     if (Array.isArray(rowIds) && canEdit && actorId) {
       const historyId = crypto.randomUUID();
       let action: DbViewRowOrderMutation;
       if (groupChange) {
         action = { type: 'view.row.groupMove', id: linkId, rowIds, beforeId, expectedRevision: data.revision, historyId, ...groupChange };
       } else if (clearSorts) {
-        const rowOrder = databaseViewRowOrder(data, selectedView, rowIds, beforeId, true);
+        const rowOrder = databaseViewRowOrder(data, selectedView, rowIds, beforeId, true, sortedFilteredRows);
         if (!rowOrder) return;
         action = { type: 'view.row.order', id: linkId, rowOrder, expectedSorts: sharedView.sorts, expectedRevision: data.revision, historyId };
       } else {
@@ -480,7 +483,7 @@ export function LinkedDatabaseBlock({
       }
       return;
     }
-    const rowOrder = databaseViewRowOrder(data, selectedView, rowIds, beforeId, clearSorts);
+    const rowOrder = databaseViewRowOrder(data, selectedView, rowIds, beforeId, clearSorts, sortedFilteredRows);
     if (!rowOrder) return;
     if (!await changeLinkedView({ rowOrder, ...(clearSorts && { sorts: [] }) })) {
       if (clearSorts) throw new Error(t('dbx.saveFailed'));

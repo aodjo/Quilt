@@ -239,15 +239,37 @@ export function visibleRows(
     return 0;
   });
 }
-export function databaseViewRowOrder(data: DbData, view: DbView, rowIds: string | readonly string[], beforeId: string | null, keepSortedOrder = false) {
-  const rows = keepSortedOrder
+export function databaseViewRowOrder(
+  data: DbData, view: DbView, rowIds: string | readonly string[], beforeId: string | null,
+  keepSortedOrder = false, sortedFilteredRows?: readonly string[],
+) {
+  const manualOrder = [...new Set([...(view.rowOrder ?? []), ...data.rows.map(({ id }) => id)])];
+  const rows = sortedFilteredRows ?? (keepSortedOrder
     ? visibleRows(data, { ...view, filters: [], chartSlices: [] }).map(({ id }) => id)
-    : [...new Set([...(view.rowOrder ?? []), ...data.rows.map(({ id }) => id)])];
+    : manualOrder);
   const selected = new Set(typeof rowIds === 'string' ? [rowIds] : rowIds);
   const moving = rows.filter((id) => selected.has(id));
   if (!moving.length || moving.length !== selected.size || (beforeId !== null && selected.has(beforeId))) return;
-  const order = rows.filter((id) => !selected.has(id));
-  const index = beforeId === null ? order.length : order.indexOf(beforeId);
+  const stationary = rows.filter((id) => !selected.has(id));
+  let order = stationary;
+  if (sortedFilteredRows) {
+    const visibleRanks = new Map(stationary.map((id, index) => [id, index]));
+    if (beforeId !== null && !visibleRanks.has(beforeId)) return;
+    let nextVisible = 0;
+    order = manualOrder.filter((id) => !selected.has(id)).flatMap((id) => {
+      const rank = visibleRanks.get(id);
+      if (rank === undefined) return [id];
+      if (rank < nextVisible) return [];
+      // Pull out-of-order visible rows forward without re-sorting the hidden rows.
+      const ready = stationary.slice(nextVisible, rank + 1);
+      nextVisible = rank + 1;
+      return ready;
+    });
+    if (nextVisible !== stationary.length) return;
+  }
+  const lastVisible = sortedFilteredRows ? stationary.at(-1) : undefined;
+  const index = beforeId !== null ? order.indexOf(beforeId)
+    : lastVisible === undefined ? order.length : order.indexOf(lastVisible) + 1;
   if (index < 0) return;
   order.splice(index, 0, ...moving);
   return order;

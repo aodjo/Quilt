@@ -64,7 +64,10 @@ export interface TableRowDragHandle {
 }
 export type TableRowGroupChange = Pick<DbTableRowGroupMove, 'propertyId' | 'updates'>;
 export type TableRowParentMove = Pick<DbTableRowParentMove, 'rowIds' | 'parentRowId' | 'beforeId'>;
-export type ReorderTableRow = (rowIds: string[], beforeId: string | null, clearSorts: boolean, groupChange?: TableRowGroupChange) => Promise<unknown>;
+export type ReorderTableRow = (
+  rowIds: string[], beforeId: string | null, clearSorts: boolean,
+  groupChange?: TableRowGroupChange, sortedFilteredRows?: readonly string[],
+) => Promise<unknown>;
 
 interface Props {
   databaseId?: string;
@@ -339,7 +342,9 @@ export function TableGrid({
     { kind: 'import'; key: string; side: RowDropSide | 'inside' } |
     { kind: 'group' | 'sub-item'; key: string }
   >();
-  const [sortedDrop, setSortedDrop] = useState<{ scope: string; rowIds: string[]; beforeId: string | null }>();
+  const [sortedDrop, setSortedDrop] = useState<{
+    scope: string; rowIds: string[]; beforeId: string | null; filtered?: true;
+  }>();
   const [clipboardBusy, setClipboardBusy] = useState(false);
   const [clipboardError, setClipboardError] = useState('');
   const [pasteSelection, setPasteSelection] = useState<PasteSelection>();
@@ -610,7 +615,7 @@ export function TableGrid({
       beforeId = rows[0]?.id ?? null;
     }
     return (rowIds: string[]) => {
-      if (rowIds.length) setSortedDrop({ scope: reorderScope, rowIds, beforeId });
+      if (rowIds.length) setSortedDrop({ scope: reorderScope, rowIds, beforeId, ...(filteredRows && { filtered: true }) });
     };
   };
   const sidebarImportDrop = (
@@ -1775,7 +1780,8 @@ export function TableGrid({
     {sortedDrop?.scope === reorderScope && onReorderRow && !readOnly &&
       sortedDrop.rowIds.every((id) => data.rows.some((row) => row.id === id)) && (
       <DatabaseViewActionDialog mode="removeSorts" label=""
-        onConfirm={() => onReorderRow(sortedDrop.rowIds, sortedDrop.beforeId, true)}
+        onConfirm={() => onReorderRow(sortedDrop.rowIds, sortedDrop.beforeId, true, undefined,
+          sortedDrop.filtered ? selectableRows.map(({ id }) => id) : undefined)}
         onClose={() => setSortedDrop(undefined)} />
     )}
     {selection.enabled && onBulkMutate && (

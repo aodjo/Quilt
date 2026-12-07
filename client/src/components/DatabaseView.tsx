@@ -1212,7 +1212,7 @@ function DatabasePanel({
   }
   const updateViewDraft = (patch: Partial<Pick<DbView, 'filters' | 'sorts'>>) =>
     setViewDrafts((current) => ({ ...current, [view.id]: { ...current[view.id], ...patch } }));
-  const reorderTableRow: ReorderTableRow = async (rowIds, beforeId, clearSorts, groupChange) => {
+  const reorderTableRow: ReorderTableRow = async (rowIds, beforeId, clearSorts, groupChange, sortedFilteredRows) => {
     const historyId = crypto.randomUUID();
     if (groupChange) {
       await mutate({ type: 'view.row.groupMove', id: view.id, rowIds, beforeId, expectedRevision: data.revision, historyId, ...groupChange });
@@ -1223,7 +1223,7 @@ function DatabasePanel({
       await mutate({ type: 'view.row.move', id: view.id, ...rows, beforeId, historyId });
       return;
     }
-    const rowOrder = databaseViewRowOrder(data, view, rowIds, beforeId, true);
+    const rowOrder = databaseViewRowOrder(data, view, rowIds, beforeId, true, sortedFilteredRows);
     if (!rowOrder) return;
     await mutate({ type: 'view.row.order', id: view.id, rowOrder, expectedSorts: savedView?.sorts ?? [], expectedRevision: data.revision, historyId });
     if (viewDraft?.sorts) updateViewDraft({ sorts: undefined });

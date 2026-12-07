@@ -99,6 +99,20 @@ test('clearing a sort while reordering preserves the sorted positions of filtere
   assert.deepEqual(databaseViewRowOrder(data, view, 'c', 'a'), ['c', 'a', 'b']);
   assert.deepEqual(view.sorts, [{ propertyId: 'n', direction: 'asc' }]);
 });
+test('clearing a sorted transfer keeps hidden rows in their existing relative order', () => {
+  const { data, view } = fixture();
+  const originalOrder = ['hidden-first', 'anchor', 'hidden-middle', 'earlier', 'hidden-next', 'next', 'hidden-tail', 'moved'];
+  data.rows = originalOrder.map((id) => ({ ...data.rows[0]!, id }));
+  view.rowOrder = originalOrder;
+  const sortedFilter = ['moved', 'earlier', 'anchor', 'next'];
+  assert.deepEqual(databaseViewRowOrder(data, view, 'moved', 'next', true, sortedFilter), [
+    'hidden-first', 'earlier', 'anchor', 'hidden-middle', 'hidden-next', 'moved', 'next', 'hidden-tail',
+  ]);
+  assert.deepEqual(databaseViewRowOrder(data, view, 'moved', null, true, sortedFilter), [
+    'hidden-first', 'earlier', 'anchor', 'hidden-middle', 'hidden-next', 'next', 'moved', 'hidden-tail',
+  ]);
+  assert.equal(databaseViewRowOrder(data, view, 'moved', 'hidden-next', true, sortedFilter), undefined);
+});
 test('saved filters combine AND/OR with typed numbers, dates, checkboxes and option IDs', () => {
   const { data, view } = fixture();
   view.filters = [
