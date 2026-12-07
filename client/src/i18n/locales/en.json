@@ -1968,6 +1968,7 @@
   "dbx.property.aggregate.percent_checked": "Percent checked",
   "dbx.property.aggregate.earliest_date": "Earliest date",
   "dbx.property.aggregate.latest_date": "Latest date",
+  "dbx.property.aggregate.date_range": "Date range",
   "dbx.row.detail": "Row details",
   "dbx.row.close": "Close",
   "dbx.row.openPage": "Open as full page",

@@ -1968,6 +1968,7 @@
   "dbx.property.aggregate.percent_checked": "체크된 비율",
   "dbx.property.aggregate.earliest_date": "가장 이른 날짜",
   "dbx.property.aggregate.latest_date": "가장 늦은 날짜",
+  "dbx.property.aggregate.date_range": "기간",
   "dbx.row.detail": "행 상세",
   "dbx.row.close": "닫기",
   "dbx.row.openPage": "전체 페이지로 열기",

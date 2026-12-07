@@ -2284,6 +2284,10 @@ try {
   await request(`${rollupCalendarApi}/mutate`, 'POST', {
     type: 'property.add', property: { id: 'rollup-origin-date', name: '연결된 날짜', type: 'date' },
   });
+  for (const property of [
+    { id: 'rollup-origin-formula', name: '수식 날짜', type: 'formula', formula: 'dateStart(prop("연결된 날짜"))' },
+    { id: 'rollup-origin-text', name: '날짜 모양 텍스트', type: 'formula', formula: 'formatDate(dateStart(prop("연결된 날짜")), "YYYY-MM-DD")' },
+  ]) await request(`${rollupCalendarApi}/mutate`, 'POST', { type: 'property.add', property });
   await request(`${rollupCalendarApi}/mutate`, 'POST', { type: 'row.add', row: {
     id: rollupCalendarRowId, cells: { title: '원본 일정', 'rollup-origin-date': '2026-12-18/2026-12-20' },
     createdAt: now, updatedAt: now,
@@ -2298,6 +2302,12 @@ try {
       id, name, type: 'rollup', rollup: { relationPropertyId: 'formula-calendar-relation', propertyId: 'rollup-origin-date', aggregation },
     })),
   ]) await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'property.add', property });
+  const rangeRollupId = 'calendar-rollup-range-editor';
+  const rangeRollupName = '기간 롤업';
+  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'property.add', property: {
+    id: rangeRollupId, name: rangeRollupName, type: 'rollup',
+    rollup: { relationPropertyId: 'formula-calendar-relation', propertyId: 'rollup-origin-date', aggregation: 'show_original' },
+  } });
   const inputDay = '2026-12-15';
   const formulaDay = '2026-12-16';
   for (const [id, title, date] of [
@@ -2311,6 +2321,48 @@ try {
       createdAt: now, updatedAt: now,
     } });
   }
+  stage = 'configuring a duration rollup only for typed date targets';
+  await page.goto(`${origin}/${formulaCalendar.id}`);
+  const rollupEditor = page.getByRole('dialog', { name: '속성 편집', exact: true });
+  const rollupTarget = rollupEditor.getByRole('combobox', { name: '가져올 속성', exact: true });
+  const rollupAggregation = rollupEditor.getByRole('combobox', { name: '계산', exact: true });
+  const rangeOption = rollupAggregation.locator('option[value="date_range"]');
+  const openRollupEditor = async () => {
+    await page.getByRole('button', { name: `${rangeRollupName} 속성 편집`, exact: true }).click();
+    await page.locator('.qdb-column-menu:popover-open').getByRole('button', { name: '속성 편집', exact: true }).click();
+    await rollupTarget.and(page.locator('select:enabled')).waitFor();
+  };
+  await openRollupEditor();
+  assert.equal(await rangeOption.textContent(), '기간');
+  await rollupAggregation.selectOption('date_range');
+  await rollupTarget.selectOption('rollup-origin-formula');
+  assert.equal(await rollupAggregation.inputValue(), 'date_range');
+  await rollupTarget.selectOption('rollup-origin-text');
+  assert.equal(await rangeOption.count(), 0);
+  assert.equal(await rollupAggregation.inputValue(), 'show_original');
+  await rollupTarget.selectOption('rollup-origin-date');
+  await rollupAggregation.selectOption('date_range');
+  await rollupEditor.getByRole('button', { name: '저장', exact: true }).click();
+  await rollupEditor.waitFor({ state: 'hidden' });
+  const configuredRollupData = await request<DbData>(formulaCalendarApi);
+  assert.equal(configuredRollupData.schema.properties.find(({ id }) => id === rangeRollupId)?.rollup?.aggregation, 'date_range');
+  const rangeTable = configuredRollupData.views.find(({ type }) => type === 'table');
+  assert.ok(rangeTable);
+  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.update', id: rangeTable.id,
+    patch: { aggregations: { [rangeRollupId]: 'count' } } });
+  await page.reload();
+  await openRollupEditor();
+  assert.equal(await rollupAggregation.inputValue(), 'date_range');
+  await page.keyboard.press('Escape');
+  await rollupEditor.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: `${rangeRollupName} 계산`, exact: true }).click();
+  const rollupFooter = page.getByRole('menu', { name: `${rangeRollupName} 계산`, exact: true });
+  await rollupFooter.waitFor();
+  assert.equal(await rollupFooter.getByRole('menuitemradio', { name: '기간', exact: true }).count(), 0);
+  await page.keyboard.press('Escape');
+  console.log('Verified Date range rollup configuration accepts typed dates, survives reload, and stays out of footer summaries.');
+
+  stage = 'choosing a typed read-only date formula for Calendar placement';
   await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.add', view: {
     id: formulaCalendarViewId, name: '수식 달력', type: 'calendar', dateProperty: formulaCalendarDateId,
     filters: [{ id: 'exclude-row', propertyId: 'title', operator: 'not_contains', value: '필터 제외' }],

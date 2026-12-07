@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronUp, Copy, Plus, Trash2, X } from 'lucide-react';
 import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
@@ -10,8 +10,9 @@ import type {
   DbOptionColor,
   DbProperty,
   DbPropertyType,
+  DbRollupAggregation,
 } from '../../../../worker/src/lib/database-types';
-import { validateFormula } from '../../../../worker/src/lib/database-formula';
+import { databaseCalendarDateProperties, validateFormula } from '../../../../worker/src/lib/database-formula';
 import { isDatabaseIdPrefix, normalizeDatabaseIdPrefix, suggestDatabaseIdPrefix } from '../../../../worker/src/lib/database-unique-id';
 import { databaseButtonConfirmations, databaseButtonOpeningOrderValid, databaseButtonOpenings, databaseButtonUrl, databaseButtonVariableError } from '../../../../worker/src/lib/database-button';
 import {
@@ -103,7 +104,7 @@ export function PropertyEditor({
   const [databaseId, setDatabaseId] = useState(property?.relation?.databaseId ?? '');
   const [relationId, setRelationId] = useState(property?.rollup?.relationPropertyId ?? '');
   const [targetPropertyId, setTargetPropertyId] = useState(property?.rollup?.propertyId ?? '');
-  const [aggregation, setAggregation] = useState<DbAggregation>(
+  const [aggregation, setAggregation] = useState<DbRollupAggregation>(
     property?.rollup?.aggregation ?? 'show_original',
   );
   const [numberFormat, setNumberFormat] = useState<NonNullable<DbProperty['numberFormat']>>(
@@ -130,6 +131,9 @@ export function PropertyEditor({
       ? (relationProperties.find((item) => item.id === relationId)?.relation?.databaseId ?? '')
       : '';
   const targetData = target?.id === targetDatabaseId ? target.data : undefined;
+  const targetProperties = targetData?.schema.properties;
+  const dateTargets = useMemo(() => databaseCalendarDateProperties(targetProperties ?? []), [targetProperties]);
+  const canRollupDateRange = dateTargets.some(({ id }) => id === targetPropertyId);
   const formulaError = type === 'formula' ? validateFormula(formula) : null;
   const selectable = ['select', 'multi_select', 'status'].includes(type);
   const titleProperty = property?.type === 'title';
@@ -143,7 +147,8 @@ export function PropertyEditor({
   const recipients = button.notify?.recipients;
   const invalidConfiguration =
     (type === 'relation' && !databaseId) ||
-    (type === 'rollup' && (!relationId || !targetPropertyId)) ||
+    (type === 'rollup' && (!relationId || !targetPropertyId ||
+      (aggregation === 'date_range' && !!targetProperties && !canRollupDateRange))) ||
     (type === 'unique_id' && (invalidPrefix || hasOtherUniqueId)) ||
     (type === 'button' && (
       button.rowEdits?.some(({ edits }) => !edits.length) ||
@@ -656,6 +661,7 @@ export function PropertyEditor({
                   onChange={(event) => {
                     setRelationId(event.target.value);
                     setTargetPropertyId('');
+                    if (aggregation === 'date_range') setAggregation('show_original');
                   }}
                 >
                   <option value="">{t('dbx.property.chooseRelation')}</option>
@@ -672,7 +678,12 @@ export function PropertyEditor({
                   <select
                     value={targetPropertyId}
                     disabled={busy || !targetData}
-                    onChange={(event) => setTargetPropertyId(event.target.value)}
+                    onChange={(event) => {
+                      const id = event.target.value;
+                      setTargetPropertyId(id);
+                      if (aggregation === 'date_range' && !dateTargets.some((property) => property.id === id))
+                        setAggregation('show_original');
+                    }}
                   >
                     <option value="">
                       {t(
@@ -699,13 +710,18 @@ export function PropertyEditor({
                 <select
                   value={aggregation}
                   disabled={busy}
-                  onChange={(event) => setAggregation(event.target.value as DbAggregation)}
+                  onChange={(event) => setAggregation(event.target.value as DbRollupAggregation)}
                 >
                   {AGGREGATIONS.map((value) => (
                     <option key={value} value={value}>
                       {t(`dbx.property.aggregate.${value}`)}
                     </option>
                   ))}
+                  {(canRollupDateRange || aggregation === 'date_range') && (
+                    <option value="date_range" disabled={!canRollupDateRange}>
+                      {t('dbx.property.aggregate.date_range')}
+                    </option>
+                  )}
                 </select>
               </label>
             </>
