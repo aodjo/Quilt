@@ -19,6 +19,7 @@ import { readTableClipboard, writeTableClipboard } from '../../lib/databaseTable
 import { databaseRowSidebarDrag, SIDEBAR_DOCUMENT_DRAG, startDatabaseRowSidebarDrag, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import type { LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
 import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-grouping';
+import { databaseRowTransferTitleFilter } from '../../../../worker/src/lib/database-row-transfer-title';
 import {
   databaseGroupLabel,
   databaseGroupMultiMode,
@@ -386,9 +387,13 @@ export function TableGrid({
         }))
     : [];
   const grouped = !!groupProperty;
+  const transferView = sidebarDocumentTarget?.rowTransferView;
+  const hasTransferFilters = !!(view.filters.length || transferView?.saved.filters.length);
+  const canTransferIntoTitleFilter = transferView && !transferView.hasLocalChanges &&
+    !view.sorts.length && !!databaseRowTransferTitleFilter(data, transferView.saved);
   const transferTarget = !readOnly && databaseId && sidebarDocumentTarget &&
     !view.groupBy && !view.subGroupBy && view.subItemsFilter !== 'children' &&
-    !view.filters.length && !view.chartSlices?.length && !quickSearchActive
+    (!hasTransferFilters || canTransferIntoTitleFilter) && !view.chartSlices?.length && !quickSearchActive
     ? { databaseId, ...sidebarDocumentTarget } : undefined;
   const canInsertSidebarPage = !groupProperty || canImportIntoDatabaseGroup(groupProperty);
   const sidebarImport = useSidebarDocumentImport(databaseId, view.id, readOnly ? undefined : sidebarDocumentTarget);
@@ -717,7 +722,7 @@ export function TableGrid({
       groupKey === undefined ? placements : groupsByKey.get(groupKey)?.placements ?? [], edge,
     ), edge === 'before' ? 'after' : 'before', sidebarEdgePosition(edge, groupKey),
     edge === 'after' && groupKey === undefined && data.rows.length === 0 &&
-      !view.sorts.length && !confirmReorderSorts);
+      !hasTransferFilters && !view.sorts.length && !confirmReorderSorts);
   const pageEdgeDrag = useEffectEvent((event: globalThis.DragEvent) => {
     const source = draggedPlacement();
     const table = grid.current;

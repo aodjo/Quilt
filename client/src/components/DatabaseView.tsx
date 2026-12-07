@@ -1201,6 +1201,7 @@ function DatabasePanel({
       </div>
     );
   const displayData = { ...scopeRows(data), relationOptions: choices };
+  const persistedView = data.views.find(({ id }) => id === view.id);
   function clearViewDraft(id: string) {
     setViewDrafts((current) => {
       const next = { ...current };
@@ -1461,6 +1462,9 @@ function DatabasePanel({
         tablePageDropRegion={embedded ? undefined : databaseSection}
         sidebarDocumentTarget={canConfigure && !publicLink && !archivedOnly && !rowRelationScope ? {
           beforeMove: async () => (await (flushRow.current?.() ?? true)) && !pending.current.length && !failed.current.length,
+          rowTransferView: persistedView ? {
+            saved: persistedView, hasLocalChanges: !!viewDraft || savedView === localView,
+          } : undefined,
         } : undefined}
         publicLink={publicLink}
         commentUser={publicCommentUser}

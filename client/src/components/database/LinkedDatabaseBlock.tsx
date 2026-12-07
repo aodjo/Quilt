@@ -584,6 +584,7 @@ export function LinkedDatabaseBlock({
         tablePageDropRegion={tablePageDropRegion}
         sidebarDocumentTarget={canConfigure && canEdit ? {
           linked: true, beforeMove: async () => !history.busy && (await (flushRow.current?.() ?? true)),
+          rowTransferView: { saved: sharedView, hasLocalChanges: !!draft },
         } : undefined}
         activeRowId={currentRow?.id}
         peekOrder={peekOrder}

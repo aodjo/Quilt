@@ -11,6 +11,7 @@ import { useDatabaseActionHistory, useDatabaseHistoryScope } from './useDatabase
 export interface SidebarDocumentTarget {
   linked?: true;
   beforeMove: () => boolean | Promise<boolean>;
+  rowTransferView?: { saved: api.DbView; hasLocalChanges: boolean };
 }
 
 export type SidebarDocumentPlacement = LibraryDatabaseDropPosition | { insideRowId: string };
