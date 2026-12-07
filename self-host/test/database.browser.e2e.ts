@@ -11317,9 +11317,27 @@ try {
   await startTableRowDrag(mainTable, moveCharlie);
   assert.deepEqual(await dragPreview.locator('[data-table-drag-preview-row]').evaluateAll((rows) =>
     rows.map((row) => row.getAttribute('data-table-drag-preview-row'))), [moveAlpha, moveCharlie]);
-  await page.keyboard.press('Escape');
+  await page.keyboard.down('Escape');
+  await dragPreview.waitFor({ state: 'detached' });
+  await page.mouse.up();
+  await page.keyboard.up('Escape');
+  await groupRowSelection(mainTable, moveAlpha).and(page.locator('[aria-checked="false"]')).waitFor();
+  assert.equal(await groupRowSelection(mainTable, moveCharlie).getAttribute('aria-checked'), 'false');
+  assert.deepEqual(await tableRowIds(workingTableGroup(mainTable)), [moveBravo, moveDelta, moveAlpha, moveCharlie]);
+  await groupRowSelection(mainTable, moveAlpha).check();
+  await groupRowSelection(mainTable, moveCharlie).check();
+
+  stage = 'releasing a table row drag outside the table retains the selection';
+  await startTableRowDrag(mainTable, moveBravo);
+  const tableBounds = await mainTable.boundingBox();
+  const viewport = page.viewportSize();
+  assert.ok(tableBounds && viewport && tableBounds.y + tableBounds.height + 30 < viewport.height);
+  await page.mouse.move(tableBounds.x + 40, tableBounds.y + tableBounds.height + 30, { steps: 6 });
+  await page.mouse.move(tableBounds.x + 41, tableBounds.y + tableBounds.height + 30);
   await page.mouse.up();
   await dragPreview.waitFor({ state: 'detached' });
+  assert.equal(await groupRowSelection(mainTable, moveAlpha).getAttribute('aria-checked'), 'true');
+  assert.equal(await groupRowSelection(mainTable, moveCharlie).getAttribute('aria-checked'), 'true');
 
   stage = 'dragging only the selected rows from an unselected table handle';
   await startTableRowDrag(mainTable, moveBravo);
@@ -11329,6 +11347,9 @@ try {
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await dragPreview.waitFor({ state: 'detached' });
+  await groupRowSelection(mainTable, moveAlpha).and(page.locator('[aria-checked="false"]')).waitFor();
+  await groupRowSelection(mainTable, moveAlpha).check();
+  await groupRowSelection(mainTable, moveCharlie).check();
   const multiTableOrder = page.waitForResponse((response) => response.url().endsWith(`${groupMoveApi}/mutate`) &&
     response.request().postDataJSON()?.type === 'view.row.move');
   await dropTableRowAtEdge(workingTableGroup(mainTable), moveBravo, 'first');

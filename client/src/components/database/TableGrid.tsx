@@ -305,6 +305,7 @@ export function TableGrid({
   }>();
   const draggingRow = useRef<{ scope: string; key: string; keys: string[]; selected: boolean }>(null);
   const dismissRowDragPreview = useRef<() => void>(undefined);
+  const rowDragEscape = useRef<AbortController>(undefined);
   const [rowDrop, setRowDrop] = useState<
     { kind: 'row'; key: string; side: RowDropSide } | { kind: 'group' | 'sub-item'; key: string }
   >();
@@ -381,7 +382,10 @@ export function TableGrid({
   }
   const rowSelectionScope = `${scope}:${selectionContext}`;
   const reorderScope = JSON.stringify([rowSelectionScope, view.sorts, confirmReorderSorts]);
-  useEffect(() => () => dismissRowDragPreview.current?.(), [reorderScope]);
+  useEffect(() => () => {
+    dismissRowDragPreview.current?.();
+    rowDragEscape.current?.abort();
+  }, [reorderScope]);
   const selection = useTableRowSelection(rowSelectionScope, canBulkMutate, selectionCandidates, placements);
   const rowsById = selection.ids.size ? new Map(data.rows.map((row) => [row.id, row])) : undefined;
   const selectedRows = [...selection.ids].flatMap((id) => rowsById?.get(id) ?? []);
@@ -451,6 +455,32 @@ export function TableGrid({
     dismissRowDragPreview.current?.();
     dismissRowDragPreview.current = undefined;
     setRowDrop(undefined);
+  };
+  const finishRowDrag = (event: DragEvent<HTMLButtonElement>) => {
+    const selected = draggingRow.current?.selected;
+    clearRowDrag();
+    if (!selected || event.dataTransfer.dropEffect !== 'none') return;
+
+    // Native drag cancellation consumes Escape's keydown. Its paired keyup
+    // distinguishes Escape from a release outside the table.
+    const document = event.currentTarget.ownerDocument;
+    const controller = new AbortController();
+    rowDragEscape.current = controller;
+    const stop = () => {
+      controller.abort();
+      rowDragEscape.current = undefined;
+    };
+    const options = { signal: controller.signal, capture: true };
+    document.addEventListener('keyup', (key) => {
+      if (key.key !== 'Escape') return;
+      selection.clear();
+      stop();
+    }, options);
+    document.addEventListener('keydown', (key) => {
+      if (key.key !== 'Escape' || !key.repeat) stop();
+    }, options);
+    document.addEventListener('pointerdown', stop, options);
+    document.defaultView?.addEventListener('blur', stop, options);
   };
   const movePlacement = (source: RowPlacement, target: RowPlacement, side: RowDropSide, dragged = [source], groupChange?: TableRowGroupChange) => {
     if (!onReorderRow || readOnly || (!groupChange && !sameOrderSection(source, target))) return;
@@ -533,6 +563,8 @@ export function TableGrid({
     }, edge === 'before' ? 'after' : 'before');
   const dragHandle = (placement: RowPlacement): TableRowDragHandle => ({
     onDragStart: (event) => {
+      rowDragEscape.current?.abort();
+      rowDragEscape.current = undefined;
       const moving = new Map<string, RowPlacement>();
       if (selection.ids.size) {
         for (const candidate of placements) {
@@ -558,7 +590,7 @@ export function TableGrid({
         dismissRowDragPreview.current = showTableRowDragPreview(event, handleRow, previewRows);
       }
     },
-    onDragEnd: clearRowDrag,
+    onDragEnd: finishRowDrag,
     onKeyDown: onReorderRow ? (event) => {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
           (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
