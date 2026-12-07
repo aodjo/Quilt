@@ -997,7 +997,7 @@ try {
   });
   const receiverLink = await createInlineTable(inlineHost, relationTarget, '행을 받는 표', { rowOrder: [inlineAnchor, inlineTail] });
   const protectedLink = await createInlineTable(inlineHost, relationTarget, '필터와 정렬이 있는 받는 표', {
-    filters: [{ id: 'inline-target-protected', propertyId: 'title', operator: 'contains', value: '보호된' }],
+    filters: [{ id: 'inline-target-protected', propertyId: 'title', operator: 'starts_with', value: '보호된' }],
     sorts: [{ propertyId: 'title', direction: 'desc' }],
   });
   const inlineView = async (id: string) => (await request<{ data: DbData }>(`/api/database/linked/${id}`)).data.views[0];
@@ -1222,10 +1222,111 @@ try {
   assert.deepEqual(transfers.slice(sortedTransferCount), [transferApi, transferApi]);
   console.log('Verified cross-source drops precede sort confirmation, keeping sort preserves visible order, and removing it moves only the dropped row within the visibly sorted stationary rows.');
 
+  stage = 'moving into a linked Title-filtered table while keeping or removing its sort';
+  const titleNeedle = 'receiver';
+  const combinedHost = await makePage('정렬과 이름 필터로 항목을 받는 인라인 표 문서');
+  const combinedReceiver = await makePage('정렬과 이름 필터가 있는 데이터 소스', { type: 'database' });
+  const combinedAnchor = 'inline-combined-anchor';
+  const combinedTail = 'inline-combined-tail';
+  const combinedHidden = 'inline-combined-hidden';
+  for (const [id, title] of [
+    [combinedAnchor, `M ${titleNeedle} 기준 항목`],
+    [combinedTail, `Z ${titleNeedle} 마지막 항목`],
+    [combinedHidden, 'P 이름 필터로 숨겨진 기존 항목'],
+  ]) await mutate(combinedReceiver, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
+  const prepareCombinedRow = async (id: string, title: string) => {
+    const body = `${title}에서 보존할 본문`;
+    await mutate(relationSource, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
+    const { pageId } = await request<{ pageId: string }>(`${databaseApi(relationSource)}/row/${id}/page`);
+    await saveBody(pageId, body);
+    return { id, title, adaptedTitle: title + titleNeedle, body, pageId };
+  };
+  const combinedKept = await prepareCombinedRow('inline-combined-keep', 'A 정렬을 유지할 항목');
+  const combinedManual = await prepareCombinedRow('inline-combined-remove', 'B 정렬을 제거할 항목');
+  const combinedSenderLink = await createInlineTable(combinedHost, relationSource, '정렬과 이름 필터로 옮길 원본 표');
+  const combinedFilters = [{ id: 'inline-combined-title', propertyId: 'title', operator: 'contains' as const, value: titleNeedle }];
+  const combinedReceiverLink = await createInlineTable(combinedHost, combinedReceiver, '정렬과 이름 필터가 적용된 받는 표', {
+    filters: combinedFilters, sorts: inlineSorts, rowOrder: [combinedTail, combinedHidden, combinedAnchor],
+  });
+  const combinedUrl = `${origin}/${combinedHost.id}`;
+  const hiddenBefore = (await readDb(combinedReceiver)).rows.find(({ id }) => id === combinedHidden);
+  assert.ok(hiddenBefore);
+  await page.goto(combinedUrl);
+  await localRow(combinedReceiverLink, combinedAnchor).waitFor();
+  assert.deepEqual(await uidRows(combinedReceiverLink), [combinedAnchor, combinedTail]);
+  const combinedOffset = transfers.length;
+  const dropCombinedRow = async (incoming: typeof combinedKept) => {
+    const { receiver, targetPosition } = await edgeOf(combinedReceiverLink, combinedAnchor);
+    const handle = localRow(combinedSenderLink, incoming.id).locator('[data-table-row-action-trigger]');
+    const response = await transfer(transferApi, () => handle.dragTo(receiver, { targetPosition }));
+    assert.deepEqual(response.request().postDataJSON(), {
+      rowIds: [incoming.id], destination: { kind: 'database', databaseId: combinedReceiver.id },
+      placement: { viewId: combinedReceiverLink, linked: true, rowId: combinedAnchor, position: 'after', titleContains: titleNeedle },
+    });
+    const receipt = await response.json() as DatabaseRowMoveResult;
+    assert.deepEqual(receipt.rows, [{ sourceRowId: incoming.id, rowId: incoming.id, pageId: incoming.pageId }]);
+    assert.ok(receipt.undoId);
+    await sortedPrompt.waitFor();
+    return receipt;
+  };
+  const verifyCombinedRow = async (incoming: typeof combinedKept, moved: boolean, order: string[], sorted = true) => {
+    const title = moved ? incoming.adaptedTitle : incoming.title;
+    await localRow(moved ? combinedReceiverLink : combinedSenderLink, incoming.id).getByText(title, { exact: true }).waitFor();
+    await localRow(moved ? combinedSenderLink : combinedReceiverLink, incoming.id).waitFor({ state: 'detached' });
+    assert.deepEqual(await uidRows(combinedReceiverLink), order);
+    const [originData, receiverData, view, documentPage] = await Promise.all([
+      readDb(relationSource), readDb(combinedReceiver), inlineView(combinedReceiverLink), readBody(incoming.pageId, incoming.body),
+    ]);
+    const row = (moved ? receiverData : originData).rows.find(({ id }) => id === incoming.id);
+    assert.equal(row?.pageId, incoming.pageId);
+    assert.equal(row?.cells.title, title);
+    assert.equal(documentPage.title, title);
+    assert.equal(documentPage.parentId, moved ? combinedReceiver.id : relationSource.id);
+    assert.equal([...originData.rows, ...receiverData.rows].filter(({ pageId }) => pageId === incoming.pageId).length, 1);
+    assert.deepEqual(receiverData.rows.find(({ id }) => id === combinedHidden), hiddenBefore);
+    assert.deepEqual(view.filters, combinedFilters);
+    assert.deepEqual(view.sorts, sorted ? inlineSorts : []);
+    assert.ok(view.rowOrder?.includes(combinedHidden));
+    if (!sorted) assert.deepEqual(view.rowOrder.filter((id) => id !== combinedHidden), order);
+    assert.equal(page.url(), combinedUrl);
+  };
+
+  const combinedReceipt = await dropCombinedRow(combinedKept);
+  const combinedSortedOrder = [combinedKept.id, combinedAnchor, combinedTail];
+  await verifyCombinedRow(combinedKept, true, combinedSortedOrder);
+  await sortedPrompt.getByRole('button', { name: '제거하지 않음', exact: true }).click();
+  await sortedPrompt.waitFor({ state: 'hidden' });
+  const combinedHistoryCell = localRow(combinedSenderLink, inlineSourceNeighbor).locator('td[data-property-id="title"]');
+  const combinedUndo = await transfer(`${transferApi}/undo`, () => combinedHistoryCell.press('ControlOrMeta+z'));
+  assert.deepEqual(combinedUndo.request().postDataJSON(), { undoId: combinedReceipt.undoId });
+  const combinedUndone = await combinedUndo.json() as DatabaseRowMoveUndoResult;
+  assert.ok(combinedUndone.redoId);
+  await verifyCombinedRow(combinedKept, false, [combinedAnchor, combinedTail]);
+  const combinedRedo = await transfer(`${transferApi}/redo`, () => combinedHistoryCell.press('ControlOrMeta+Shift+z'));
+  assert.deepEqual(combinedRedo.request().postDataJSON(), { redoId: combinedUndone.redoId });
+  await verifyCombinedRow(combinedKept, true, combinedSortedOrder);
+  await page.reload();
+  await verifyCombinedRow(combinedKept, true, combinedSortedOrder);
+
+  await dropCombinedRow(combinedManual);
+  await verifyCombinedRow(combinedManual, true, [combinedKept.id, combinedManual.id, combinedAnchor, combinedTail]);
+  await sortedPrompt.getByRole('button', { name: '제거', exact: true }).click();
+  await sortedPrompt.waitFor({ state: 'hidden' });
+  const combinedManualOrder = [combinedKept.id, combinedAnchor, combinedManual.id, combinedTail];
+  await page.waitForFunction(({ id, rows }) => {
+    const actual = [...globalThis.document.querySelectorAll(`#linked-${id} tr[data-row-id]`)]
+      .map((entry) => entry.getAttribute('data-row-id'));
+    return actual.join(',') === rows.join(',');
+  }, { id: combinedReceiverLink, rows: combinedManualOrder });
+  await verifyCombinedRow(combinedManual, true, combinedManualOrder, false);
+  await page.reload();
+  await verifyCombinedRow(combinedManual, true, combinedManualOrder, false);
+  assert.deepEqual(transfers.slice(combinedOffset), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`, transferApi]);
+  console.log('Verified the Title filter applies before sort confirmation and survives either sort choice with the original row and body.');
+
   stage = 'moving matching and nonmatching titles into an inline Title contains filter';
   const filteredInlineHost = await makePage('이름 필터가 있는 인라인 표 이동');
   const filteredInlineTarget = await makePage('이름 필터로 받는 데이터 소스', { type: 'database' });
-  const titleNeedle = 'receiver';
   const matchingTitleRow = { id: 'inline-filter-matching', title: 'receiver가 포함된 원래 항목', body: '원래 제목과 함께 유지되는 본문' };
   const nonmatchingTitleRow = { id: 'inline-filter-nonmatching', title: '필터와 다른 원래 항목', body: '제목이 바뀌어도 유지되는 본문' };
   const adaptedTitle = `${nonmatchingTitleRow.title}${titleNeedle}`;
