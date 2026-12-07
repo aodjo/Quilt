@@ -3546,6 +3546,19 @@ export function applyDatabaseMutation(
       data.views[data.views.indexOf(target)] = updated;
       break;
     }
+    case 'view.row.order': {
+      const target = findView(action.id);
+      if (target.type !== 'table') fail('Table view required');
+      if (JSON.stringify(action.expectedSorts) !== JSON.stringify(target.sorts))
+        throw new DatabaseTableRowGroupMoveConflictError('The view sort changed. Refresh before reordering rows.');
+      const order = normalizeBulkDatabaseRowIds(action.rowOrder);
+      const available = new Set(data.rows.map(({ id }) => id));
+      if (order.some((key) => !available.has(key))) fail('Row not found');
+      if (!target.sorts.length && JSON.stringify(target.rowOrder) === JSON.stringify(order)) return data;
+      target.rowOrder = order;
+      target.sorts = [];
+      break;
+    }
     case 'view.row.move':
     case 'view.row.groupMove': {
       const target = findView(action.id);

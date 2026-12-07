@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { isDatabaseTableRowOrderMutation } from '../../../../worker/src/lib/database-types';
 import type { DatabaseHistoryDirection } from '../../lib/databaseActionHistory';
 import { notifyDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
 import { mutateDatabase, type DbData, type DbMutation } from '../../lib/api';
@@ -26,7 +27,8 @@ export function useDatabaseRowHistory(
   const record = useCallback((action: DbMutation): Promise<DbData> => {
     if (!sourceKey || !databaseId) return sender.current(action);
     const barrier = history.writeBarrier();
-    if (action.type !== 'row.update' && action.type !== 'row.bulkUpdate' && action.type !== 'row.paste') {
+    if (action.type !== 'row.update' && action.type !== 'row.bulkUpdate' && action.type !== 'row.paste' &&
+        !(isDatabaseTableRowOrderMutation(action) && action.historyId !== undefined)) {
       const write = barrier ? barrier.then(() => {
         if (!session.active) throw new DOMException('Database changed', 'AbortError');
         return sender.current(action);

@@ -680,6 +680,7 @@ export type DbTableRowGroupMove = {
   propertyId: string;
   updates: Array<{ id: string; value: DbValue }>;
   expectedRevision: number;
+  historyId?: string;
 };
 
 export type DbMutation =
@@ -768,8 +769,9 @@ export type DbMutation =
       hidden: boolean;
     }
   | { type: 'view.conditionalColor'; id: string; operation: DbConditionalColorOperation }
-  | ({ type: 'view.row.move'; id: string; beforeId: string | null } &
+  | ({ type: 'view.row.move'; id: string; beforeId: string | null; historyId?: string } &
       ({ rowId: string; rowIds?: never } | { rowId?: never; rowIds: string[] }))
+  | { type: 'view.row.order'; id: string; rowOrder: string[]; expectedSorts: DbSort[]; historyId?: string }
   | DbTableRowGroupMove
   | { type: 'view.timeline.column.move'; id: string; propertyId: string; targetId: string; side: 'before' | 'after' }
   | { type: 'view.timeline.column.aggregate'; id: string; propertyId: string; aggregation: DbViewAggregation | '' }
@@ -777,6 +779,12 @@ export type DbMutation =
   | { type: 'view.duplicate'; id: string; newId: string; name?: string }
   | { type: 'view.move'; id: string; beforeId: string | null }
   | { type: 'view.delete'; id: string };
+
+export type DbTableRowOrderMutation = Extract<DbMutation, { type: 'view.row.move' | 'view.row.order' | 'view.row.groupMove' }>;
+
+export function isDatabaseTableRowOrderMutation(action: DbMutation): action is DbTableRowOrderMutation {
+  return action?.type === 'view.row.move' || action?.type === 'view.row.order' || action?.type === 'view.row.groupMove';
+}
 
 export type DbBulkRowMutation = Extract<DbMutation, {
   type: 'row.bulkUpdate' | 'row.bulkDelete' | 'row.bulkDuplicate' | 'row.paste' | 'row.history';

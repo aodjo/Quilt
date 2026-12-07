@@ -11061,6 +11061,17 @@ try {
       .dragTo(table.locator(`tr[data-row-id="${before}"] [data-property-id="title"]`), { targetPosition: { x: 30, y: 3 } });
   };
   const mainTable = page.locator('.qdb-page > .qdb-table-scroll .qdb-table');
+  const tableHistory = async (table: Locator, sourceApi: string, direction: 'undo' | 'redo') => {
+    await table.locator('td[data-property-id="title"]').first().focus();
+    const transition = page.waitForResponse((response) => {
+      if (!response.url().endsWith(`${sourceApi}/mutate`)) return false;
+      const action = response.request().postDataJSON();
+      return action?.type === 'row.history' && action.direction === direction;
+    });
+    await page.keyboard.press(direction === 'undo' ? 'ControlOrMeta+z' : 'ControlOrMeta+Shift+z');
+    assert.equal((await transition).status(), 200);
+    await page.locator(`[data-database-history-status][data-database-history-direction="${direction}"]`).waitFor();
+  };
   await page.evaluate(() => {
     const setDragImage = DataTransfer.prototype.setDragImage;
     DataTransfer.prototype.setDragImage = function (image, x, y) {
@@ -11080,6 +11091,9 @@ try {
   assert.equal(dragPreview?.rowId, 'source-hidden');
   assert.ok(dragPreview?.cells[0]?.includes('숨길 업무'));
   assert.equal(dragPreview?.cells[1], '공유된 메모');
+  await tableHistory(mainTable, tasksSourceApi, 'undo');
+  assert.deepEqual(await tableRowIds(mainTable), ['source-visible', 'source-hidden']);
+  await tableHistory(mainTable, tasksSourceApi, 'redo');
   await page.reload();
   await mainTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
   assert.deepEqual(await tableRowIds(mainTable), ['source-hidden', 'source-visible']);
@@ -11098,6 +11112,10 @@ try {
   await dragTableRowBefore(mainTable, sortTail, sortHead);
   await removeSortDialog.getByRole('button', { name: t('dbx.table.removeSortsConfirm'), exact: true }).click();
   await removeSortDialog.waitFor({ state: 'detached' });
+  await tableHistory(mainTable, tasksSourceApi, 'undo');
+  assert.deepEqual(await tableRowIds(mainTable), [sortHead, sortTail]);
+  assert.deepEqual((await sourceData()).views[0]?.sorts, tableSort);
+  await tableHistory(mainTable, tasksSourceApi, 'redo');
   await page.reload();
   await mainTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
   assert.deepEqual(await tableRowIds(mainTable), [sortTail, sortHead]);
@@ -11109,15 +11127,33 @@ try {
   await page.goto(`${origin}/${reorderLinkedHost.id}?view=${reorderLinkedId}`);
   await linkedTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
   const underlyingOrder = (await sourceData()).views[0]?.rowOrder;
-  const linkedOrderSave = page.waitForResponse((response) => response.url().endsWith(`/api/database/linked/${reorderLinkedId}`) &&
-    response.request().method() === 'PATCH');
+  const linkedOrderSave = page.waitForResponse((response) => response.url().endsWith(`/api/database/linked/${reorderLinkedId}/row-move`) &&
+    response.request().method() === 'POST');
   await dragTableRowBefore(linkedTable, 'source-hidden', 'source-visible');
   assert.equal((await linkedOrderSave).status(), 200);
+  await tableHistory(linkedTable, tasksSourceApi, 'undo');
+  assert.deepEqual(await tableRowIds(linkedTable), ['source-visible', 'source-hidden']);
+  await tableHistory(linkedTable, tasksSourceApi, 'redo');
   await page.reload();
   await linkedTable.locator('tr[data-row-id="source-hidden"]').first().waitFor();
   assert.deepEqual(await tableRowIds(linkedTable), ['source-hidden', 'source-visible']);
   assert.deepEqual((await sourceData()).views[0]?.rowOrder, underlyingOrder);
-  console.log('Verified: table handles persist manual order, preserve sorting on cancel, and reorder a linked view independently');
+  const linkedOrderApi = `/api/database/linked/${reorderLinkedId}`;
+  const linkedReorderView = async () => request<{ data: DbData; viewRevision: string }>(owner, linkedOrderApi);
+  const linkedManualView = await linkedReorderView();
+  await request(owner, linkedOrderApi, 'PATCH', {
+    view: { ...linkedManualView.data.views[0], sorts: tableSort }, viewRevision: linkedManualView.viewRevision,
+  });
+  await page.reload();
+  await dragTableRowBefore(linkedTable, sortTail, sortHead);
+  await removeSortDialog.getByRole('button', { name: t('dbx.table.removeSortsConfirm'), exact: true }).click();
+  await removeSortDialog.waitFor({ state: 'detached' });
+  await tableHistory(linkedTable, tasksSourceApi, 'undo');
+  assert.deepEqual((await linkedReorderView()).data.views[0]?.sorts, tableSort);
+  await tableHistory(linkedTable, tasksSourceApi, 'redo');
+  assert.deepEqual((await linkedReorderView()).data.views[0]?.sorts, []);
+  assert.deepEqual((await sourceData()).views[0]?.sorts, []);
+  console.log('Verified: table order undo and redo restore the position, restore removed sorts, and keep linked history local to the view');
 
   stage = 'moving grouped table rows without clearing the sort or manual order';
   const groupMoveSource = await create('상태 그룹 이동 원본');
@@ -11287,9 +11323,13 @@ try {
   await page.reload();
   await groupRowSelection(linkedTable, moveAlpha).check();
   await groupRowSelection(linkedTable, moveBravo).check();
-  const linkedMixedMove = page.waitForResponse((response) => response.url().endsWith(`${groupMoveLinkApi}/row-group-move`));
+  const linkedMixedMove = page.waitForResponse((response) => response.url().endsWith(`${groupMoveLinkApi}/row-move`));
   await dragTableRowBefore(linkedTable, moveAlpha, moveCharlie);
   assert.equal((await linkedMixedMove).status(), 200);
+  await tableHistory(linkedTable, groupMoveApi, 'undo');
+  assert.deepEqual(await tableRowIds(workingTableGroup(linkedTable)), linkedManualOrder);
+  assert.equal((await groupedSourceState()).rows.find(({ id }) => id === moveAlpha)?.cells[groupMovePropertyId], 'working');
+  await tableHistory(linkedTable, groupMoveApi, 'redo');
   await page.reload();
   await groupRowSelection(workingTableGroup(linkedTable), moveAlpha).waitFor();
   assert.deepEqual(await tableRowIds(workingTableGroup(linkedTable)), [moveAlpha, moveBravo, moveCharlie, moveDelta]);

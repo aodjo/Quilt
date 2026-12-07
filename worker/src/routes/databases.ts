@@ -7,6 +7,7 @@ import {
   DATABASE_FORM_SUBMISSION_ACCESS,
   DATABASE_ROW_LAYOUT_FIELDS,
   DATABASE_VIEW_TYPES,
+  isDatabaseTableRowOrderMutation,
   MAX_BUTTON_CONFIRMATION_LENGTH,
   type DbData,
   type DbFormAudience,
@@ -32,7 +33,6 @@ import {
   type DbRow,
   type DbRowHistoryResult,
   type DbRowLayoutTab,
-  type DbTableRowGroupMove,
   type DbValue,
   type DbView,
 } from '../lib/database-types';
@@ -92,7 +92,7 @@ import {
 import { formUploadKey, isFormFileKey, MAX_FORM_FILE_BYTES, MAX_FORM_FILES_PER_QUESTION } from '../lib/database-form-files';
 import { pruneDependencyLinks } from '../lib/database-dependencies';
 import { databaseUniqueId, parseDatabaseUniqueId } from '../lib/database-unique-id';
-import { applyDatabaseRowHistory, databaseRowHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
+import { applyDatabaseRowHistory, databaseRowHistoryDiff, databaseViewOrderHistoryDiff, DatabaseRowHistoryConflictError } from '../lib/database-row-history';
 import {
   databaseRowHistoryEntry,
   databaseRowHistoryPrecondition,
@@ -1964,36 +1964,57 @@ databaseRouter.post('/linked/:linkId/properties', async (c) => {
   }
 });
 
-databaseRouter.post('/linked/:linkId/row-group-move', async (c) => {
+async function reorderLinkedTableRows(c: Context<AppEnv>) {
   try {
-    const db = c.env.DB, actorId = c.get('userId'), linkId = c.req.param('linkId');
-    const body = await readBody(c) as { action?: DbTableRowGroupMove; viewRevision?: unknown } | null;
-    if (body?.action?.type !== 'view.row.groupMove' || body.action.id !== linkId || typeof body.viewRevision !== 'string')
+    const db = c.env.DB, actorId = c.get('userId'), linkId = c.req.param('linkId')!;
+    const body = await readBody(c) as { action?: DbMutation; viewRevision?: unknown } | null;
+    if (!body?.action || !isDatabaseTableRowOrderMutation(body.action) || body.action.id !== linkId || typeof body.viewRevision !== 'string')
       return deny('Invalid linked table row move');
     const { source, link, canConfigure, destination, destinationContent } = await openLinkedView(c, linkId);
     if (!canConfigure) return deny('Destination document is read-only', 403);
     if (permissionRank(await pagePermission(db, actorId, source, false)) < permissionRank('edit'))
       return deny('Source database is read-only', 403);
+    const history = await requestedRowHistory(body.action, actorId);
+    const previousResult = async () => {
+      if (!history) return;
+      const entry = await databaseRowHistoryEntry(db, source, history.id);
+      if (!entry) return;
+      if (entry.actor_id !== actorId || entry.action_hash !== history.hash)
+        return deny('This row order history entry was already used', 409);
+      return { id: history.id, state: entry.state, changed: !!entry.changed };
+    };
+    const receipt = await previousResult();
+    if (receipt) return c.json({ success: true, rowHistory: receipt });
     if (await requestFingerprint(link.view_json) !== body.viewRevision)
       return deny('The linked view changed. Refresh before moving the rows.', 409);
 
     const old = await stored(db, source);
     const view = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, old.data);
+    if (view.type !== 'table') return deny('Table view required');
     // The linked view has its own layout. The source only receives the row edits.
     const applied = applyDatabaseMutation({ ...old.data, structureLock: undefined, views: [view], defaultViewId: view.id }, body.action, actorId);
-    if (applied.revision === old.data.revision) return c.json({ success: true });
+    const changed = applied.revision !== old.data.revision;
+    if (!changed && !history) return c.json({ success: true });
     const next = normalizeDatabase({ ...applied, structureLock: old.data.structureLock, views: old.data.views, defaultViewId: old.data.defaultViewId });
     await validateReferences(db, actorId, source, next, old.data);
     const viewJson = JSON.stringify(applied.views[0]);
-    if (!await commit(db, source, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {
+    const diff = history && databaseViewOrderHistoryDiff(view, applied.views[0]!, true);
+    const rowHistory = history && { ...history, changed: !!diff?.viewOrder, diff };
+    if (!await commit(db, source, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), {
       linkedViewWrite: { id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId },
-      editorId: actorId, trackRowEdits: true,
-    })) return deny('The database or linked view changed. Refresh before moving the rows.', 409);
-    return c.json({ success: true });
+      editorId: actorId, trackRowEdits: body.action.type === 'view.row.groupMove', rowHistory,
+    })) {
+      const previous = await previousResult();
+      if (previous) return c.json({ success: true, rowHistory: previous });
+      return deny('The database or linked view changed. Refresh before moving the rows.', 409);
+    }
+    return c.json({ success: true, ...(rowHistory && { rowHistory: { id: rowHistory.id, state: 'applied', changed: rowHistory.changed } }) });
   } catch (error) {
     return errorResponse(c, error);
   }
-});
+}
+databaseRouter.post('/linked/:linkId/row-group-move', reorderLinkedTableRows);
+databaseRouter.post('/linked/:linkId/row-move', reorderLinkedTableRows);
 
 databaseRouter.get('/linked/:linkId', async (c) => {
   try {
@@ -2574,6 +2595,12 @@ interface DatabaseMutationResult {
 type RecordRowHistory = Omit<Extract<DatabaseRowHistoryWrite, { type: 'record' }>, 'changed' | 'diff'>;
 
 async function requestedRowHistory(action: DbMutation, actorId: string): Promise<RecordRowHistory | undefined> {
+  if (isDatabaseTableRowOrderMutation(action)) {
+    const { historyId, ...payload } = action;
+    return historyId === undefined ? undefined : {
+      type: 'record', id: normalizeDatabaseHistoryId(historyId), actorId, hash: await requestFingerprint(JSON.stringify(payload)),
+    };
+  }
   if (action?.type !== 'row.update' && action?.type !== 'row.bulkUpdate' && action?.type !== 'row.paste') return;
   if (action.historyId === undefined) return;
   const id = normalizeDatabaseHistoryId(action.historyId);
@@ -2615,10 +2642,20 @@ async function reversedRowHistory(
     }
 
     let next = old.data;
+    let linkedViewWrite: LinkedViewCommit | undefined;
     try {
       if (entry.changed && entry.state !== state) {
         const diff = await readDatabaseRowHistoryDiff(db, page, id);
-        next = applyDatabaseRowHistory(old.data, page.id, diff, direction, actorId);
+        if (diff.viewOrder?.linked) {
+          const { source, link, canConfigure, destination, destinationContent } = await openLinkedView(c, diff.viewOrder.id);
+          if (!canConfigure || source.id !== page.id) throw new DatabaseRowHistoryConflictError();
+          const view = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, old.data);
+          const restored = applyDatabaseRowHistory({ ...old.data, structureLock: undefined, views: [view], defaultViewId: view.id }, page.id, diff, direction, actorId);
+          next = normalizeDatabase({ ...restored, structureLock: old.data.structureLock, views: old.data.views, defaultViewId: old.data.defaultViewId });
+          linkedViewWrite = { id: view.id, oldViewJson: link.view_json, viewJson: JSON.stringify(restored.views[0]), destination, destinationContent, actorId };
+        } else {
+          next = applyDatabaseRowHistory(old.data, page.id, diff, direction, actorId);
+        }
         await validateReferences(db, actorId, page, next, old.data);
       }
     } catch (error) {
@@ -2633,7 +2670,7 @@ async function reversedRowHistory(
       type: 'transition', id, actorId, requestId, direction, sequence: entry.sequence, state, changed,
     };
     if (await commit(db, page, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), {
-      bulkActorId: actorId, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits: true,
+      bulkActorId: actorId, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits: true, linkedViewWrite,
     })) return { page, data: next, rowHistory: { id, state, changed } };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
@@ -3312,12 +3349,23 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
       action.type === 'row.bulkDuplicate' || action.type === 'row.paste' || action.type === 'view.row.groupMove';
     const trackRowEdits = action.type === 'view.row.groupMove' || (action.type.startsWith('row.') && action.type !== 'row.move' &&
       action.type !== 'row.delete' && action.type !== 'row.bulkDelete');
-    const rowHistory = historyIntent && { ...historyIntent, changed, ...(changed && { diff: databaseRowHistoryDiff(old.data, next) }) };
+    let rowHistory: DatabaseCommitOptions['rowHistory'];
+    if (historyIntent) {
+      if (isDatabaseTableRowOrderMutation(action)) {
+        const previous = old.data.views.find(({ id }) => id === action.id);
+        const view = next.views.find(({ id }) => id === action.id);
+        if (previous?.type !== 'table' || view?.type !== 'table') return deny('Table view required');
+        const diff = databaseViewOrderHistoryDiff(previous, view);
+        rowHistory = { ...historyIntent, changed: !!diff.viewOrder, diff };
+      } else {
+        rowHistory = { ...historyIntent, changed, ...(changed && { diff: databaseRowHistoryDiff(old.data, next) }) };
+      }
+    }
     if (await commit(c.env.DB, page, old, next, children, changed, undefined,
       workspaceActivityActor(c.get('user')), { bulkActorId: isBulk || rowHistory ? actorId : undefined,
         bulkDeleteReceipt, pasteReceipt, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits, formOwnerActor, formCopy,
         formPropertyHistory: snapshotFormPropertyChanges(old.data, next, action) }))
-      return { page, data: next, ...(rowHistory && { rowHistory: { id: rowHistory.id, state: 'applied', changed } }) };
+      return { page, data: next, ...(rowHistory && { rowHistory: { id: rowHistory.id, state: 'applied', changed: rowHistory.changed } }) };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
 }

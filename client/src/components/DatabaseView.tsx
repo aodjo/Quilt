@@ -191,6 +191,7 @@ function mutationIdentity(action: DbMutation) {
       target = JSON.stringify([action.axis, action.propertyId, action.dateBucket, action.key]);
       break;
     case 'view.row.move': target = action.rowId ?? JSON.stringify(action.rowIds); break;
+    case 'view.row.order': break;
     case 'view.row.groupMove': target = JSON.stringify(action.rowIds); break;
     case 'view.column.resize':
     case 'view.timeline.column.move':
@@ -1137,22 +1138,20 @@ function DatabasePanel({
   const updateViewDraft = (patch: Partial<Pick<DbView, 'filters' | 'sorts'>>) =>
     setViewDrafts((current) => ({ ...current, [view.id]: { ...current[view.id], ...patch } }));
   const reorderTableRow: ReorderTableRow = async (rowIds, beforeId, clearSorts, groupChange) => {
+    const historyId = crypto.randomUUID();
     if (groupChange) {
-      await mutate({ type: 'view.row.groupMove', id: view.id, rowIds, beforeId, expectedRevision: data.revision, ...groupChange });
+      await mutate({ type: 'view.row.groupMove', id: view.id, rowIds, beforeId, expectedRevision: data.revision, historyId, ...groupChange });
       return;
     }
     if (!clearSorts) {
       const rows = rowIds.length === 1 ? { rowId: rowIds[0]! } : { rowIds };
-      await mutate({ type: 'view.row.move', id: view.id, ...rows, beforeId });
+      await mutate({ type: 'view.row.move', id: view.id, ...rows, beforeId, historyId });
       return;
     }
     const rowOrder = databaseViewRowOrder(data, view, rowIds, beforeId, true);
     if (!rowOrder) return;
-    await mutate({
-      type: 'view.update', id: view.id, patch: { sorts: [], rowOrder },
-      expectedViewPreferences: { sorts: savedView?.sorts ?? [] },
-    });
-    if (viewDraft?.sorts) updateViewDraft({ sorts: [] });
+    await mutate({ type: 'view.row.order', id: view.id, rowOrder, expectedSorts: savedView?.sorts ?? [], historyId });
+    if (viewDraft?.sorts) updateViewDraft({ sorts: undefined });
   };
   const shownFilters = draftFilters ?? view.filters;
   const showFilterBar = shownFilters.length > 0 && collapsedFilterView !== view.id;

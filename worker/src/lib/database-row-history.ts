@@ -1,5 +1,5 @@
-import { DatabaseValidationError, normalizeDatabase } from './database';
-import type { DbData, DbPropertyType, DbRow, DbValue } from './database-types';
+import { DatabaseValidationError, normalizeDatabase, structureLockedFor } from './database';
+import type { DbData, DbPropertyType, DbRow, DbValue, DbView } from './database-types';
 
 export class DatabaseRowHistoryConflictError extends Error {
   constructor() {
@@ -18,10 +18,26 @@ export interface DatabaseRowHistoryDiff {
   edits: Array<{ id: string; createdAt: string; cells: CellChange[] }>;
   appended: DbRow[];
   previousTail?: string;
+  viewOrder?: {
+    id: string;
+    linked?: true;
+    before: Pick<DbView, 'rowOrder' | 'sorts'>;
+    after: Pick<DbView, 'rowOrder' | 'sorts'>;
+  };
 }
 
-const sameValue = (left: DbValue | undefined, right: DbValue | undefined) =>
+const sameValue = (left: unknown, right: unknown) =>
   JSON.stringify(left) === JSON.stringify(right);
+
+const viewOrder = ({ rowOrder, sorts }: DbView) => ({ rowOrder, sorts });
+
+export function databaseViewOrderHistoryDiff(before: DbView, after: DbView, linked = false): DatabaseRowHistoryDiff {
+  const previous = viewOrder(before), next = viewOrder(after);
+  return {
+    types: {}, edits: [], appended: [],
+    ...(!sameValue(previous, next) && { viewOrder: { id: before.id, ...(linked && { linked: true as const }), before: previous, after: next } }),
+  };
+}
 
 export function databaseRowHistoryDiff(before: DbData, after: DbData): DatabaseRowHistoryDiff {
   const originals = new Map(before.rows.map((row) => [row.id, row]));
@@ -62,6 +78,16 @@ export function applyDatabaseRowHistory(
 ): DbData {
   const undo = direction === 'undo';
   const conflict = () => { throw new DatabaseRowHistoryConflictError(); };
+  let views = data.views;
+  if (diff.viewOrder) {
+    const change = diff.viewOrder;
+    const view = views.find(({ id }) => id === change.id);
+    const expected = undo ? change.after : change.before;
+    if (!view || view.type !== 'table' || !sameValue(viewOrder(view), expected) || structureLockedFor(data, actorId))
+      throw new DatabaseRowHistoryConflictError();
+    const next = undo ? change.before : change.after;
+    views = views.map((entry) => entry.id === view.id ? { ...entry, rowOrder: next.rowOrder, sorts: next.sorts } : entry);
+  }
   const properties = new Map(data.schema.properties.map(({ id, type }) => [id, type]));
   for (const [id, type] of Object.entries(diff.types)) if (properties.get(id) !== type) conflict();
   const current = new Map(data.rows.map((row) => [row.id, row]));
@@ -99,9 +125,9 @@ export function applyDatabaseRowHistory(
     const index = diff.previousTail !== undefined && predecessor < 0 ? rows.length : predecessor + 1;
     rows.splice(index, 0, ...diff.appended.map((row) => ({ ...row, updatedAt: stamp, updatedBy: actorId })));
   }
-  if (!diff.edits.length && !diff.appended.length) return data;
+  if (!diff.edits.length && !diff.appended.length && !diff.viewOrder) return data;
   try {
-    return normalizeDatabase({ ...data, rows, revision: data.revision + 1 });
+    return normalizeDatabase({ ...data, rows, views, revision: data.revision + 1 });
   } catch (error) {
     if (error instanceof DatabaseValidationError) throw new DatabaseRowHistoryConflictError();
     throw error;
