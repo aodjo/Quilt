@@ -1606,6 +1606,121 @@ try {
     console.log(`Verified cross-source Select group ${surface} placement (${groupState}) and Undo restoration.`);
   }
 
+  stage = 'preparing linked tables with several concrete options in one Status category';
+  const categoryHost = await makePage('상태 카테고리로 옮기는 인라인 표 문서');
+  const categorySource = await makePage('카테고리 이동을 보내는 데이터 소스', { type: 'database' });
+  const categoryReceiver = await makePage('카테고리 이동을 받는 데이터 소스', { type: 'database' });
+  const categoryStatus = (id: string) => {
+    const base = groupedStatus(id);
+    const [ready, active, done] = base.options;
+    // The first Complete option deliberately differs from both stationary rows' options.
+    return { ...base, options: [ready, active,
+      { id: `${id}-archived`, name: '기록 완료', color: 'purple', statusCategory: 'complete' },
+      { id: `${id}-accepted`, name: '검토 승인', color: 'green', statusCategory: 'complete' }, done,
+    ] } satisfies DbProperty;
+  };
+  const categorySourceStatus = categoryStatus('category-source-status');
+  const categoryReceiverStatus = categoryStatus('category-receiver-status');
+  const [sourceReady, , , sourceAccepted] = categorySourceStatus.options;
+  const [receiverReady, , receiverPreferred, receiverAccepted, receiverDone] = categoryReceiverStatus.options;
+  await mutate(categorySource, { type: 'property.add', property: categorySourceStatus });
+  await mutate(categoryReceiver, { type: 'property.add', property: categoryReceiverStatus });
+  const categorySourceNeighbor = 'category-source-neighbor';
+  const categoryReadyRow = 'category-receiver-ready';
+  const categoryFirstRow = 'category-receiver-first';
+  const categoryLastRow = 'category-receiver-last';
+  const categoryInitialOrder = [categoryReadyRow, categoryFirstRow, categoryLastRow];
+  for (const [database, propertyId, id, optionId, title] of [
+    [categorySource, categorySourceStatus.id, categorySourceNeighbor, sourceReady.id, '원본에 남아 있는 항목'],
+    [categoryReceiver, categoryReceiverStatus.id, categoryReadyRow, receiverReady.id, '다른 카테고리의 기존 항목'],
+    [categoryReceiver, categoryReceiverStatus.id, categoryFirstRow, receiverDone.id, '완료 카테고리 첫 항목'],
+    [categoryReceiver, categoryReceiverStatus.id, categoryLastRow, receiverAccepted.id, '완료 카테고리 마지막 항목'],
+  ] as const) await mutate(database, { type: 'row.add', row: {
+    id, cells: { title, [propertyId]: optionId }, createdAt: now, updatedAt: now,
+  } });
+  const categorySenderLink = await createInlineTable(categoryHost, categorySource, '카테고리 이동 원본 표');
+  const categoryReceiverLink = await createInlineTable(categoryHost, categoryReceiver, '상태 카테고리로 그룹화한 표', {
+    groupBy: categoryReceiverStatus.id,
+    groupSettings: { propertyId: categoryReceiverStatus.id, mode: 'statusCategory', hideEmpty: false },
+    rowOrder: categoryInitialOrder,
+  });
+  const categoryUrl = `${origin}/${categoryHost.id}`;
+  const categoryMoveApi = `${databaseApi(categorySource)}/rows/move`;
+  const completeCategoryKey = 'statusCategory:complete';
+  const categoryBucket = (key: string) => inlineTable(categoryReceiverLink).locator(`tbody[data-group-key='${key}']`);
+  const categoryRowIds = (key: string) => categoryBucket(key).locator('tr[data-row-id]').evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute('data-row-id')));
+  const categoryHistoryCell = localRow(categorySenderLink, categorySourceNeighbor).locator('td[data-property-id="title"]');
+  await page.goto(categoryUrl);
+
+  for (const [position, original, assigned, selector] of [
+    ['first', sourceAccepted, receiverAccepted, 'tr.qdb-group-row button'],
+    ['last', sourceReady, receiverPreferred, 'tr.qdb-new-row .qdb-add-row'],
+  ] as const) {
+    stage = `dropping a row ${position} in the complete Status category`;
+    const rowId = `status-category-${position}-transfer`;
+    const title = `${original.name} 상태에서 완료 카테고리로 옮길 항목`;
+    const body = `${title}의 보존할 원래 본문`;
+    await mutate(categorySource, { type: 'row.add', row: {
+      id: rowId, cells: { title, [categorySourceStatus.id]: original.id }, createdAt: now, updatedAt: now,
+    } });
+    const { pageId } = await request<{ pageId: string }>(`${databaseApi(categorySource)}/row/${rowId}/page`);
+    await saveBody(pageId, body);
+    await page.reload();
+    await localRow(categoryReceiverLink, categoryLastRow).waitFor();
+    const before = await categoryRowIds(completeCategoryKey);
+    assert.equal(before[0], position === 'first' ? categoryFirstRow : 'status-category-first-transfer');
+    assert.equal(before.at(-1), categoryLastRow);
+    const after = position === 'first' ? [rowId, ...before] : [...before, rowId];
+    const completeRowIds = new Set(after);
+    const savedBefore = await inlineView(categoryReceiverLink);
+    const transferOffset: number = transfers.length;
+    const response = await transfer(categoryMoveApi, () => localRow(categorySenderLink, rowId)
+      .locator('[data-table-row-action-trigger]').dragTo(categoryBucket(completeCategoryKey).locator(selector)));
+    assert.deepEqual(response.request().postDataJSON(), {
+      rowIds: [rowId], destination: { kind: 'database', databaseId: categoryReceiver.id },
+      placement: { viewId: categoryReceiverLink, linked: true, position,
+        group: { propertyId: categoryReceiverStatus.id, key: completeCategoryKey } },
+    });
+    const receipt = await response.json() as DatabaseRowMoveResult;
+    assert.deepEqual(receipt.rows, [{ sourceRowId: rowId, rowId, pageId }]);
+    assert.ok(receipt.undoId);
+
+    const verifyCategoryTransfer = async (moved: boolean) => {
+      await localRow(moved ? categoryReceiverLink : categorySenderLink, rowId).getByText(title, { exact: true }).waitFor();
+      await localRow(moved ? categorySenderLink : categoryReceiverLink, rowId).waitFor({ state: 'detached' });
+      assert.deepEqual(await categoryRowIds(completeCategoryKey), moved ? after : before);
+      assert.deepEqual(await categoryRowIds('statusCategory:todo'), [categoryReadyRow]);
+      const [sourceData, receiverData, savedView, rowPage] = await Promise.all([
+        readDb(categorySource), readDb(categoryReceiver), inlineView(categoryReceiverLink), readBody(pageId, body),
+      ]);
+      const row = (moved ? receiverData : sourceData).rows.find(({ id }) => id === rowId);
+      assert.equal(row?.pageId, pageId);
+      assert.equal(row?.cells[moved ? categoryReceiverStatus.id : categorySourceStatus.id], moved ? assigned.id : original.id);
+      assert.equal([...sourceData.rows, ...receiverData.rows].filter((entry) => entry.pageId === pageId).length, 1);
+      assert.equal(rowPage.title, title);
+      assert.equal(rowPage.parentId, moved ? categoryReceiver.id : categorySource.id);
+      assert.deepEqual(savedView.rowOrder?.filter((id) => completeRowIds.has(id)), moved ? after : before);
+      assert.deepEqual({ ...savedView, rowOrder: savedView.rowOrder?.filter((id) => id !== rowId) }, savedBefore);
+      assert.equal(page.url(), categoryUrl);
+    };
+    await verifyCategoryTransfer(true);
+    const undoResponse = await transfer(`${categoryMoveApi}/undo`, () => categoryHistoryCell.press('ControlOrMeta+z'));
+    assert.deepEqual(undoResponse.request().postDataJSON(), { undoId: receipt.undoId });
+    const undo = await undoResponse.json() as DatabaseRowMoveUndoResult;
+    assert.ok(undo.redoId);
+    await verifyCategoryTransfer(false);
+    const redo = await transfer(`${categoryMoveApi}/redo`, () => categoryHistoryCell.press('ControlOrMeta+Shift+z'));
+    assert.deepEqual(redo.request().postDataJSON(), { redoId: undo.redoId });
+    await verifyCategoryTransfer(true);
+    await page.reload();
+    await verifyCategoryTransfer(true);
+    assert.deepEqual(transfers.slice(transferOffset), [categoryMoveApi, `${categoryMoveApi}/undo`, `${categoryMoveApi}/redo`]);
+    console.log(position === 'first'
+      ? 'Verified a Status category heading preserves the incoming concrete status and places the row first.'
+      : 'Verified a Status category add-row drop assigns its first configured option and appends the row, with Undo restoring the original.');
+  }
+
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
 } catch (error) {
