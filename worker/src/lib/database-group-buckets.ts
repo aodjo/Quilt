@@ -184,7 +184,7 @@ export function databaseGroupToday(now: Date, timeZone?: string): string {
 }
 
 function groupWeekStart(property: DbProperty, settings?: DbGroupSettings | null) {
-  if (property.type === 'date') return settings?.weekStartsOn ?? 0;
+  if (DATABASE_DATE_TYPES.some((type) => type === property.type)) return settings?.weekStartsOn ?? 0;
   return isDateRangeRollup(property) ? 0 : 1;
 }
 
@@ -195,7 +195,7 @@ function calendarGroupDate(day: string) {
 }
 
 export function legacyDatabaseGroupWeekStart(property: DbProperty, settings: DbGroupSettings): 1 | undefined {
-  if (property.type !== 'date' || settings.mode !== 'week') return undefined;
+  if (settings.mode !== 'week' || !DATABASE_DATE_TYPES.some((type) => type === property.type)) return undefined;
   const prefix = 'date:week:';
   const isMondayBucket = (key: string) =>
     key.startsWith(prefix) && calendarGroupDate(key.slice(prefix.length))?.getUTCDay() === 1;
@@ -343,7 +343,7 @@ export function databaseTransformedGroupKey(
     const date = calendarGroupDate(day);
     if (!date) return undefined;
     const weekStartsOn = groupWeekStart(property, settings);
-    if (mode === 'week' && property.type === 'date') {
+    if (mode === 'week' && DATABASE_DATE_TYPES.some((type) => type === property.type)) {
       const weekday = date.getUTCDay();
       if (weekday === 0 || weekday === 1) return { modes: [mode], fitsWeek: weekday === weekStartsOn };
       return undefined;

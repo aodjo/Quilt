@@ -1,4 +1,5 @@
 import { chartValueKey, databaseRowValue, EMPTY_CHART_GROUP } from './database-chart';
+import { DATABASE_DATE_TYPES } from './database-date';
 import type { DbData, DbGroupSettings, DbProperty, DbValue, DbView } from './database-types';
 import {
   databaseFixedTransformedGroups,
@@ -28,7 +29,7 @@ export type GroupMultiMode = 'combined';
 
 const boardDefaults = ['status', 'select', 'person', 'multi_select', 'relation', 'checkbox'];
 const boardProperties = [
-  ...boardDefaults, 'title', 'text', 'number', 'date', 'url', 'email', 'phone_number',
+  ...boardDefaults, ...DATABASE_DATE_TYPES, 'title', 'text', 'number', 'url', 'email', 'phone_number',
 ];
 const groupedLayouts: readonly DbView['type'][] = ['table', 'board', 'gallery', 'list', 'timeline'];
 const membershipProperties: readonly DbProperty['type'][] = ['multi_select', 'person', 'relation'];

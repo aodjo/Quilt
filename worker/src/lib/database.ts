@@ -1890,7 +1890,8 @@ function view(
         if (typeof entry.hideEmpty !== 'boolean') fail('Invalid empty group visibility');
         settings.hideEmpty = entry.hideEmpty as boolean;
       }
-      if (property.type === 'date' && settings.mode === 'week' && entry.weekStartsOn !== undefined) {
+      if (settings.mode === 'week' && entry.weekStartsOn !== undefined &&
+          DATABASE_DATE_TYPES.some((type) => type === property.type)) {
         if (entry.weekStartsOn !== 1) fail('Invalid group week start');
         settings.weekStartsOn = 1;
       }

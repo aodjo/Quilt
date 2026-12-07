@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groupBuckets, groupCellValue } from '../../client/src/lib/databaseGrouping';
+import { groupBucketCellValue, groupBuckets, groupCellValue } from '../../client/src/lib/databaseGrouping';
 import { parseDatabaseSnapshot } from '../../client/src/lib/databaseSnapshot';
 import {
   applyDatabaseMutation,
@@ -81,7 +81,7 @@ test('board group settings follow the effective property, schema edits, and stru
   });
   assert.deepEqual(changedOptions.views[1].groupSettings?.hidden, []);
   const retyped = applyDatabaseMutation(grouped, {
-    type: 'property.update', id: 'tags', patch: { type: 'created_time' },
+    type: 'property.update', id: 'tags', patch: { type: 'created_by' },
   });
   assert.equal(retyped.views[1].subGroupSettings, undefined);
   assert.equal(linkedViewForCurrentSchema(grouped.views[1], retyped).subGroupBy, undefined);
@@ -419,6 +419,62 @@ test('existing Monday date buckets preserve membership and visibility in native,
   assert.equal(databaseGroupMembers(date, '2026-12-06', undefined, undefined, monday)[0].key, 'date:week:2026-11-30');
   assert.equal(databaseGroupMembers(date, '2026-12-06', undefined, undefined, { propertyId: 'date', mode: 'week' })[0].key,
     'date:week:2026-12-06');
+});
+
+test('created and edited timestamps group read-only on Sunday-based boards', () => {
+  const fixtureData = fixture();
+  const properties = [
+    { id: 'created', name: 'Created', type: 'created_time' },
+    { id: 'edited', name: 'Edited', type: 'last_edited_time' },
+  ] as const;
+  const data = normalizeDatabase({
+    ...fixtureData,
+    schema: { properties: [...fixtureData.schema.properties, ...properties] },
+    rows: fixtureData.rows.map((row, index) => ({
+      ...row,
+      createdAt: index === 0 ? '2026-12-05T15:01:00Z' : '2026-12-06T09:00:00Z',
+      updatedAt: index === 0 ? '2026-12-05T15:02:00Z' : '2026-12-06T10:00:00Z',
+    })),
+  });
+  for (const property of properties) {
+    const settings: DbGroupSettings = {
+      propertyId: property.id, mode: 'week', timeZone: 'Asia/Seoul', sort: 'asc',
+    };
+    const board = applyDatabaseMutation(data, {
+      type: 'view.update', id: 'board', patch: { groupBy: property.id, groupSettings: settings },
+    });
+    assert.ok(databaseGroupModes(property).includes('relative'));
+    assert.equal(getGroupProperty(board, board.views[1])?.id, property.id);
+    const subgroup = applyDatabaseMutation(data, {
+      type: 'view.update', id: 'board', patch: { subGroupBy: property.id, subGroupSettings: settings },
+    });
+    assert.equal(getGroupProperty(subgroup, subgroup.views[1], 'subgroup')?.id, property.id);
+    assert.deepEqual(linkedViewForCurrentSchema(subgroup.views[1], subgroup).subGroupSettings, settings);
+    assert.deepEqual(linkedViewForCurrentSchema(board.views[1], board).groupSettings, settings);
+    const groups = groupBuckets(board, board.rows, property, settings, { label: String });
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].key, 'date:week:2026-12-06');
+    assert.deepEqual(groups[0].rows.map(({ id }) => id), ['one', 'two', 'three']);
+    assert.equal(groupBucketCellValue(property, groups[0]), undefined);
+
+    const reordered = applyDatabaseMutation(board, {
+      type: 'view.row.move', id: 'board', rowId: 'two', beforeId: 'one',
+    });
+    assert.deepEqual(reordered.views[1].rowOrder, ['two', 'one', 'three']);
+    assert.deepEqual(reordered.rows, board.rows);
+    assert.throws(() => applyDatabaseMutation(board, {
+      type: 'view.row.boardMove', id: 'board', rowId: 'two', beforeId: 'one',
+      cells: { [property.id]: '2026-12-13T00:00:00Z' }, expectedRevision: board.revision,
+    }), /Computed properties are read-only/);
+
+    const legacySettings = { ...settings, hidden: ['date:week:2026-11-30'] };
+    const legacyView = { ...board.views[1], groupSettings: legacySettings };
+    const legacy = { ...legacySettings, weekStartsOn: 1 };
+    assert.deepEqual(linkedViewForCurrentSchema(legacyView, board).groupSettings, legacy);
+    const frozen = parseDatabaseSnapshot(JSON.stringify({ ...board, views: [board.views[0], legacyView] }));
+    assert.deepEqual(frozen?.views[1].groupSettings, legacy);
+    assert.equal(groupBuckets(board, board.rows, property, legacy, { label: String })[0].key, 'date:week:2026-11-30');
+  }
 });
 
 test('numeric ranges use exclusive max boundaries, clipped ends, and bounded decimal steps', () => {
