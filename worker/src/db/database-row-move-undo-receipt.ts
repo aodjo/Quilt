@@ -15,6 +15,7 @@ export interface UndoMovedRow {
 
 export interface MoveUndoSnapshot {
   destination: LibraryMoveDestination;
+  targetStartCount?: number;
   placement: LibraryDestinationPlacement;
   moved: UndoMovedRow[];
   sourceOrder: string[];

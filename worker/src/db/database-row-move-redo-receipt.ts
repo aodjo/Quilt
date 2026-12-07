@@ -9,6 +9,7 @@ type PropertyShape = Pick<DbProperty, 'id' | 'type' | 'relation'>;
 
 export interface MoveRedoSnapshot {
   destination: LibraryMoveDestination;
+  targetStartCount?: number;
   placement: LibraryDestinationPlacement;
   moved: Array<{ sourceRowId: string; pageId: string; pageCreatedAt: number }>;
   sourceFingerprint: string;

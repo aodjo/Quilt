@@ -27,11 +27,13 @@ export class DatabaseRowMoveError extends Error {
 
 export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { rowIds, destination, confirmation } = raw as Record<string, unknown>;
+  const { rowIds, destination, confirmation, insertAtStart } = raw as Record<string, unknown>;
   const move = parseLibraryMove({ ids: rowIds, destination });
-  if (!move || (confirmation !== undefined && (typeof confirmation !== 'string' || !/^[a-f0-9]{64}$/.test(confirmation))))
+  if (!move || (insertAtStart !== undefined && (insertAtStart !== true || move.destination.kind !== 'database')) ||
+      (confirmation !== undefined && (typeof confirmation !== 'string' || !/^[a-f0-9]{64}$/.test(confirmation))))
     return null;
-  return { rowIds: move.ids, destination: move.destination, ...(confirmation !== undefined && { confirmation }) };
+  return { rowIds: move.ids, destination: move.destination, ...(confirmation !== undefined && { confirmation }),
+    ...(insertAtStart === true && { insertAtStart }) };
 }
 
 async function fingerprint(input: unknown) {
@@ -306,7 +308,8 @@ export async function moveDatabaseRows(
   const source = await snapshot(db, databaseId, workspaceId, actorId);
   if (replay && source.page.createdAt !== replay.databaseCreatedAt) return redoConflict();
   const stamp = Date.now();
-  const requestHash = await fingerprint([rowIds, destination]);
+  const placementKey = request.insertAtStart ? [true] : [];
+  const requestHash = await fingerprint([rowIds, destination, ...placementKey]);
   const guard: MoveParameters = [actorId, workspaceId, destination.kind, targetId, '[]', stamp, authorName, databaseId];
   const destinationPlacement = await readLibraryDestination(db, guard);
   if (!destinationPlacement) throw new DatabaseRowMoveError('destinationUnavailable');
@@ -380,7 +383,7 @@ export async function moveDatabaseRows(
     if (losses.length || structure) {
       const confirmation = await fingerprint([actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
         destination, destinationPlacement, target?.raw, rowIds, movedRows, losses, structure,
-        topology.subItemsEnabled, [...topology.parents], [...cellsByRow]]);
+        topology.subItemsEnabled, [...topology.parents], [...cellsByRow], ...placementKey]);
       if (confirmation !== request.confirmation) throw new DatabaseRowMoveError('propertyLoss', losses, confirmation, structure);
     }
     const placed = new Set(target?.data.rows.map(({ id }) => id));
@@ -426,8 +429,15 @@ export async function moveDatabaseRows(
     rowPlacementGuard(db, guard, commit, destinationPlacement, selectedPages),
   ];
   const targetToken = target ? crypto.randomUUID() : undefined;
+  const targetStartCount = replay?.snapshot.targetStartCount ?? (request.insertAtStart ? rowIds.length : 0);
+  // Sidebar drops insert each selected page at the start. Its implicit descendants retain their own order.
+  const incoming = targetStartCount ? [...added.slice(0, targetStartCount).reverse(), ...added.slice(targetStartCount)] : added;
+  const incomingIds = incoming.map(({ id }) => id);
   const nextTarget: DbData | null = target ? { ...target.data, schema: { ...target.data.schema, properties },
-    rows: [...target.data.rows, ...added], subItemsEnabled } : null;
+    rows: targetStartCount ? [...incoming, ...target.data.rows] : [...target.data.rows, ...incoming],
+    views: targetStartCount ? target.data.views.map((view) => view.rowOrder
+      ? { ...view, rowOrder: [...incomingIds, ...view.rowOrder] } : view) : target.data.views,
+    subItemsEnabled } : null;
   if (target && targetToken && nextTarget) {
     if (replay) {
       let normalized: DbData;
@@ -470,6 +480,7 @@ export async function moveDatabaseRows(
       (!target.data.subItemsEnabled && subItemsEnabled)) ? layoutBeforeRowMove(target.data) : undefined;
     const undo: MoveUndoSnapshot = {
       destination, placement: destinationPlacement,
+      ...(targetStartCount && { targetStartCount }),
       ...(formSubmissions.length && { formSubmissions }),
       moved: pages.map(({ source, id, createdAt, sortOrder, hydrate }, index) => ({
         source, pageId: id, pageCreatedAt: createdAt,

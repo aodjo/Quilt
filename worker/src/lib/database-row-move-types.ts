@@ -4,6 +4,7 @@ export interface DatabaseRowMoveRequest {
   rowIds: string[];
   destination: LibraryMoveDestination;
   confirmation?: string;
+  insertAtStart?: true;
 }
 
 export interface DatabaseRowMovePlacement {

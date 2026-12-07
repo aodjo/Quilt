@@ -238,6 +238,7 @@ export async function undoDatabaseRowMove(
   const keptTargetProperties = new Set(nextDestination?.data.schema.properties.map(({ id }) => id));
   const redo: MoveRedoSnapshot = {
     destination, placement,
+    ...(undo.targetStartCount && { targetStartCount: undo.targetStartCount }),
     moved: undo.moved.map(({ source, pageId, pageCreatedAt }) => ({ sourceRowId: source.id, pageId, pageCreatedAt })),
     sourceFingerprint: await undoRowsFingerprint(restored, sourceTitleId),
     sourceProperties: undo.sourceProperties,
