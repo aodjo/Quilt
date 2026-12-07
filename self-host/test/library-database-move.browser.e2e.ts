@@ -52,11 +52,11 @@ try {
     await startSession(context, { userId: context.req.param('id'), createdAt: Date.now() });
     return context.text('ok');
   });
-  const signIn = async (id: string) => {
+  const signIn = async (id: string, timezoneId = 'Asia/Seoul') => {
     const response = await auth.request(`http://localhost/${id}`, undefined, host.bindings);
     const pair = response.headers.get('set-cookie')!.split(';')[0];
     const separator = pair.indexOf('=');
-    const context = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul', viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({ locale: 'ko-KR', timezoneId, viewport: { width: 1440, height: 900 } });
     await context.addCookies([{ name: pair.slice(0, separator), value: decodeURIComponent(pair.slice(separator + 1)), url: origin }]);
     await context.addInitScript(({ id, workspaceId }) => {
       localStorage.setItem('quilt.locale', 'ko');
@@ -1541,6 +1541,42 @@ try {
   await publicCardContext.close();
   await page.clock.setFixedTime(new Date(now));
   console.log('Verified Calendar property toggles, order, weekly continuation values, linked settings, and the published display.');
+
+  stage = 'placing system dates on the reader’s local Calendar day';
+  const timedCalendarRow = (await request<DbData>(cardApi)).rows.find(({ id }) => id === cardRowId)!;
+  const createdInstant = new Date(timedCalendarRow.createdAt);
+  // Either offset crosses midnight with respect to the row’s actual UTC timestamp.
+  const systemDateZone = createdInstant.getUTCHours() >= 10 ? 'Pacific/Kiritimati' : 'Etc/GMT+12';
+  const systemDateContext = await signIn('owner', systemDateZone);
+  try {
+    const systemDatePage = await systemDateContext.newPage();
+    const systemDayFormat = new Intl.DateTimeFormat('en-CA', {
+      timeZone: systemDateZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    });
+    const systemTimeFormat = new Intl.DateTimeFormat('ko', { timeZone: systemDateZone, timeStyle: 'short' });
+    for (const [type, timestamp] of [
+      ['created_time', timedCalendarRow.createdAt], ['last_edited_time', timedCalendarRow.updatedAt],
+    ] as const) {
+      const propertyId = `calendar-${type}`;
+      await request(`${cardApi}/mutate`, 'POST', { type: 'property.add', property: { id: propertyId, name: type, type } });
+      await request(`${cardApi}/mutate`, 'POST', { type: 'view.add', view: {
+        id: propertyId, name: type, type: 'calendar', dateProperty: propertyId, calendarDisplayUnit: 'week', filters: [], sorts: [],
+      } });
+      const expectedDay = systemDayFormat.format(new Date(timestamp));
+      assert.notEqual(expectedDay, timestamp.slice(0, 10));
+      await systemDatePage.clock.setFixedTime(new Date(`${expectedDay}T12:00:00${systemDateZone === 'Pacific/Kiritimati' ? '+14:00' : '-12:00'}`));
+      await systemDatePage.goto(`${origin}/${cardDb.id}?view=${propertyId}`);
+      const systemCard = systemDatePage.locator(`[data-calendar-date="${expectedDay}"] [data-calendar-span-row="${cardRowId}"]`);
+      await systemCard.waitFor();
+      const systemTime = systemCard.locator('time.qdb-calendar-event-time');
+      assert.equal(await systemTime.getAttribute('datetime'), timestamp);
+      assert.equal(await systemTime.textContent(), systemTimeFormat.format(new Date(timestamp)));
+      assert.equal(await systemCard.locator('[draggable="true"]').count(), 0);
+    }
+  } finally {
+    await systemDateContext.close();
+  }
+  console.log('Verified Calendar system timestamps use the reader’s date and time across the UTC day boundary.');
 
   stage = 'dragging an existing event between weekday cells in the native calendar';
   const originalCalendarView = (await request<DbData>(calendarApi)).views.find(({ id }) => id === calendarViewId);

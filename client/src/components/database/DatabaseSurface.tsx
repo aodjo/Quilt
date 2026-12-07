@@ -35,6 +35,7 @@ import type {
   User,
 } from '../../lib/api';
 import { createReaderDatabaseDateFilterContext, databaseRowsByArchive, isCompleteDatabaseFilter, rowValue, viewDateProperty, viewProperties, visibleRows } from '../../lib/databaseView';
+import { databaseReaderTimeZone } from '../../lib/databaseCalendar';
 import { databaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import { propertyTypeIcon } from '../../lib/databaseCells';
 import { databaseGroupLabel, linearDatabaseGroups, type GroupBucket } from '../../lib/databaseGrouping';
@@ -50,7 +51,7 @@ import {
 } from '../../lib/databaseSubItems';
 import type { DbBulkRowMutation, DbChartSlice, DbDashboardFilter, DbDashboardRow, DbGroupSettings, DbTimelineScale } from '../../../../worker/src/lib/database-types';
 import type { DashboardViewMutation } from './DashboardWidgetViewSettings';
-import { moveDatabaseCalendarDate, resizeDatabaseCalendarDate, splitDatabaseDate, type CalendarResizeEdge } from '../../../../worker/src/lib/database-date';
+import { databaseWallTimeAt, databaseZoneClock, moveDatabaseCalendarDate, resizeDatabaseCalendarDate, splitDatabaseDate, type CalendarResizeEdge } from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import { useDatabaseDayClock } from '../../hooks/useDatabaseDayClock';
@@ -698,7 +699,9 @@ export function DatabaseSurface({
   }
   if (view.type === 'calendar') {
     const date = viewDateProperty(data, view);
-    const eventTimeFormat = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: 'UTC' });
+    const systemTimeZone = date?.type === 'created_time' || date?.type === 'last_edited_time' ? databaseReaderTimeZone() : undefined;
+    const systemClock = systemTimeZone && databaseZoneClock(systemTimeZone);
+    const eventTimeFormat = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: systemTimeZone ?? 'UTC' });
     const cardProperties = properties.filter((property) => property.type !== 'title' && property.type !== 'button');
     const weekly = view.calendarDisplayUnit === 'week';
     const monthStart = monthScroll.month;
@@ -713,7 +716,12 @@ export function DatabaseSurface({
     const goToPeriod = (direction: -1 | 1) => setCalendarAnchor((current) =>
       weekly ? shiftCalendarDays(current, direction * 7) : new Date(year, month + direction, 1));
     const dated = rows.map((row) => {
-      const [start, end] = splitDatabaseDate(date ? rowValue(data, row, date) : null);
+      const [rawStart, end] = splitDatabaseDate(date ? rowValue(data, row, date) : null);
+      let start = rawStart;
+      if (systemClock) {
+        const instant = Date.parse(rawStart);
+        start = Number.isFinite(instant) ? new Date(databaseWallTimeAt(systemClock, instant)).toISOString() : '';
+      }
       return { row, start: start.slice(0, 10), end: (end || start).slice(0, 10), startTime: start };
     });
     const dayByKey = new Map(days.map((day) => [dayKey(day), day]));
@@ -761,10 +769,9 @@ export function DatabaseSurface({
       const color = conditionalColor?.(row)?.row;
       const movable = canSchedule && typeof current === 'string' && !!current;
       const [startDate] = splitDatabaseDate(current);
-      const eventTime = rangeStartsHere && startDate.includes('T') &&
-        /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startDate.slice(11, 16))
-        ? eventTimeFormat.format(new Date(`${startDate.slice(0, 16)}:00Z`))
-        : undefined;
+      const hasTime = startDate.includes('T') && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startDate.slice(11, 16));
+      const instant = hasTime ? Date.parse(systemClock ? startDate : `${startDate.slice(0, 16)}:00Z`) : NaN;
+      const eventTime = rangeStartsHere && Number.isFinite(instant) ? eventTimeFormat.format(instant) : undefined;
       const values = cardProperties.flatMap((property) => {
         const value = rowValue(data, row, property);
         const error = data.errors?.[row.id]?.[property.id];
