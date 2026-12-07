@@ -73,6 +73,7 @@ import { useCommentPermalink } from '../hooks/useCommentPermalink';
 import { pageArchiveChanged, usePageArchive } from '../hooks/usePageArchive';
 import { commentNotificationIds, usePageComments } from '../hooks/usePageComments';
 import { DatabaseSurface } from './database/DatabaseSurface';
+import type { ReorderTableRow } from './database/TableGrid';
 import { DatabaseFormView } from './database/DatabaseForm';
 import type { ChangeOptionColor } from './database/CellValue';
 import type { DbRowOpenMode } from '../../../worker/src/lib/database-types';
@@ -190,6 +191,7 @@ function mutationIdentity(action: DbMutation) {
       target = JSON.stringify([action.axis, action.propertyId, action.dateBucket, action.key]);
       break;
     case 'view.row.move': target = action.rowId ?? JSON.stringify(action.rowIds); break;
+    case 'view.row.groupMove': target = JSON.stringify(action.rowIds); break;
     case 'view.column.resize':
     case 'view.timeline.column.move':
     case 'view.timeline.column.aggregate': target = action.propertyId; break;
@@ -1134,7 +1136,11 @@ function DatabasePanel({
   }
   const updateViewDraft = (patch: Partial<Pick<DbView, 'filters' | 'sorts'>>) =>
     setViewDrafts((current) => ({ ...current, [view.id]: { ...current[view.id], ...patch } }));
-  const reorderTableRow = async (rowIds: string[], beforeId: string | null, clearSorts: boolean) => {
+  const reorderTableRow: ReorderTableRow = async (rowIds, beforeId, clearSorts, groupChange) => {
+    if (groupChange) {
+      await mutate({ type: 'view.row.groupMove', id: view.id, rowIds, beforeId, expectedRevision: data.revision, ...groupChange });
+      return;
+    }
     if (!clearSorts) {
       const rows = rowIds.length === 1 ? { rowId: rowIds[0]! } : { rowIds };
       await mutate({ type: 'view.row.move', id: view.id, ...rows, beforeId });

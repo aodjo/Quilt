@@ -155,6 +155,7 @@ export class DatabaseStructureLockedError extends DatabaseValidationError {
 
 export class DatabaseConditionalColorConflictError extends DatabaseValidationError {}
 export class DatabaseFormPropertyConflictError extends DatabaseValidationError {}
+export class DatabaseTableRowGroupMoveConflictError extends DatabaseValidationError {}
 
 export function structureLockedFor(data: Pick<DbData, 'structureLock'>, actorId?: string): boolean {
   return !!data.structureLock &&
@@ -3545,21 +3546,41 @@ export function applyDatabaseMutation(
       data.views[data.views.indexOf(target)] = updated;
       break;
     }
-    case 'view.row.move': {
+    case 'view.row.move':
+    case 'view.row.groupMove': {
       const target = findView(action.id);
-      const rowIds = action.rowIds === undefined ? [findRow(action.rowId).id] : normalizeBulkDatabaseRowIds(action.rowIds);
+      if (action.type === 'view.row.groupMove' && data.revision !== action.expectedRevision)
+        throw new DatabaseTableRowGroupMoveConflictError('The database changed. Refresh before moving the rows.');
+      const rowIds = action.type === 'view.row.move' && action.rowIds === undefined
+        ? [findRow(action.rowId).id] : normalizeBulkDatabaseRowIds(action.rowIds);
       if (target.sorts.length) fail('Clear the view sort before reordering rows');
       const selected = new Set(rowIds);
       const before = action.beforeId === null ? null : findRow(action.beforeId).id;
       const order = [...new Set([...(target.rowOrder ?? []), ...data.rows.map((entry) => entry.id)])];
-      const moving = order.filter((key) => selected.has(key));
-      if (moving.length !== selected.size) fail('Row not found');
+      const priorOrder = order.filter((key) => selected.has(key));
+      if (priorOrder.length !== selected.size) fail('Row not found');
       if (before !== null && selected.has(before)) return data;
       const stationary = order.filter((key) => !selected.has(key));
       const to = before === null ? stationary.length : stationary.indexOf(before);
-      stationary.splice(to, 0, ...moving);
-      if (stationary.every((key, index) => key === order[index])) return data;
-      target.rowOrder = stationary;
+      stationary.splice(to, 0, ...(action.type === 'view.row.groupMove' ? rowIds : priorOrder));
+      let cellsChanged = false;
+      if (action.type === 'view.row.groupMove') {
+        if (target.type !== 'table' || getGroupProperty(data, target)?.id !== action.propertyId)
+          fail('The grouping property has changed');
+        const updates = array(action.updates, 'grouped row updates').map((entry) => object(entry, 'grouped row update'));
+        if (!updates.length || updates.length >= selected.size) fail('Invalid number of grouped row updates');
+        const rowsById = new Map(data.rows.map((row) => [row.id, row]));
+        const ids = unique(updates.map((entry) => id(entry.id)), 'grouped row updates');
+        const edits = updates.map((entry, index) => {
+          const row = rowsById.get(ids[index]!);
+          if (!row || !selected.has(row.id)) return fail('Row is outside the selection');
+          return { row, cells: normalizeCellEdits({ [action.propertyId]: entry.value }, 'replace') };
+        });
+        cellsChanged = applyRowEdits(edits, 'replace');
+      }
+      const orderChanged = !stationary.every((key, index) => key === order[index]);
+      if (!orderChanged && !cellsChanged) return data;
+      if (orderChanged) target.rowOrder = stationary;
       break;
     }
     case 'view.timeline.column.move':

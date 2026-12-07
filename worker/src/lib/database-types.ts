@@ -672,6 +672,16 @@ export type DbLinkedPropertyOperation =
   | { type: 'property.add'; property: DbProperty; anchorId?: string | null; side?: 'left' | 'right' }
   | { type: 'property.duplicate'; id: string; newId: string };
 
+export type DbTableRowGroupMove = {
+  type: 'view.row.groupMove';
+  id: string;
+  rowIds: string[];
+  beforeId: string | null;
+  propertyId: string;
+  updates: Array<{ id: string; value: DbValue }>;
+  expectedRevision: number;
+};
+
 export type DbMutation =
   | { type: 'database.lock'; scope: 'everyone' | 'personal'; locked: boolean }
   | { type: 'database.rowLayout.reset' }
@@ -760,6 +770,7 @@ export type DbMutation =
   | { type: 'view.conditionalColor'; id: string; operation: DbConditionalColorOperation }
   | ({ type: 'view.row.move'; id: string; beforeId: string | null } &
       ({ rowId: string; rowIds?: never } | { rowId?: never; rowIds: string[] }))
+  | DbTableRowGroupMove
   | { type: 'view.timeline.column.move'; id: string; propertyId: string; targetId: string; side: 'before' | 'after' }
   | { type: 'view.timeline.column.aggregate'; id: string; propertyId: string; aggregation: DbViewAggregation | '' }
   | { type: 'view.column.resize'; id: string; propertyId: string; width: number }

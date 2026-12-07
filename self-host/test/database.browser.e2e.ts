@@ -11234,6 +11234,67 @@ try {
   assert.deepEqual(await tableRowIds(workingTableGroup(mainTable)), [moveAlpha, moveCharlie, moveBravo, moveDelta]);
   assert.deepEqual((await request<{ data: DbData }>(owner, groupMoveLinkApi)).data.views[0]?.sorts, tableSort);
   console.log('Verified: selected row drags retain selection on reclassification and keep relative row order after reordering');
+
+  stage = 'reordering selected rows that originate in different table groups';
+  const moveAlphaToReady = () => mutate({ type: 'row.update', id: moveAlpha, cells: { [groupMovePropertyId]: 'ready' } }, groupMoveSource.id);
+  await moveAlphaToReady();
+  await page.reload();
+  await groupRowSelection(mainTable, moveAlpha).check();
+  await groupRowSelection(mainTable, moveDelta).check();
+  const nativeMixedMove = page.waitForResponse((response) => response.url().endsWith(`${groupMoveApi}/mutate`) &&
+    response.request().postDataJSON()?.type === 'view.row.groupMove');
+  await dragTableRowBefore(mainTable, moveDelta, moveCharlie);
+  assert.equal((await nativeMixedMove).status(), 200);
+  const sourceMixedOrder = [moveAlpha, moveDelta, moveCharlie, moveBravo];
+  await page.reload();
+  await groupRowSelection(workingTableGroup(mainTable), moveAlpha).waitFor();
+  assert.deepEqual(await tableRowIds(workingTableGroup(mainTable)), sourceMixedOrder);
+
+  stage = 'reclassifying a mixed row selection without clearing a linked sort';
+  await moveAlphaToReady();
+  await page.goto(`${origin}/${groupMoveLinkHost.id}?view=${groupMoveLinkId}`);
+  await groupRowSelection(linkedTable, moveAlpha).check();
+  await groupRowSelection(linkedTable, moveBravo).check();
+  const sortedMixedUpdate = page.waitForResponse((response) => response.url().endsWith(`${groupMoveApi}/mutate`) &&
+    response.request().postDataJSON()?.type === 'row.paste');
+  await dragTableRowBefore(linkedTable, moveBravo, moveCharlie);
+  assert.equal((await sortedMixedUpdate).status(), 200);
+  await groupRowSelection(workingTableGroup(linkedTable), moveAlpha).waitFor();
+  assert.equal(await removeSortDialog.count(), 0);
+  assert.deepEqual(await tableRowIds(workingTableGroup(linkedTable)), [moveAlpha, moveBravo, moveCharlie, moveDelta]);
+  const sortedMixedView = await request<{ data: DbData; viewRevision: string }>(owner, groupMoveLinkApi);
+  assert.deepEqual(sortedMixedView.data.views[0]?.sorts, tableSort);
+  assert.deepEqual(sortedMixedView.data.views[0]?.rowOrder, originalGroupOrder);
+
+  stage = 'committing linked mixed row moves without modifying the source view order';
+  const linkedManualOrder = [moveCharlie, moveBravo, moveAlpha, moveDelta];
+  await request(owner, groupMoveLinkApi, 'PATCH', {
+    viewRevision: sortedMixedView.viewRevision,
+    view: { ...sortedMixedView.data.views[0], sorts: [], rowOrder: linkedManualOrder },
+  });
+  const sourceMixedRevision = (await moveAlphaToReady()).revision;
+  const staleMixedMove = await owner.request.post(`${origin}${groupMoveLinkApi}/row-group-move`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { viewRevision: sortedMixedView.viewRevision, action: {
+      type: 'view.row.groupMove', id: groupMoveLinkId, rowIds: [moveAlpha, moveBravo], beforeId: moveCharlie,
+      propertyId: groupMovePropertyId, updates: [{ id: moveAlpha, value: 'working' }], expectedRevision: sourceMixedRevision,
+    } },
+  });
+  assert.equal(staleMixedMove.status(), 409);
+  assert.equal((await groupedSourceState()).rows.find(({ id }) => id === moveAlpha)?.cells[groupMovePropertyId], 'ready');
+  assert.deepEqual((await request<{ data: DbData }>(owner, groupMoveLinkApi)).data.views[0]?.rowOrder, linkedManualOrder);
+
+  await page.reload();
+  await groupRowSelection(linkedTable, moveAlpha).check();
+  await groupRowSelection(linkedTable, moveBravo).check();
+  const linkedMixedMove = page.waitForResponse((response) => response.url().endsWith(`${groupMoveLinkApi}/row-group-move`));
+  await dragTableRowBefore(linkedTable, moveAlpha, moveCharlie);
+  assert.equal((await linkedMixedMove).status(), 200);
+  await page.reload();
+  await groupRowSelection(workingTableGroup(linkedTable), moveAlpha).waitFor();
+  assert.deepEqual(await tableRowIds(workingTableGroup(linkedTable)), [moveAlpha, moveBravo, moveCharlie, moveDelta]);
+  assert.deepEqual((await groupedSourceState()).views[0]?.rowOrder, sourceMixedOrder);
+  console.log('Verified: mixed table row drags commit group and order together in native and linked views, preserve sorting, and reject stale linked moves');
   await page.goto(`${origin}/${sourcesHost.id}`);
 
   stage = 'choosing and dismissing a view when connecting an existing source';

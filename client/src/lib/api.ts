@@ -320,6 +320,7 @@ import type {
   DbRow,
   DbValue,
   DbMutation,
+  DbTableRowGroupMove,
   DbView,
 } from '../../../worker/src/lib/database-types';
 export type {
@@ -1257,6 +1258,14 @@ export function updateLinkedDatabaseView(id: string, view: DbView, viewRevision:
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ view, viewRevision }),
+  });
+}
+
+export function moveLinkedTableRowGroup(action: DbTableRowGroupMove, viewRevision: string) {
+  return request<{ success: boolean }>(`${BASE}/database/linked/${encodeURIComponent(action.id)}/row-group-move`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, viewRevision }),
   });
 }
 

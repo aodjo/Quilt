@@ -24,6 +24,7 @@ import { PageActionMenu } from '../PageActionMenu';
 import { DatabaseNewRow } from './DatabaseNewRow';
 import { DatabaseToolbar } from './DatabaseToolbar';
 import { DatabaseSurface } from './DatabaseSurface';
+import type { TableRowGroupChange } from './TableGrid';
 import type { ChangeOptionColor } from './CellValue';
 import { databaseButtonDestination, type RunDatabaseRowButton } from './DatabaseButtonCell';
 import { databaseButtonNavigationOptions } from './DatabaseButtonConfirmation';
@@ -419,7 +420,18 @@ export function LinkedDatabaseBlock({
       await refresh.current();
     });
   };
-  const reorderLinkedRow = async (rowIds: string | string[], beforeId: string | null, clearSorts = false) => {
+  const reorderLinkedRow = async (rowIds: string | string[], beforeId: string | null, clearSorts = false, groupChange?: TableRowGroupChange) => {
+    if (groupChange && Array.isArray(rowIds)) {
+      setError('');
+      try {
+        await api.moveLinkedTableRowGroup({ type: 'view.row.groupMove', id: linkId, rowIds, beforeId,
+          expectedRevision: data.revision, ...groupChange }, result.viewRevision);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
+      }
+      await refresh.current();
+      return;
+    }
     const rowOrder = databaseViewRowOrder(data, selectedView, rowIds, beforeId, clearSorts);
     if (!rowOrder) return;
     if (!await changeLinkedView({ rowOrder, ...(clearSorts && { sorts: [] }) })) {

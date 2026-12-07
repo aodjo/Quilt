@@ -10,7 +10,7 @@ import type {
   DbView,
 } from '../../lib/api';
 import { nextDatabaseStatusCheckboxValue } from '../../../../worker/src/lib/database-status';
-import type { DbBulkRowMutation } from '../../../../worker/src/lib/database-types';
+import type { DbBulkRowMutation, DbTableRowGroupMove } from '../../../../worker/src/lib/database-types';
 import { MAX_LIBRARY_MOVE_PAGES } from '../../../../worker/src/lib/library-move-types';
 import { canCommentOnProperty, supportsPropertyComments } from '../../../../worker/src/lib/database-property-comments';
 import { aggregate, rowValue, seedNewTablePasteRow, valueText } from '../../lib/databaseView';
@@ -52,7 +52,8 @@ export interface TableRowDragHandle {
   onDragEnd: DragEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
 }
-export type ReorderTableRow = (rowIds: string[], beforeId: string | null, clearSorts: boolean) => Promise<unknown>;
+export type TableRowGroupChange = Pick<DbTableRowGroupMove, 'propertyId' | 'updates'>;
+export type ReorderTableRow = (rowIds: string[], beforeId: string | null, clearSorts: boolean, groupChange?: TableRowGroupChange) => Promise<unknown>;
 const TABLE_ROW_DRAG = 'application/x-quilt-table-row';
 
 interface Props {
@@ -375,24 +376,48 @@ export function TableGrid({
     const source = placement.groupKey === undefined ? undefined : groupsByKey.get(placement.groupKey);
     if (source) return groupBucketCellValue(groupProperty, target, rowValue(data, placement.row, groupProperty), source);
   };
+  const groupRowUpdates = (moving: RowPlacement[], group: (typeof sortedGroups)[number]) =>
+    moving.flatMap((placement) => {
+      const value = groupDropValue(placement, group);
+      return value === undefined ? [] : [{ id: placement.row.id, value }];
+    });
   const draggedPlacement = () => {
     const drag = draggingRow.current;
     return drag?.scope === reorderScope ? placements[placementIndexes.get(drag.key) ?? -1] : undefined;
   };
   const draggedPlacements = () => (draggingRow.current?.keys ?? []).flatMap((key) => placements[placementIndexes.get(key) ?? -1] ?? []);
+  const reorderDrop = (source: RowPlacement, target: RowPlacement) => {
+    const moving = draggedPlacements();
+    if (moving.some(({ row }) => row.id === target.row.id)) return;
+    const group = target.groupKey === undefined ? undefined : groupsByKey.get(target.groupKey);
+    const updates = group && groupRowUpdates(moving, group);
+    if (!updates?.length) return siblingPlacement(source, target) ? { moving } : undefined;
+    if (!groupProperty || confirmReorderSorts || view.sorts.length || !moving.some((placement) => siblingPlacement(placement, target))) return;
+    // In an unsorted group, selected rows already there move as a block with the incoming rows.
+    const matchingParent = new Set(moving.filter(({ row }) => row.parentRowId === target.row.parentRowId).map(({ row }) => row.id));
+    if (!updates.every(({ id }) => matchingParent.has(id))) return;
+    return { moving, groupChange: { propertyId: groupProperty.id, updates } };
+  };
   const clearRowDrag = () => {
     draggingRow.current = null;
     setRowDrop(undefined);
   };
-  const movePlacement = (source: RowPlacement, target: RowPlacement, side: 'before' | 'after', dragged = [source]) => {
-    if (!onReorderRow || readOnly || !siblingPlacement(source, target)) return;
+  const movePlacement = (source: RowPlacement, target: RowPlacement, side: 'before' | 'after', dragged = [source], groupChange?: TableRowGroupChange) => {
+    if (!onReorderRow || readOnly || (!groupChange && !siblingPlacement(source, target))) return;
     const selected = new Set(dragged.map(({ key }) => key));
     if (selected.has(target.key)) return;
-    const siblings = placements.filter((placement) => siblingPlacement(source, placement));
+    const siblings = placements.filter((placement) => siblingPlacement(target, placement));
     const stationary = siblings.filter(({ key }) => !selected.has(key));
     const moving = siblings.filter(({ key }) => selected.has(key));
     const index = stationary.indexOf(target) + Number(side === 'after');
     const beforeId = stationary[index]?.row.id ?? null;
+    if (groupChange) {
+      const incoming = new Set(groupChange.updates.map(({ id }) => id));
+      const keys = new Set([...moving, ...dragged.filter(({ row }) => incoming.has(row.id))].map(({ key }) => key));
+      const rowIds = placements.filter(({ key }) => keys.has(key)).map(({ row }) => row.id);
+      void onReorderRow(rowIds, beforeId, false, groupChange).catch(() => undefined);
+      return;
+    }
     stationary.splice(index, 0, ...moving);
     if (stationary.every((placement, position) => placement === siblings[position])) return;
     const rowIds = moving.map(({ row }) => row.id);
@@ -928,7 +953,7 @@ export function TableGrid({
       onContextMenu={hasRowActions ? (event) => openTableRowMenu(event, placement) : undefined}
       onDragOver={onReorderRow && !readOnly ? (event) => {
         const moved = draggedPlacement();
-        if (!moved || draggingRow.current?.keys.includes(key) || !siblingPlacement(moved, placement)) {
+        if (!moved || !reorderDrop(moved, placement)) {
           if (draggingRow.current && rowDrop?.kind === 'row') setRowDrop(undefined);
           return;
         }
@@ -941,13 +966,13 @@ export function TableGrid({
       } : undefined}
       onDrop={onReorderRow && !readOnly ? (event) => {
         const moved = draggedPlacement();
-        if (!moved || draggingRow.current?.keys.includes(key) || !siblingPlacement(moved, placement) ||
-            event.dataTransfer.getData(TABLE_ROW_DRAG) !== moved.key) return;
+        if (!moved || event.dataTransfer.getData(TABLE_ROW_DRAG) !== moved.key) return;
+        const plan = reorderDrop(moved, placement);
+        if (!plan) return;
         event.preventDefault();
-        const moving = draggedPlacements();
         clearRowDrag();
         const rect = event.currentTarget.getBoundingClientRect();
-        movePlacement(moved, placement, event.clientY < rect.top + rect.height / 2 ? 'before' : 'after', moving);
+        movePlacement(moved, placement, event.clientY < rect.top + rect.height / 2 ? 'before' : 'after', plan.moving, plan.groupChange);
       } : undefined}
     >
       {hasRowActions && <td role="presentation" className={rowHandleClass}>
@@ -1358,8 +1383,9 @@ export function TableGrid({
                 data-table-group-drop={rowDrop?.kind === 'group' && rowDrop.key === group.key &&
                   draggingRow.current?.scope === reorderScope || undefined}
                 onDragOver={canChangeGroup ? (event) => {
+                  if (event.defaultPrevented) return;
                   const moved = draggedPlacement();
-                  if (!moved || groupDropValue(moved, group) === undefined) {
+                  if (!moved || !draggedPlacements().some((placement) => groupDropValue(placement, group) !== undefined)) {
                     if (rowDrop?.kind === 'group') setRowDrop(undefined);
                     return;
                   }
@@ -1371,20 +1397,16 @@ export function TableGrid({
                 onDrop={canChangeGroup ? (event) => {
                   const moved = draggedPlacement();
                   if (!moved || event.dataTransfer.getData(TABLE_ROW_DRAG) !== moved.key) return;
-                  const value = groupDropValue(moved, group);
-                  if (value === undefined) return;
+                  const changes = groupRowUpdates(draggedPlacements(), group);
+                  if (!changes.length) return;
                   event.preventDefault();
                   const selected = draggingRow.current?.selected;
-                  const moving = draggedPlacements();
                   clearRowDrag();
                   if (!selected) {
-                    onUpdate?.(moved.row, groupProperty, value);
+                    onUpdate?.(moved.row, groupProperty, changes[0]!.value);
                     return;
                   }
-                  const updates = moving.flatMap((placement) => {
-                    const value = groupDropValue(placement, group);
-                    return value === undefined ? [] : [{ id: placement.row.id, cells: { [groupProperty.id]: value } }];
-                  });
+                  const updates = changes.map(({ id, value }) => ({ id, cells: { [groupProperty.id]: value } }));
                   void writeTableCellChanges({ type: 'row.paste', requestId: crypto.randomUUID(), updates }).then((saved) => {
                     if (saved) selection.relocateRows(updates.map(({ id }) => id), group.key);
                   });

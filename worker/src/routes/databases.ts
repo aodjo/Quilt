@@ -32,6 +32,7 @@ import {
   type DbRow,
   type DbRowHistoryResult,
   type DbRowLayoutTab,
+  type DbTableRowGroupMove,
   type DbValue,
   type DbView,
 } from '../lib/database-types';
@@ -46,6 +47,7 @@ import {
   DatabaseConditionalColorConflictError,
   DatabaseFormPropertyConflictError,
   DatabaseStructureLockedError,
+  DatabaseTableRowGroupMoveConflictError,
   dependencySettingsForSchema,
   DatabaseValidationError,
   materializeTemplateContent,
@@ -722,7 +724,7 @@ interface RepeatCreation {
   processedAt: number;
 }
 
-interface LinkedPropertyCommit {
+interface LinkedViewCommit {
   id: string;
   oldViewJson: string;
   viewJson: string;
@@ -733,7 +735,7 @@ interface LinkedPropertyCommit {
 
 interface DatabaseCommitOptions {
   restoredProperty?: { propertyId: string; deletionId: string; actorId: string };
-  linkedProperty?: LinkedPropertyCommit;
+  linkedViewWrite?: LinkedViewCommit;
   bulkActorId?: string;
   bulkDeleteReceipt?: string;
   pasteReceipt?: { id: string; actorId: string; hash: string };
@@ -831,7 +833,7 @@ function formRelationPreconditions(page: Page, selection?: FormRelationSelection
   };
 }
 
-function linkedPropertyPreconditions(page: Page, linked?: LinkedPropertyCommit) {
+function linkedViewPreconditions(page: Page, linked?: LinkedViewCommit) {
   if (!linked) return { sql: '', values: [] };
   const { actorId, destination, destinationContent, id, oldViewJson } = linked;
   const editor = permissionRank('edit');
@@ -957,7 +959,7 @@ async function prepareDatabaseCommit(
   recordEdit = true,
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
-  { restoredProperty, linkedProperty, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
+  { restoredProperty, linkedViewWrite, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
     editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formCopy, formResponse, formEmail,
     formSubmission, formSubmissionEdit, trackRowEdits,
     buttonEditedPages, buttonPageIcon, formUpload, formPeople, formRelations, formPropertyHistory }: DatabaseCommitOptions = {},
@@ -1052,7 +1054,7 @@ async function prepareDatabaseCommit(
   const repeatValues = repeat
     ? [...templateRepeatSlotValues(repeat), ...templateRepeatSourceValues(page, repeat.actor_id)]
     : [];
-  const linkedPrecondition = linkedPropertyPreconditions(page, linkedProperty);
+  const linkedPrecondition = linkedViewPreconditions(page, linkedViewWrite);
   const pastePrecondition = pasteReceipt ? `AND NOT EXISTS(SELECT 1 FROM database_paste_receipts
     WHERE page_id=? AND page_created_at=? AND request_id=?)` : '';
   const pasteKey = pasteReceipt ? [page.id, page.createdAt, pasteReceipt.id] : [];
@@ -1083,15 +1085,15 @@ async function prepareDatabaseCommit(
   if (rowHistory) statements.push(...databaseRowHistoryStatements(db, page, serialized, rowHistory));
   if (formCopy) statements.push(recordDatabaseFormCopySharing(db, page,
     formCopy.sourceViewId, formCopy.targetViewId, formCopy.actorId, token));
-  if (linkedProperty) {
+  if (linkedViewWrite) {
     statements.push(db.prepare(
       `UPDATE linked_database_views SET view_json=?
         WHERE id=? AND source_id=? AND page_id=? AND view_json=? AND ${gate}`,
-    ).bind(linkedProperty.viewJson, linkedProperty.id, page.id, linkedProperty.destination.id,
-      linkedProperty.oldViewJson, ...condition));
+    ).bind(linkedViewWrite.viewJson, linkedViewWrite.id, page.id, linkedViewWrite.destination.id,
+      linkedViewWrite.oldViewJson, ...condition));
     // A successful source CAS must never leave the linked order uncommitted.
     statements.push(db.prepare(
-      `SELECT CASE WHEN NOT (${gate}) OR changes()=1 THEN 1 ELSE json('linked_property_conflict') END`,
+      `SELECT CASE WHEN NOT (${gate}) OR changes()=1 THEN 1 ELSE json('linked_view_conflict') END`,
     ).bind(...condition));
   }
   if (edited && activityActor) {
@@ -1144,10 +1146,10 @@ async function prepareDatabaseCommit(
   }
   if (formResponse?.kind === 'public') statements.push(recordPublicFormResponse(db, formResponse, page, token));
   if (formResponse && formEmail) statements.push(recordFormEmailCopies(db, page, formResponse.viewId, token, now, formEmail));
-  if (linkedProperty && editorId) statements.push(db.prepare(
+  if (linkedViewWrite && editorId) statements.push(db.prepare(
     `UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND ${editorCommitGate}`,
-  ).bind(now, linkedProperty.destination.id, page.id, token),
-    recordPageEditor(db, linkedProperty.destination.id, editorId, now, true));
+  ).bind(now, linkedViewWrite.destination.id, page.id, token),
+    recordPageEditor(db, linkedViewWrite.destination.id, editorId, now, true));
   if (children.length) {
     const nextIndex = new Map(next.rows.map((row, index) => [row.id, index]));
     const metadata = JSON.stringify(children.map((child) => ({
@@ -1328,6 +1330,7 @@ function errorResponse(c: Context<AppEnv>, error: unknown) {
   if (error instanceof DatabaseStructureLockedError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseConditionalColorConflictError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseFormPropertyConflictError) return c.json({ error: error.message }, 409);
+  if (error instanceof DatabaseTableRowGroupMoveConflictError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseRowHistoryConflictError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseValidationError) return c.json({ error: error.message }, 400);
   throw error;
@@ -1951,11 +1954,42 @@ databaseRouter.post('/linked/:linkId/properties', async (c) => {
       await validateReferences(db, actorId, source, next, old.data);
       const viewJson = JSON.stringify(applied.views[0]);
       if (await commit(db, source, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {
-        linkedProperty: { id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId },
+        linkedViewWrite: { id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId },
         editorId: actorId,
       })) return c.json({ propertyId, revision: next.revision, viewRevision: await requestFingerprint(viewJson) });
     }
     return stale();
+  } catch (error) {
+    return errorResponse(c, error);
+  }
+});
+
+databaseRouter.post('/linked/:linkId/row-group-move', async (c) => {
+  try {
+    const db = c.env.DB, actorId = c.get('userId'), linkId = c.req.param('linkId');
+    const body = await readBody(c) as { action?: DbTableRowGroupMove; viewRevision?: unknown } | null;
+    if (body?.action?.type !== 'view.row.groupMove' || body.action.id !== linkId || typeof body.viewRevision !== 'string')
+      return deny('Invalid linked table row move');
+    const { source, link, canConfigure, destination, destinationContent } = await openLinkedView(c, linkId);
+    if (!canConfigure) return deny('Destination document is read-only', 403);
+    if (permissionRank(await pagePermission(db, actorId, source, false)) < permissionRank('edit'))
+      return deny('Source database is read-only', 403);
+    if (await requestFingerprint(link.view_json) !== body.viewRevision)
+      return deny('The linked view changed. Refresh before moving the rows.', 409);
+
+    const old = await stored(db, source);
+    const view = linkedViewForCurrentSchema(JSON.parse(link.view_json) as DbView, old.data);
+    // The linked view has its own layout. The source only receives the row edits.
+    const applied = applyDatabaseMutation({ ...old.data, structureLock: undefined, views: [view], defaultViewId: view.id }, body.action, actorId);
+    if (applied.revision === old.data.revision) return c.json({ success: true });
+    const next = normalizeDatabase({ ...applied, structureLock: old.data.structureLock, views: old.data.views, defaultViewId: old.data.defaultViewId });
+    await validateReferences(db, actorId, source, next, old.data);
+    const viewJson = JSON.stringify(applied.views[0]);
+    if (!await commit(db, source, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {
+      linkedViewWrite: { id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId },
+      editorId: actorId, trackRowEdits: true,
+    })) return deny('The database or linked view changed. Refresh before moving the rows.', 409);
+    return c.json({ success: true });
   } catch (error) {
     return errorResponse(c, error);
   }
@@ -3275,9 +3309,9 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
       }
     }
     const isBulk = action.type === 'row.bulkUpdate' || action.type === 'row.bulkDelete' ||
-      action.type === 'row.bulkDuplicate' || action.type === 'row.paste';
-    const trackRowEdits = action.type.startsWith('row.') && action.type !== 'row.move' &&
-      action.type !== 'row.delete' && action.type !== 'row.bulkDelete';
+      action.type === 'row.bulkDuplicate' || action.type === 'row.paste' || action.type === 'view.row.groupMove';
+    const trackRowEdits = action.type === 'view.row.groupMove' || (action.type.startsWith('row.') && action.type !== 'row.move' &&
+      action.type !== 'row.delete' && action.type !== 'row.bulkDelete');
     const rowHistory = historyIntent && { ...historyIntent, changed, ...(changed && { diff: databaseRowHistoryDiff(old.data, next) }) };
     if (await commit(c.env.DB, page, old, next, children, changed, undefined,
       workspaceActivityActor(c.get('user')), { bulkActorId: isBulk || rowHistory ? actorId : undefined,
