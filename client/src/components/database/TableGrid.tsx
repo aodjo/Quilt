@@ -574,7 +574,7 @@ export function TableGrid({
       return { propertyId: groupProperty.id, key: group.key };
   };
   const groupBoundaryTransfer = (position: 'first' | 'last', groupKey?: string): TableBoundaryTransfer | undefined => {
-    if (!canTransferIntoGroup || groupKey === undefined || isCollapsed(groupKey)) return;
+    if (!canTransferIntoGroup || groupKey === undefined) return;
     const group = dropGroup(groupKey);
     if (group) return { position, group };
   };
