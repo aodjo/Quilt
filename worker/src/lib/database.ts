@@ -812,6 +812,9 @@ function property(
     const relation = object(value.relation, 'relation');
     if (relation.limit !== undefined && relation.limit !== 1) fail('Invalid relation limit');
     const databaseId = id(relation.databaseId);
+    const inversePropertyId = relation.inversePropertyId === undefined
+      ? previous?.relation?.databaseId === databaseId ? previous.relation.inversePropertyId : undefined
+      : id(relation.inversePropertyId);
     const displayPropertyIds = relation.displayPropertyIds === undefined
       ? previous?.relation?.databaseId === databaseId ? previous.relation.displayPropertyIds : undefined
       : unique(array(relation.displayPropertyIds, 'relation display properties').map(id), 'relation display properties');
@@ -823,6 +826,7 @@ function property(
     result.relation = {
       databaseId,
       ...(relation.limit === 1 && { limit: 1 }),
+      ...(inversePropertyId && { inversePropertyId }),
       ...(displayPropertyIds?.length && { displayPropertyIds }),
       ...(displayPropertyOrder?.length && { displayPropertyOrder }),
     };
@@ -2797,6 +2801,7 @@ export function applyDatabaseMutation(
 
   switch (action.type) {
     case 'row.history':
+    case 'property.relationInverse':
       return data;
     case 'database.rowLayout.reset': {
       if (!DATABASE_ROW_LAYOUT_FIELDS.some((field) => data[field] !== undefined)) return data;

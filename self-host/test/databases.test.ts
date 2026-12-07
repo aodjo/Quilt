@@ -5395,6 +5395,213 @@ test('missing relation rows are hidden for authorized reads and preserved until 
   }
 });
 
+test('two-way relations backfill and synchronize both views of a link atomically', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Reciprocal target');
+    const targetPath = `/api/database/${target.id}`;
+    const saveTarget = async (action: DbMutation) => {
+      const response = await f.req('owner', targetPath + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    const getTarget = async () => await (await f.req('owner', targetPath)).json() as DbData;
+    const value = (data: DbData, rowId: string, id: string) => data.rows.find(({ id: row }) => row === rowId)?.cells[id] ?? [];
+    const sourceRelation = (data: DbData) => data.schema.properties.find(({ id }) => id === 'outgoing')?.relation;
+    const relation: DbMutation = { type: 'property.add', property: {
+      id: 'outgoing', name: 'Related cards', type: 'relation', relation: { databaseId: target.id },
+    } };
+    const stamp = new Date().toISOString();
+    await saveTarget({ type: 'row.add', row: { id: 'target', cells: { title: 'Original target' }, createdAt: stamp, updatedAt: stamp } });
+    await f.mutate(relation);
+    await f.addRow('one');
+    await f.addRow('two');
+    await f.mutate({ type: 'row.update', id: 'one', cells: { outgoing: ['target'] } });
+    const configure: DbMutation = { type: 'property.relationInverse', id: 'outgoing', databaseId: target.id, inverseName: 'Incoming' };
+    const linked = await f.mutate(configure);
+    const inverseId = sourceRelation(linked)?.inversePropertyId;
+    assert.ok(inverseId);
+    assert.equal((await f.mutate(configure)).revision, linked.revision);
+    const opposite = (await getTarget()).schema.properties.find(({ id }) => id === inverseId);
+    assert.deepEqual(opposite?.relation, { databaseId: f.page.id, inversePropertyId: 'outgoing' });
+    assert.equal(opposite?.name, 'Incoming');
+    assert.deepEqual(value(await getTarget(), 'target', inverseId), ['one']);
+
+    await saveTarget({ type: 'property.update', id: inverseId, patch: { relation: { databaseId: f.page.id, limit: 1 } } });
+    const historyId = crypto.randomUUID();
+    const replaced = await f.mutate({ type: 'row.update', id: 'two', cells: { outgoing: ['target'] }, historyId });
+    assert.deepEqual(value(replaced, 'one', 'outgoing'), []);
+    assert.deepEqual(value(replaced, 'two', 'outgoing'), ['target']);
+    assert.deepEqual(value(await getTarget(), 'target', inverseId), ['two']);
+    const undone = await f.mutate({ type: 'row.history', historyId, requestId: crypto.randomUUID(), direction: 'undo' });
+    assert.deepEqual(value(undone, 'one', 'outgoing'), ['target']);
+    assert.deepEqual(value(undone, 'two', 'outgoing'), []);
+    assert.deepEqual(value(await getTarget(), 'target', inverseId), ['one']);
+    await f.mutate({ type: 'row.history', historyId, requestId: crypto.randomUUID(), direction: 'redo' });
+    assert.deepEqual(value(await getTarget(), 'target', inverseId), ['two']);
+
+    await saveTarget({ type: 'row.update', id: 'target', cells: { [inverseId]: ['one'] } });
+    const relinked = await f.get();
+    assert.deepEqual(value(relinked, 'one', 'outgoing'), ['target']);
+    assert.deepEqual(value(relinked, 'two', 'outgoing'), []);
+    const renamed = await f.mutate({ ...configure, inverseName: 'Renamed inverse', patch: {
+      name: 'Renamed source', relation: { databaseId: target.id, limit: 1 },
+    } });
+    assert.equal(renamed.schema.properties.find(({ id }) => id === 'outgoing')?.name, 'Renamed source');
+    assert.equal(sourceRelation(renamed)?.limit, 1);
+    assert.equal((await getTarget()).schema.properties.find(({ id }) => id === inverseId)?.name, 'Renamed inverse');
+
+    const replacement = await f.req('owner', f.endpoint, 'PUT', {
+      ...renamed, rows: renamed.rows.map((row) => row.id === 'one' ? { ...row, cells: { ...row.cells, outgoing: [] } } : row),
+    });
+    assert.equal(replacement.status, 200, await replacement.clone().text());
+    assert.deepEqual(value(await getTarget(), 'target', inverseId), []);
+    await f.mutate({ type: 'row.update', id: 'one', cells: { outgoing: ['target'] } });
+    const unlinkHistory = crypto.randomUUID();
+    await f.mutate({ type: 'row.update', id: 'one', cells: { outgoing: [] }, historyId: unlinkHistory });
+    await saveTarget({ type: 'row.update', id: 'target', cells: { [inverseId]: ['two'] } });
+    const staleUndo = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'row.history', historyId: unlinkHistory, requestId: crypto.randomUUID(), direction: 'undo',
+    });
+    assert.equal(staleUndo.status, 409, await staleUndo.clone().text());
+    assert.deepEqual(value(await getTarget(), 'target', inverseId), ['two']);
+    assert.deepEqual(value(await f.get(), 'two', 'outgoing'), ['target']);
+    const injected = await f.req('owner', f.endpoint + '/mutate', 'POST', {
+      type: 'property.update', id: 'outgoing', patch: { relation: { databaseId: target.id, inversePropertyId: 'unpaired' } },
+    });
+    assert.equal(injected.status, 409, await injected.clone().text());
+    const deletion = await f.req('owner', f.endpoint + '/mutate', 'POST', { type: 'property.delete', id: 'outgoing' });
+    assert.equal(deletion.status, 409, await deletion.clone().text());
+
+    const detached = await f.mutate({ ...configure, inverseName: null });
+    assert.equal(sourceRelation(detached)?.inversePropertyId, undefined);
+    assert.equal((await getTarget()).schema.properties.find(({ id }) => id === inverseId)?.relation?.inversePropertyId, undefined);
+    assert.deepEqual(value(detached, 'two', 'outgoing'), ['target']);
+    assert.deepEqual(value(await getTarget(), 'target', inverseId), ['two']);
+    await f.mutate({ type: 'row.update', id: 'two', cells: { outgoing: [] } });
+    assert.deepEqual(value(await getTarget(), 'target', inverseId), ['two']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('two-way relation creation supports self relations and verifies edit access at commit', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const addSelf: DbMutation = { type: 'property.add', inverseName: 'Self inverse', property: {
+      id: 'self', name: 'Self link', type: 'relation', relation: { databaseId: f.page.id },
+    } };
+    const self = await f.mutate(addSelf);
+    const selfInverse = self.schema.properties.find(({ id }) => id === 'self')?.relation?.inversePropertyId;
+    assert.ok(selfInverse);
+    assert.equal(self.schema.properties.find(({ id }) => id === selfInverse)?.relation?.inversePropertyId, 'self');
+    assert.equal((await f.mutate(addSelf)).revision, self.revision);
+    await f.addRow('source');
+    const loop = await f.mutate({ type: 'row.update', id: 'source', cells: { self: ['source'] } });
+    assert.deepEqual(loop.rows[0]?.cells[selfInverse], ['source']);
+    const unlinked = await f.mutate({ type: 'row.update', id: 'source', cells: { [selfInverse]: [] } });
+    assert.deepEqual(unlinked.rows[0]?.cells.self, []);
+
+    const target = await f.create('Restricted target');
+    const targetPath = `/api/database/${target.id}`;
+    const grant = async (pageId: string, permission: 'edit' | 'view') => {
+      const shared = await f.req('owner', `/api/pages/${pageId}/sharing/people`, 'POST', { email: 'member@example.test', permission });
+      assert.equal(shared.status, 200, await shared.clone().text());
+    };
+    await grant(f.page.id, 'edit');
+    await grant(target.id, 'view');
+    const request: DbMutation = { type: 'property.add', inverseName: 'Inverse', property: {
+      id: 'cross', name: 'Cross link', type: 'relation', relation: { databaseId: target.id },
+    } };
+    const add = () => f.req('member', f.endpoint + '/mutate', 'POST', request);
+    assert.equal((await add()).status, 403);
+    await grant(target.id, 'edit');
+    const content = (pageId: string) => f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)?.content;
+    const sourceBefore = content(f.page.id), targetBefore = content(target.id);
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('database_reciprocal_conflict'))) {
+        raced = true;
+        f.db.sqlite.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?').run(target.id, 'member');
+      }
+      return batch(statements);
+    };
+    assert.equal((await add()).status, 403);
+    assert.equal(raced, true);
+    assert.equal(content(f.page.id), sourceBefore);
+    assert.equal(content(target.id), targetBefore);
+    f.db.batch = batch;
+    const allowed = await f.mutate(request);
+    assert.ok(allowed.schema.properties.find(({ id }) => id === 'cross')?.relation?.inversePropertyId);
+    const denied = await f.get('member');
+    assert.equal(denied.schema.properties.find(({ id }) => id === 'cross')?.relation?.inversePropertyId, undefined);
+
+    await grant(target.id, 'view');
+    const stamp = new Date().toISOString();
+    assert.equal((await f.req('owner', targetPath + '/mutate', 'POST', { type: 'row.add', row: {
+      id: 'target', cells: { title: 'Target' }, createdAt: stamp, updatedAt: stamp,
+    } })).status, 200);
+    const beforeFailedUpdate = content(f.page.id);
+    const blocked = await f.req('member', f.endpoint + '/mutate', 'POST', {
+      type: 'row.update', id: 'source', cells: { cross: ['target'] },
+    });
+    assert.equal(blocked.status, 403);
+    assert.equal(content(f.page.id), beforeFailedUpdate);
+
+    const published = await f.req('owner', `/api/hosting/pages/${f.page.id}/publication`, 'PUT', {
+      title: 'Public reciprocal metadata', content: '{}',
+    });
+    assert.equal(published.status, 200, await published.clone().text());
+    const { publication: { slug } } = await published.json() as { publication: { slug: string } };
+    const snapshot = await (await f.req('', `/api/public/${slug}`)).json() as { content: string };
+    assert.ok(!snapshot.content.includes('inversePropertyId'));
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
+test('two-way relation creation commits anchored linked table placement with both schemas', async () => {
+  const f = await fixture();
+  try {
+    const host = await f.create('Linked host', 'doc');
+    const target = await f.create('Two-way target');
+    const source = await f.mutate({ type: 'property.add', property: { id: 'amount', name: 'Amount', type: 'number' } });
+    const id = crypto.randomUUID();
+    const linked = await f.req('owner', `${f.endpoint}/linked`, 'POST', {
+      id, pageId: host.id, view: { ...source.views[0], id },
+    });
+    assert.equal(linked.status, 200, await linked.clone().text());
+    const endpoint = `/api/database/linked/${id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as { data: DbData; viewRevision: string };
+    const targetSchema = async () => (await (await f.req('owner', `/api/database/${target.id}`)).json() as DbData).schema;
+    const operation: DbLinkedPropertyOperation = {
+      type: 'property.add', anchorId: 'amount', side: 'left', inverseName: 'Mirror',
+      property: { id: 'linked_pair', name: 'Two-way link', type: 'relation', relation: { databaseId: target.id } },
+    };
+    const save = (viewRevision: string) => f.req('owner', `${endpoint}/properties`, 'POST', { viewRevision, operation });
+    const initial = await read();
+    assert.equal((await save('stale')).status, 409);
+    assert.equal((await targetSchema()).properties.some(({ name }) => name === 'Mirror'), false);
+    const insertion = await save(initial.viewRevision);
+    assert.equal(insertion.status, 200, await insertion.clone().text());
+    const inserted = await read();
+    assert.deepEqual(inserted.data.views[0]?.propertyOrder, ['title', 'linked_pair', 'amount']);
+    assert.deepEqual((await f.get()).views[0]?.propertyOrder, ['title', 'amount', 'linked_pair']);
+    const inverseId = inserted.data.schema.properties.find(({ id }) => id === 'linked_pair')?.relation?.inversePropertyId;
+    assert.ok(inverseId);
+    assert.equal((await targetSchema()).properties.find(({ id }) => id === inverseId)?.relation?.inversePropertyId, 'linked_pair');
+    const replay = await save(initial.viewRevision);
+    assert.equal(replay.status, 200, await replay.clone().text());
+    assert.equal((await read()).data.revision, inserted.data.revision);
+    assert.equal((await targetSchema()).properties.filter(({ name }) => name === 'Mirror').length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
 test('relation previews round-trip in configured order and expose only readable live target values', async () => {
   const f = await fixture();
   try {

@@ -3,7 +3,7 @@ import { undoDatabaseRowMove } from '../db/database-row-move-undo';
 import { databaseGroupingPeople, unavailableDatabasePeople } from '../db/database-people';
 import {
   canCreateDatabaseRelation, canLinkCreatedRelationToRow, checkedRelationCreateReceipt, databaseRelationCreateReceipt,
-  isDatabaseRelationCreateConflict,
+  databaseRelationWriteGuard, isDatabaseRelationCreateConflict,
 } from '../db/database-relation-create';
 import { Hono, type Context } from 'hono';
 import { customAlphabet } from 'nanoid';
@@ -36,6 +36,7 @@ import {
   type DbButtonPageReference,
   type DbButtonSettings,
   type DbButtonVariable,
+  MAX_DATABASE_PROPERTY_NAME_LENGTH,
   type DbLinkedPropertyOperation,
   type DbMutation,
   type DbProperty,
@@ -116,6 +117,10 @@ import {
 } from '../db/database-row-history';
 import { projectPublicDatabaseView } from '../lib/database-public-view';
 import { projectDatabaseRelationDisplay } from '../lib/database-relation-display';
+import {
+  DatabaseReciprocalRelationConflict, planReciprocalRelationEdits, reciprocalRelationSchemaUnchanged,
+  type ReciprocalRelationDataset,
+} from '../lib/database-reciprocal-relations';
 import { projectMissingDatabaseRelationRows } from '../lib/database-relation-availability';
 import { databaseDateFilterContextFromHeaders } from '../lib/database-date-filter';
 import {
@@ -637,7 +642,7 @@ async function decorate(
     permission: permission!,
   })), { relatedRows: options, people: authenticated ? peopleIds : undefined });
   const displayed = projectDatabaseRelationDisplay(projected, displayRelated, {
-    isPublic: !authenticated, includeDisplayOrder: authenticated && editor,
+    isPublic: !authenticated, includeDisplayOrder: authenticated && editor, sourceId: page.id,
     people: displayPeople ? await readPeople() : undefined,
   });
   return projectMissingDatabaseRelationRows(displayed, source === data ? related : { ...related, [page.id]: source },
@@ -705,6 +710,7 @@ async function validateReferences(
       deny('Row layout tab relation must point to the host database');
   }
   const resolve = (property: DbProperty) => resolveTarget(property.relation!.databaseId);
+  const copiedSchema = !!plannedDatabases && !previous.schema.properties.length;
   const people = new Set<string>(), assets = new Set<string>();
   for (const prop of next.schema.properties) {
     const old = previous.schema.properties.find((entry) => entry.id === prop.id);
@@ -712,11 +718,11 @@ async function validateReferences(
       const changed = old?.relation?.databaseId !== prop.relation.databaseId;
       const previousDisplay = changed ? [] : old?.relation?.displayPropertyIds ?? [];
       // Copy plans carry settings already stored on the source. Missing target fields are projected away on read.
-      const newDisplay = plannedDatabases ? []
+      const newDisplay = copiedSchema ? []
         : prop.relation.displayPropertyIds?.filter((id) => !previousDisplay.includes(id)) ?? [];
       const previousOrder = changed ? [] : old?.relation?.displayPropertyOrder ?? [];
       const order = prop.relation.displayPropertyOrder ?? [];
-      const orderChanged = !plannedDatabases && !equal(order, previousOrder);
+      const orderChanged = !copiedSchema && !equal(order, previousOrder);
       if (orderChanged) {
         const target = prop.relation.databaseId === page.id ? next :
           (await resolve(prop)) ?? deny('Related database is not accessible', 403);
@@ -822,6 +828,7 @@ interface LinkedViewCommit {
 }
 
 interface DatabaseCommitOptions {
+  reciprocalSchemaWrite?: boolean;
   restoredProperty?: { propertyId: string; deletionId: string; actorId: string };
   linkedViewWrite?: LinkedViewCommit;
   bulkActorId?: string;
@@ -1047,11 +1054,13 @@ async function prepareDatabaseCommit(
   recordEdit = true,
   repeatCreation?: RepeatCreation,
   activityActor?: ReturnType<typeof workspaceActivityActor>,
-  { restoredProperty, linkedViewWrite, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
+  { reciprocalSchemaWrite, restoredProperty, linkedViewWrite, bulkActorId, bulkDeleteReceipt, pasteReceipt, rowHistory,
     editorId, materializingActorId, materializingWithoutLinkAccess, formOwnerActor, formCopy, formResponse, formEmail,
     formSubmission, formSubmissionEdit, trackRowEdits,
     buttonEditedPages, buttonPageIcon, formUpload, formPeople, formRelations, formPropertyHistory }: DatabaseCommitOptions = {},
 ): Promise<{ statements: D1PreparedStatement[]; token: string }> {
+  if (!reciprocalSchemaWrite && !reciprocalRelationSchemaUnchanged(old.data, next))
+    return deny('Change the two-way relation through its relation settings', 409);
   if (next !== old.data && !restoredProperty && !databaseRelationLimitsAllowChanges(old.data, next))
     deny('A relation is limited to one page');
   const edited = recordEdit && databaseContentsChanged(old.data, next);
@@ -1379,6 +1388,84 @@ async function commit(...args: Parameters<typeof prepareDatabaseCommit>): Promis
   const results = await db.batch<{ committed: number }>(statements);
   return results.at(-1)?.results[0]?.committed === 1;
 }
+interface ReciprocalDatabaseWrite {
+  page: Page;
+  previous: Awaited<ReturnType<typeof stored>>;
+  data: DbData;
+}
+
+async function editableReciprocalDatabase(c: Context<AppEnv>, source: Page, targetId: string) {
+  const target = targetId === source.id ? source : await getPage(c.env.DB, targetId);
+  if (!c.get('sessionId') || !target || target.workspaceId !== source.workspaceId ||
+      !relationCreateWorkspaceMatches(c, source) || !await canCreateDatabaseRelation(c.env.DB, target, c.get('userId')))
+    return deny('The two-way relation needs edit access to both active databases', 403);
+  return target;
+}
+
+async function planDatabaseReciprocalWrites(
+  c: Context<AppEnv>, seeds: readonly ReciprocalDatabaseWrite[], now = new Date(), allowDisplacement = true,
+): Promise<Map<string, ReciprocalDatabaseWrite>> {
+  const writes = new Map(seeds.map((write) => [write.page.id, write]));
+  const root = seeds[0]?.page;
+  if (!root) return writes;
+  for (const { previous, data } of seeds)
+    if (!reciprocalRelationSchemaUnchanged(previous.data, data))
+      return deny('Use two-way relation settings to change a paired property', 409);
+  const source = new Map(seeds.map(({ page, previous, data }) =>
+    [page.id, { previous: previous.data, data } satisfies ReciprocalRelationDataset]));
+  const staged = await planReciprocalRelationEdits(source, async (id) => {
+    const page = await editableReciprocalDatabase(c, root, id);
+    const previous = await stored(c.env.DB, page);
+    writes.set(page.id, { page, previous, data: previous.data });
+    return { previous: previous.data, data: previous.data };
+  }, c.get('userId'), now, allowDisplacement);
+  for (const [id, { data }] of staged) {
+    const write = writes.get(id)!;
+    if (write.data !== data) await editableReciprocalDatabase(c, root, id);
+    writes.set(id, { ...write, data });
+  }
+  return writes;
+}
+
+async function validateDatabaseReciprocalWrites(
+  db: D1Database, actorId: string, plans: ReadonlyMap<string, ReciprocalDatabaseWrite>,
+) {
+  const plannedData = new Map([...plans].map(([id, { data }]) => [id, data]));
+  for (const { page, previous, data } of plans.values())
+    await validateReferences(db, actorId, page, data, previous.data, data.rows, plannedData);
+}
+
+async function commitDatabaseReciprocalWrites(
+  c: Context<AppEnv>, plans: ReadonlyMap<string, ReciprocalDatabaseWrite>, sourceId: string,
+  options: DatabaseCommitOptions, children: Child[] = [],
+): Promise<boolean> {
+  const db = c.env.DB;
+  const actorId = c.get('userId');
+  const activity = workspaceActivityActor(c.get('user'));
+  const writes = [];
+  for (const { page, previous, data } of plans.values()) {
+    const local = page.id === sourceId;
+    const prepared = await prepareDatabaseCommit(db, page, previous, data, local ? children : [],
+      data.revision !== previous.data.revision, undefined, activity, local ? options : {
+        bulkActorId: actorId, editorId: actorId, trackRowEdits: true,
+        reciprocalSchemaWrite: options.reciprocalSchemaWrite,
+      });
+    writes.push({ ...prepared, id: page.id });
+  }
+  const checks = writes.map(({ id, token }) => {
+    const { sql, values } = databaseRelationWriteGuard(plans.get(id)!.page, actorId);
+    return db.prepare(`SELECT CASE WHEN ${sql} AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND content ->> '_commit'=?)
+      THEN 1 ELSE json('database_reciprocal_conflict') END`).bind(...values, id, token);
+  });
+  try {
+    await db.batch([...writes.flatMap(({ statements }) => statements), ...checks]);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && /malformed JSON/i.test(error.message)) return false;
+    throw error;
+  }
+}
+
 function trashChildren(
   db: D1Database,
   parent: Page,
@@ -1446,7 +1533,8 @@ function errorResponse(c: Context<AppEnv>, error: unknown) {
   if (error instanceof DatabaseFormPropertyConflictError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseTableRowGroupMoveConflictError || error instanceof DatabaseRelationDisplayConflictError)
     return c.json({ error: error.message }, 409);
-  if (error instanceof DatabaseRowHistoryConflictError) return c.json({ error: error.message }, 409);
+  if (error instanceof DatabaseRowHistoryConflictError || error instanceof DatabaseReciprocalRelationConflict)
+    return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseValidationError) return c.json({ error: error.message }, 400);
   throw error;
 }
@@ -2027,6 +2115,13 @@ databaseRouter.post('/linked/:linkId/properties', async (c) => {
     const side = operation.type === 'property.add' ? operation.side ?? 'right' : 'right';
     const stale = () => deny('The linked table changed. Reload before editing its properties.', 409);
 
+    if (operation.type === 'property.add' && operation.inverseName !== undefined) {
+      const { source } = await openLinkedView(c, linkId);
+      const result = await configureDatabaseReciprocalRelation(c, source.id, operation, {
+        id: linkId, viewRevision: body.viewRevision, anchorId, side,
+      });
+      return c.json({ propertyId, revision: result.data.revision, viewRevision: result.viewRevision });
+    }
     for (let attempt = 0; attempt < 8; attempt++) {
       const { source, link, destination, destinationContent, canConfigure } = await openLinkedView(c, linkId);
       if (!canConfigure) return deny('Destination document is read-only', 403);
@@ -2115,19 +2210,26 @@ async function reorderLinkedViewRows(c: Context<AppEnv>) {
     const applied = applyDatabaseMutation({ ...old.data, structureLock: undefined, views: [view], defaultViewId: view.id }, body.action, actorId);
     const changed = applied.revision !== old.data.revision;
     if (!changed && !history) return c.json({ success: true });
-    const next = normalizeDatabase({ ...applied, structureLock: old.data.structureLock, views: old.data.views, defaultViewId: old.data.defaultViewId });
-    await validateReferences(db, actorId, source, next, old.data);
+    const requested = normalizeDatabase({ ...applied, structureLock: old.data.structureLock, views: old.data.views, defaultViewId: old.data.defaultViewId });
+    const plans = await planDatabaseReciprocalWrites(c, [{ page: source, previous: old, data: requested }]);
+    const next = plans.get(source.id)!.data;
+    const reciprocal = plans.size > 1 || next !== requested;
+    if (reciprocal) await validateDatabaseReciprocalWrites(db, actorId, plans);
+    else await validateReferences(db, actorId, source, next, old.data);
     const viewJson = JSON.stringify(applied.views[0]);
     const parentDiff = history && body.action.type === 'view.row.parentMove' && databaseRowParentHistoryDiff(old.data, applied);
-    const diff = history && (boardMove ? databaseBoardMoveHistoryDiff(old.data, applied, view, applied.views[0]!, true)
+    const diff = history && (boardMove ? databaseBoardMoveHistoryDiff(old.data, next, view, applied.views[0]!, true)
       : parentDiff || databaseViewOrderHistoryDiff(view, applied.views[0]!, true));
     const rowHistory = history && { ...history, changed: !!(diff?.edits.length || diff?.parents?.length || diff?.viewOrder), diff };
-    if (!await commit(db, source, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), {
+    const options: DatabaseCommitOptions = {
       linkedViewWrite: { id: linkId, oldViewJson: link.view_json, viewJson, destination, destinationContent, actorId },
       editorId: actorId,
       trackRowEdits: boardMove || body.action.type === 'view.row.groupMove' || body.action.type === 'view.row.parentMove',
       rowHistory,
-    })) {
+    };
+    const committed = reciprocal ? await commitDatabaseReciprocalWrites(c, plans, source.id, options)
+      : await commit(db, source, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), options);
+    if (!committed) {
       const previous = await previousResult();
       if (previous) return c.json({ success: true, rowHistory: previous });
       return deny('The database or linked view changed. Refresh before moving the rows.', 409);
@@ -2770,6 +2872,7 @@ async function reversedRowHistory(
 
     let next = old.data;
     let linkedViewWrite: LinkedViewCommit | undefined;
+    let reciprocal: Map<string, ReciprocalDatabaseWrite> | undefined;
     try {
       if (entry.changed && entry.state !== state) {
         const diff = await readDatabaseRowHistoryDiff(db, page, id);
@@ -2783,10 +2886,17 @@ async function reversedRowHistory(
         } else {
           next = applyDatabaseRowHistory(old.data, page.id, diff, direction, actorId);
         }
-        await validateReferences(db, actorId, page, next, old.data);
+        const staged = await planDatabaseReciprocalWrites(c, [{ page, previous: old, data: next }], new Date(), false);
+        const merged = staged.get(page.id)!.data;
+        if (staged.size > 1 || merged !== next) {
+          reciprocal = staged;
+          next = merged;
+          await validateDatabaseReciprocalWrites(db, actorId, staged);
+        } else await validateReferences(db, actorId, page, next, old.data);
       }
     } catch (error) {
-      if (error instanceof DatabaseRowHistoryConflictError || (error instanceof HttpError && error.status === 400)) {
+      if (error instanceof DatabaseRowHistoryConflictError || error instanceof DatabaseReciprocalRelationConflict ||
+          (error instanceof HttpError && error.status === 400)) {
         if ((await getPageContent(db, page.id))?.content !== old.raw) continue;
         throw new DatabaseRowHistoryConflictError();
       }
@@ -2796,9 +2906,11 @@ async function reversedRowHistory(
     const rowHistory: DatabaseRowHistoryWrite = {
       type: 'transition', id, actorId, requestId, direction, sequence: entry.sequence, state, changed,
     };
-    if (await commit(db, page, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), {
-      bulkActorId: actorId, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits: true, linkedViewWrite,
-    })) return { page, data: next, rowHistory: { id, state, changed } };
+    const options = { bulkActorId: actorId, rowHistory, editorId: c.get('sessionId') ? actorId : undefined,
+      trackRowEdits: true, linkedViewWrite };
+    const committed = reciprocal ? await commitDatabaseReciprocalWrites(c, reciprocal, page.id, options)
+      : await commit(db, page, old, next, [], changed, undefined, workspaceActivityActor(c.get('user')), options);
+    if (committed) return { page, data: next, rowHistory: { id, state, changed } };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
 }
@@ -3343,7 +3455,147 @@ async function requiredFormOwner(c: Context<AppEnv>, page: Page, before: DbData,
   return actor;
 }
 
+type LinkedReciprocalPlacement = {
+  id: string;
+  viewRevision: string;
+  anchorId: string | null;
+  side: 'left' | 'right';
+};
+
+async function configureDatabaseReciprocalRelation(
+  c: Context<AppEnv>, sourceId: string, action: Extract<DbMutation, { type: 'property.relationInverse' | 'property.add' }>,
+  placement?: LinkedReciprocalPlacement,
+): Promise<DatabaseMutationResult & { viewRevision?: string }> {
+  const db = c.env.DB, actorId = c.get('userId');
+  const adding = action.type === 'property.add';
+  const propertyId = normalizeDatabaseHistoryId(adding ? action.property?.id : action.id);
+  const targetId = normalizeDatabaseHistoryId(adding ? action.property?.relation?.databaseId : action.databaseId);
+  const name = typeof action.inverseName === 'string' ? action.inverseName.trim() : action.inverseName;
+  if (adding && (action.property?.type !== 'relation' || action.property.relation?.inversePropertyId || name === null))
+    return deny('Choose a relation property to configure as two-way');
+  if (name !== null && (typeof name !== 'string' || !name || name.length > MAX_DATABASE_PROPERTY_NAME_LENGTH))
+    return deny('Enter a name for the two-way relation');
+  const inverseId = crypto.randomUUID();
+  let generation: number | undefined;
+  let targetGeneration: number | undefined;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const source = await allowed(c, sourceId, true);
+    await editableReciprocalDatabase(c, source, source.id);
+    generation ??= source.createdAt;
+    if (source.createdAt !== generation) return deny('The source database changed', 409);
+    const previous = await stored(db, source);
+    const original = previous.data.schema.properties.find(({ id }) => id === propertyId);
+    const linked = placement && await openLinkedView(c, placement.id);
+    const view = linked && linkedViewForCurrentSchema(JSON.parse(linked.link.view_json) as DbView, previous.data);
+    const viewRevision = linked && await requestFingerprint(linked.link.view_json);
+    if (linked && !linked.canConfigure) return deny('Destination document is read-only', 403);
+    if (linked && (linked.source.id !== source.id || view?.type !== 'table'))
+      return deny('This operation requires a linked table', 409);
+    if (placement && view && viewRevision !== placement.viewRevision) {
+      const index = view.propertyOrder.indexOf(propertyId);
+      const anchor = placement.anchorId === null ? -1 : view.propertyOrder.indexOf(placement.anchorId);
+      const expected = placement.anchorId === null ? view.propertyOrder.length - 1
+        : anchor + (placement.side === 'right' ? 1 : -1);
+      if (!original || index < 0 || (placement.anchorId !== null && anchor < 0) || index !== expected ||
+          !JSON.parse(linked!.link.view_json).propertyOrder?.includes(propertyId) || view.hiddenProperties.includes(propertyId))
+        return deny('The linked table changed. Reload before editing its properties.', 409);
+    }
+    if ((!adding || original) && original?.relation?.databaseId !== targetId)
+      return deny('The relation target changed. Reopen its settings.', 409);
+
+    const target = await editableReciprocalDatabase(c, source, targetId);
+    targetGeneration ??= target.createdAt;
+    if (target.createdAt !== targetGeneration) return deny('The related database changed', 409);
+    const sameDatabase = source.id === target.id;
+    const other = sameDatabase ? previous : await stored(db, target);
+    if (structureLockedFor(previous.data, actorId) || structureLockedFor(other.data, actorId))
+      throw new DatabaseStructureLockedError();
+
+    const existingId = original?.relation?.inversePropertyId;
+    const existingInverse = existingId && other.data.schema.properties.find(({ id }) => id === existingId);
+    if (existingId && (!existingInverse || existingInverse.relation?.databaseId !== source.id ||
+        existingInverse.relation.inversePropertyId !== propertyId || (sameDatabase && existingId === propertyId)))
+      return deny('The paired relation changed. Reopen its settings.', 409);
+    if (adding && original && (!existingInverse || existingInverse.name !== name ||
+        !equal(original, { ...action.property, relation: { ...action.property.relation, inversePropertyId: existingId } })))
+      return deny('The relation property already exists with a different definition', 409);
+    let nextSource = previous.data;
+    let linkedViewWrite: LinkedViewCommit | undefined;
+    if (adding && !original) {
+      if (linked && view && placement) {
+        const applied = applyDatabaseMutation({ ...previous.data, views: [view], defaultViewId: view.id }, {
+          ...action, ...(placement.anchorId !== null && {
+            placement: { viewId: view.id, anchorId: placement.anchorId, side: placement.side },
+          }),
+        }, actorId);
+        nextSource = normalizeDatabase({ ...applied, views: previous.data.views, defaultViewId: previous.data.defaultViewId });
+        linkedViewWrite = { id: placement.id, oldViewJson: linked.link.view_json, viewJson: JSON.stringify(applied.views[0]),
+          destination: linked.destination, destinationContent: linked.destinationContent, actorId };
+      } else nextSource = applyDatabaseMutation(previous.data, action, actorId);
+    }
+    if (!adding && action.patch !== undefined) nextSource = applyDatabaseMutation(previous.data,
+      { type: 'property.update', id: propertyId, patch: action.patch }, actorId);
+    if (!reciprocalRelationSchemaUnchanged(previous.data, nextSource))
+      return deny('The relation target and pair cannot change through its property settings', 409);
+    const current = nextSource.schema.properties.find(({ id }) => id === propertyId);
+    if (current?.relation?.databaseId !== targetId) return deny('The relation target cannot change during this edit', 409);
+    if ((name === null && !existingId || existingInverse && existingInverse.name === name) && nextSource === previous.data)
+      return { page: source, data: previous.data, viewRevision };
+
+    let nextTarget = sameDatabase ? nextSource : other.data;
+    const changeInverse = (data: DbData, id: string, opposite: string | undefined) => ({
+      ...data,
+      schema: { properties: data.schema.properties.map((property) => {
+        if (property.id !== id || !property.relation) return property;
+        const { inversePropertyId: _old, ...relation } = property.relation;
+        return { ...property, relation: { ...relation, ...(opposite && { inversePropertyId: opposite }) } };
+      }) },
+    });
+    if (name === null) {
+      if (existingId) {
+        nextSource = changeInverse(nextSource, propertyId, undefined);
+        nextTarget = changeInverse(sameDatabase ? nextSource : nextTarget, existingId, undefined);
+      }
+    } else if (existingId) {
+      nextTarget = applyDatabaseMutation(nextTarget,
+        { type: 'property.update', id: existingId, patch: { name } }, actorId);
+    } else {
+      nextSource = changeInverse(nextSource, propertyId, inverseId);
+      nextTarget = applyDatabaseMutation(sameDatabase ? nextSource : nextTarget,
+        { type: 'property.add', property: { id: inverseId, type: 'relation', name, relation: { databaseId: source.id } } }, actorId);
+      nextTarget = changeInverse(nextTarget, inverseId, propertyId);
+      const assignments = new Map<string, string[]>();
+      for (const row of nextSource.rows) {
+        const selected = row.cells[propertyId];
+        if (Array.isArray(selected)) for (const id of selected) if (typeof id === 'string') {
+          const incoming = assignments.get(id);
+          if (incoming) incoming.push(row.id);
+          else assignments.set(id, [row.id]);
+        }
+      }
+      const stamp = new Date().toISOString();
+      nextTarget = { ...nextTarget, rows: nextTarget.rows.map((row) => {
+        const incoming = assignments.get(row.id);
+        return incoming ? { ...row, updatedAt: stamp, updatedBy: actorId, cells: { ...row.cells, [inverseId]: incoming } } : row;
+      }) };
+    }
+
+    const sourceData = normalizeDatabase({ ...(sameDatabase ? nextTarget : nextSource), revision: previous.data.revision + 1 });
+    const targetData = sameDatabase ? sourceData : normalizeDatabase({ ...nextTarget,
+      revision: nextTarget === other.data ? other.data.revision : other.data.revision + 1 });
+    const plans = new Map([[source.id, { page: source, previous, data: sourceData }]]);
+    if (!sameDatabase) plans.set(target.id, { page: target, previous: other, data: targetData });
+    await validateDatabaseReciprocalWrites(db, actorId, plans);
+    if (await commitDatabaseReciprocalWrites(c, plans, source.id, {
+      reciprocalSchemaWrite: true, bulkActorId: actorId, editorId: actorId, trackRowEdits: true, linkedViewWrite,
+    })) return { page: source, data: sourceData, viewRevision: linkedViewWrite ? await requestFingerprint(linkedViewWrite.viewJson) : viewRevision };
+  }
+  return deny('The databases changed repeatedly. Please retry.', 409);
+}
+
 async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req.param('id')!): Promise<DatabaseMutationResult> {
+  if (action?.type === 'property.relationInverse' || (action?.type === 'property.add' && action.inverseName !== undefined))
+    return configureDatabaseReciprocalRelation(c, databaseId, action);
   const special = action?.type === 'row.history' || (action?.type === 'row.runButton' &&
     (action.phase !== undefined || databaseButtonUsesSequence(action.expected)));
   if (special) {
@@ -3422,7 +3674,11 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
       }
     }
     const history = await readFormPropertyHistory(c.env.DB, page, action);
-    const next = applyDatabaseMutation(old.data, action, actorId, new Date(), history);
+    const now = new Date();
+    const requested = applyDatabaseMutation(old.data, action, actorId, now, history);
+    const reciprocal = await planDatabaseReciprocalWrites(c, [{ page, previous: old, data: requested }], now);
+    const next = reciprocal.get(page.id)!.data;
+    const pairChanged = reciprocal.size > 1 || next !== requested;
     if (action.type === 'row.runButton') {
       const destination = old.data.schema.properties.find(({ id }) => id === action.propertyId)?.button?.open;
       if (destination?.kind === 'page') await validateButtonOpenPage(c, page, destination.pageId);
@@ -3432,7 +3688,10 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
     const formOwnerActor = changed && action.type.startsWith('view.') ? await requiredFormOwner(c, page, old.data, next) : undefined;
     const formCopy = formOwnerActor && action.type === 'view.duplicate'
       ? { sourceViewId: action.id, targetViewId: action.newId, actorId: formOwnerActor } : undefined;
-    if (changed) await validateReferences(c.env.DB, actorId, page, next, old.data);
+    if (changed) {
+      if (pairChanged) await validateDatabaseReciprocalWrites(c.env.DB, actorId, reciprocal);
+      else await validateReferences(c.env.DB, actorId, page, next, old.data);
+    }
     const children: Child[] = [];
     if (action.type === 'row.add') {
       const child = await materializeTemplateRow(old.data, next, action, actorId);
@@ -3493,10 +3752,12 @@ async function mutate(c: Context<AppEnv>, action: DbMutation, databaseId = c.req
         rowHistory = { ...historyIntent, changed, ...(changed && { diff: databaseRowHistoryDiff(old.data, next) }) };
       }
     }
-    if (await commit(c.env.DB, page, old, next, children, changed, undefined,
-      workspaceActivityActor(c.get('user')), { bulkActorId: isBulk || rowHistory ? actorId : undefined,
-        bulkDeleteReceipt, pasteReceipt, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits, formOwnerActor, formCopy,
-        formPropertyHistory: snapshotFormPropertyChanges(old.data, next, action) }))
+    const options = { bulkActorId: isBulk || rowHistory || pairChanged ? actorId : undefined,
+      bulkDeleteReceipt, pasteReceipt, rowHistory, editorId: c.get('sessionId') ? actorId : undefined, trackRowEdits, formOwnerActor, formCopy,
+      formPropertyHistory: snapshotFormPropertyChanges(old.data, next, action) };
+    const committed = pairChanged ? await commitDatabaseReciprocalWrites(c, reciprocal, page.id, options, children)
+      : await commit(c.env.DB, page, old, next, children, changed, undefined, workspaceActivityActor(c.get('user')), options);
+    if (committed)
       return { page, data: next, ...(rowHistory && { rowHistory: { id: rowHistory.id, state: 'applied', changed: rowHistory.changed } }) };
   }
   return deny('The database changed repeatedly. Please retry.', 409);
@@ -4398,7 +4659,7 @@ databaseRouter.put('/:id', async (c) => {
     }
     if (titleProperty(normalized).id !== titleProperty(old.data).id)
       deny('The title property identifier is immutable');
-    const next = normalizeDatabase({
+    const requested = normalizeDatabase({
       ...normalized,
       title: page.title,
       revision: old.data.revision + 1,
@@ -4408,11 +4669,16 @@ databaseRouter.put('/:id', async (c) => {
       dependencies,
       structureLock: old.data.structureLock,
     });
+    const plans = await planDatabaseReciprocalWrites(c, [{ page, previous: old, data: requested }]);
+    const next = plans.get(page.id)!.data;
     const formOwnerActor = await requiredFormOwner(c, page, old.data, next);
-    await validateReferences(c.env.DB, c.get('userId'), page, next, old.data);
-    if (!(await commit(c.env.DB, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), {
-      editorId: c.get('sessionId') ? c.get('userId') : undefined, trackRowEdits: true, formOwnerActor,
-    })))
+    const reciprocal = plans.size > 1 || next !== requested;
+    if (reciprocal) await validateDatabaseReciprocalWrites(c.env.DB, c.get('userId'), plans);
+    else await validateReferences(c.env.DB, c.get('userId'), page, next, old.data);
+    const options = { editorId: c.get('sessionId') ? c.get('userId') : undefined, trackRowEdits: true, formOwnerActor };
+    const committed = reciprocal ? await commitDatabaseReciprocalWrites(c, plans, page.id, options)
+      : await commit(c.env.DB, page, old, next, [], true, undefined, workspaceActivityActor(c.get('user')), options);
+    if (!committed)
       deny('The database changed. Reload before replacing it.', 409);
     return c.json({ success: true, revision: next.revision });
   } catch (error) {

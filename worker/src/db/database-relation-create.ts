@@ -4,7 +4,7 @@ import { retiredPrimarySourceSql } from './database-owned-sources';
 import { pageArchiveExistsSql } from './page-archives';
 import { pagePermissionRankQuery, permissionRank } from './permissions';
 
-function editableRelationDatabase(page: Page, actorId: string) {
+export function databaseRelationWriteGuard(page: Page, actorId: string) {
   const sql = `EXISTS (SELECT 1 FROM pages_meta live
     WHERE live.id=? AND live.created_at=? AND live.workspace_id IS ? AND live.type='database'
       AND NULLIF(live.wrapped_key,'') IS NULL
@@ -16,7 +16,7 @@ function editableRelationDatabase(page: Page, actorId: string) {
 }
 
 export async function canCreateDatabaseRelation(db: D1Database, page: Page, actorId: string) {
-  const guard = editableRelationDatabase(page, actorId);
+  const guard = databaseRelationWriteGuard(page, actorId);
   return !!await db.prepare(`SELECT 1 WHERE ${guard.sql}`).bind(...guard.values).first();
 }
 
@@ -52,7 +52,7 @@ export function checkedRelationCreateReceipt(
   },
   writes: ReadonlyArray<{ id: string; token: string }>,
 ) {
-  const guards = (target.id === source.id ? [source] : [source, target]).map((page) => editableRelationDatabase(page, actorId));
+  const guards = (target.id === source.id ? [source] : [source, target]).map((page) => databaseRelationWriteGuard(page, actorId));
   if (sourceRowPageId) guards.push(activeSourceRowPage(source, sourceRowPageId));
   const committed = "EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND content ->> '_commit'=?)";
   // A missing token or revoked guard produces NULL and rolls back every prepared write and side effect.

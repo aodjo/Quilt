@@ -36,12 +36,12 @@ function displayPlan(property: DbProperty, target: DbData | undefined, isPublic:
 export function projectDatabaseRelationDisplay(
   data: DbData,
   related: Record<string, DbData>,
-  { isPublic = false, includeDisplayOrder = false, now, people }: {
-    isPublic?: boolean; includeDisplayOrder?: boolean; now?: Date; people?: ReferenceChoice[];
+  { isPublic = false, includeDisplayOrder = false, sourceId, now, people }: {
+    isPublic?: boolean; includeDisplayOrder?: boolean; sourceId?: string; now?: Date; people?: ReferenceChoice[];
   } = {},
 ): DbData {
   if (!data.schema.properties.some(({ relation }) =>
-    relation?.displayPropertyIds?.length || relation?.displayPropertyOrder?.length)) return data;
+    relation?.inversePropertyId || relation?.displayPropertyIds?.length || relation?.displayPropertyOrder?.length)) return data;
   const options = { ...data.relationOptions };
   const computed = new Map<string, ReturnType<typeof evaluateDatabase>['computed']>();
   const personNames = new Map(people?.map((choice) => [choice.id, choice]));
@@ -63,9 +63,13 @@ export function projectDatabaseRelationDisplay(
     return names;
   };
   const properties = data.schema.properties.map((property) => {
-    if (!property.relation?.displayPropertyIds?.length && !property.relation?.displayPropertyOrder?.length) return property;
-    const { databaseId, displayPropertyIds: _enabled, displayPropertyOrder, ...settings } = property.relation;
+    const relation = property.relation;
+    if (!relation || (!relation.inversePropertyId && !relation.displayPropertyIds?.length && !relation.displayPropertyOrder?.length))
+      return property;
+    const { databaseId, inversePropertyId, displayPropertyIds: _enabled, displayPropertyOrder, ...settings } = relation;
     const target = related[databaseId];
+    const showInverse = !isPublic && inversePropertyId && target?.schema.properties.some((field) =>
+      field.id === inversePropertyId && field.relation?.databaseId === sourceId && field.relation?.inversePropertyId === property.id);
     const { fields, order } = displayPlan(property, target, isPublic);
     const visibleIds = fields.filter(({ type }) => type !== 'title').map(({ id }) => id);
     const relatedOptions = options[property.id];
@@ -109,6 +113,7 @@ export function projectDatabaseRelationDisplay(
       });
     }
     return { ...property, relation: { databaseId, ...settings,
+      ...(showInverse && { inversePropertyId }),
       ...(visibleIds.length && { displayPropertyIds: visibleIds }),
       ...(!isPublic && includeDisplayOrder && displayPropertyOrder && order.length && { displayPropertyOrder: order }),
     } };

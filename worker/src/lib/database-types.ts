@@ -175,6 +175,7 @@ export interface DbProperty {
   relation?: {
     databaseId: string;
     limit?: 1;
+    inversePropertyId?: string;
     displayPropertyIds?: string[];
     displayPropertyOrder?: string[];
     /** Response only. Stored links stay intact when their target row is missing. */
@@ -737,7 +738,7 @@ export const DATABASE_ROW_LAYOUT_FIELDS = [
   'rowLayoutTabs',
 ] as const satisfies readonly (keyof DbData)[];
 export type DbLinkedPropertyOperation =
-  | { type: 'property.add'; property: DbProperty; anchorId?: string | null; side?: 'left' | 'right' }
+  | { type: 'property.add'; property: DbProperty; anchorId?: string | null; side?: 'left' | 'right'; inverseName?: string }
   | { type: 'property.duplicate'; id: string; newId: string };
 
 export type DbTableRowGroupMove = {
@@ -820,9 +821,11 @@ export type DbMutation =
       type: 'property.add';
       property: DbProperty;
       placement?: { viewId: string; anchorId: string; side: 'left' | 'right' };
+      inverseName?: string;
     }
   | { type: 'property.update'; id: string; patch: Partial<DbProperty> }
   | { type: 'property.relationDisplay'; id: string; databaseId: string; displayPropertyIds: string[]; displayPropertyOrder?: string[] }
+  | { type: 'property.relationInverse'; id: string; databaseId: string; inverseName: string | null; patch?: Partial<DbProperty> }
   | { type: 'property.duplicate'; id: string; newId: string; viewId?: string }
   | { type: 'property.option.add'; id: string; option: DbOption }
   | { type: 'property.option.color'; id: string; optionId: string; color: DbOptionColor }
