@@ -11,7 +11,7 @@ import type {
   DbStatusCategory,
   DbValue,
 } from '../../../../worker/src/lib/database-types';
-import { DATABASE_CALENDAR_DAY_MS, splitDatabaseDate } from '../../../../worker/src/lib/database-date';
+import { DATABASE_CALENDAR_DAY_MS, databaseDateTimestamp, splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { formUploadName } from '../../../../worker/src/lib/database-form-files';
 import { databasePlace } from '../../../../worker/src/lib/database-place';
 import {
@@ -112,10 +112,7 @@ function localDate(value: string) {
 
 function rollupDuration(value: DbValue, locale: string) {
   const [start, end] = splitDatabaseDate(value);
-  // Floating times use the same calendar axis as rollup computation.
-  const parse = (endpoint: string) => Date.parse(endpoint.includes('T') && !/(?:Z|[+-]\d{2}:\d{2})$/.test(endpoint)
-    ? `${endpoint}Z` : endpoint);
-  const duration = parse(end) - parse(start);
+  const duration = databaseDateTimestamp(end) - databaseDateTimestamp(start);
   if (!Number.isFinite(duration) || duration < 0) return '';
   const [unit, size] = duration >= DATABASE_CALENDAR_DAY_MS ? ['day', DATABASE_CALENDAR_DAY_MS] as const
     : duration >= 3_600_000 ? ['hour', 3_600_000] as const : ['minute', 60_000] as const;

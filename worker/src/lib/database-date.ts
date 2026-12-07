@@ -14,6 +14,11 @@ export function splitDatabaseDate(value: unknown): [string, string] {
   return slash < 0 ? [value, ''] : [value.slice(0, slash), value.slice(slash + 1)];
 }
 
+/** Treat database date-times without an explicit zone as times on the UTC calendar axis. */
+export function databaseDateTimestamp(value: string): number {
+  return Date.parse(value.includes('T') && !/(?:Z|[+-]\d{2}:?\d{2})$/.test(value) ? `${value}Z` : value);
+}
+
 export function validDatabaseDate(value: string): boolean {
   return (
     /^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(value) &&

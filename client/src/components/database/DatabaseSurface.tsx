@@ -52,7 +52,7 @@ import {
 import type { DbBulkRowMutation, DbChartSlice, DbDashboardFilter, DbDashboardRow, DbGroupSettings, DbTimelineScale } from '../../../../worker/src/lib/database-types';
 import type { DashboardViewMutation } from './DashboardWidgetViewSettings';
 import {
-  databaseWallTimeAt, databaseZoneClock, moveDatabaseCalendarDate, resizeDatabaseCalendarDate, splitDatabaseDate,
+  databaseDateTimestamp, databaseWallTimeAt, databaseZoneClock, moveDatabaseCalendarDate, resizeDatabaseCalendarDate, splitDatabaseDate,
   validDatabaseDate, type CalendarResizeEdge,
 } from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
@@ -729,7 +729,7 @@ export function DatabaseSurface({
         start = Number.isFinite(instant) ? new Date(databaseWallTimeAt(systemClock, instant)).toISOString() : '';
       }
       if (computedDateSource && (!validDatabaseDate(start) ||
-        (end && (!validDatabaseDate(end) || Date.parse(end) < Date.parse(start)))))
+        (end && (!validDatabaseDate(end) || databaseDateTimestamp(end) < databaseDateTimestamp(start)))))
         return { row, start: '', end: '', startTime: '' };
       return { row, start: start.slice(0, 10), end: (end || start).slice(0, 10), startTime: start };
     });

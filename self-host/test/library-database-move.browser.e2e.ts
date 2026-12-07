@@ -2481,7 +2481,7 @@ try {
   for (const [id, value] of [
     [daysSourceId, '2026-12-18/2026-12-20'], [singleSourceId, '2026-12-20'],
     [timedSourceId, '2026-12-07T08:15:00+09:00/2026-12-07T11:45:00+09:00'],
-    [roundedDownSourceId, '2026-12-07T08:15:00+09:00/2026-12-07T14:30:00+09:00'],
+    [roundedDownSourceId, '2026-12-07T08:15:00+0900/2026-12-07T05:30:00Z'],
   ]) {
     await request(`/api/database/${rollupCalendarSource.id}/mutate`, 'POST', { type: 'row.add',
       row: { id, cells: { title: id, 'rollup-origin-date': value }, createdAt: now, updatedAt: now } });

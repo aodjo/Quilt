@@ -1,5 +1,5 @@
 import type { DbData, DbProperty, DbRollupAggregation, DbRow, DbValue } from './database-types';
-import { DATABASE_DATE_TYPES, splitDatabaseDate } from './database-date';
+import { DATABASE_DATE_TYPES, databaseDateTimestamp, splitDatabaseDate } from './database-date';
 import { databaseStatusValue } from './database-status';
 import { databaseUniqueId } from './database-unique-id';
 
@@ -593,13 +593,7 @@ function date(value: unknown): Date {
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0),
     days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   if (month < 1 || month > 12 || day < 1 || day > days[month - 1]!) fail('Invalid calendar date.');
-  const result = new Date(
-    source.length === 10
-      ? `${source}T00:00:00.000Z`
-      : /(?:Z|[+-]\d{2}:?\d{2})$/.test(source)
-        ? source
-        : `${source}Z`,
-  );
+  const result = new Date(databaseDateTimestamp(source));
   if (!Number.isFinite(result.getTime())) fail('Invalid date-time.');
   return result;
 }
