@@ -981,22 +981,22 @@ try {
     [relationTarget, inlineTail, '보호된 받는 표 항목'],
   ] as const) await mutate(db, { type: 'row.add', row: { id, cells: { title }, createdAt: now, updatedAt: now } });
 
-  const createInlineTable = async (database: Page, name: string, changes: Partial<DbData['views'][number]> = {}) => {
+  const createInlineTable = async (host: Page, database: Page, name: string, changes: Partial<DbData['views'][number]> = {}) => {
     const { views, defaultViewId } = await readDb(database);
     const view = views.find(({ id }) => id === defaultViewId);
     assert.ok(view);
     const id = crypto.randomUUID();
     await request(`${databaseApi(database)}/linked`, 'POST', {
-      id, pageId: inlineHost.id, view: { ...view, ...changes, id, name },
+      id, pageId: host.id, view: { ...view, ...changes, id, name },
     });
     return id;
   };
-  const senderLink = await createInlineTable(relationSource, '필터와 정렬이 있는 원본 표', {
+  const senderLink = await createInlineTable(inlineHost, relationSource, '필터와 정렬이 있는 원본 표', {
     filters: [{ id: 'inline-source-visible', propertyId: 'title', operator: 'contains', value: '양방향' }],
     sorts: [{ propertyId: 'title', direction: 'asc' }],
   });
-  const receiverLink = await createInlineTable(relationTarget, '행을 받는 표', { rowOrder: [inlineAnchor, inlineTail] });
-  const protectedLink = await createInlineTable(relationTarget, '필터와 정렬이 있는 받는 표', {
+  const receiverLink = await createInlineTable(inlineHost, relationTarget, '행을 받는 표', { rowOrder: [inlineAnchor, inlineTail] });
+  const protectedLink = await createInlineTable(inlineHost, relationTarget, '필터와 정렬이 있는 받는 표', {
     filters: [{ id: 'inline-target-protected', propertyId: 'title', operator: 'contains', value: '보호된' }],
     sorts: [{ propertyId: 'title', direction: 'desc' }],
   });
@@ -1084,6 +1084,61 @@ try {
   await verifyInlineHistory(true);
   assert.deepEqual(transfers, [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
   console.log('Verified cross-source inline row edge placement, independent views, canonical body and backlinks, and one keyboard Undo/Redo request each.');
+
+  stage = 'dropping a row on the New Page button of a genuinely empty linked table';
+  const emptyHost = await makePage('빈 인라인 표로 옮기는 문서');
+  const emptyTarget = await makePage('행이 없는 받는 데이터 소스', { type: 'database' });
+  const emptyMovingId = 'inline-empty-target-row';
+  const emptyMovingTitle = '빈 표로 옮길 원래 항목';
+  const emptyMovingBody = '빈 표로 옮겨도 그대로 읽을 원래 본문';
+  await mutate(relationSource, { type: 'row.add', row: {
+    id: emptyMovingId, cells: { title: emptyMovingTitle }, createdAt: now, updatedAt: now,
+  } });
+  const { pageId: emptyMovingPageId } = await request<{ pageId: string }>(`${databaseApi(relationSource)}/row/${emptyMovingId}/page`);
+  await saveBody(emptyMovingPageId, emptyMovingBody);
+  const emptySenderLink = await createInlineTable(emptyHost, relationSource, '빈 표로 옮길 원본 보기');
+  const emptyReceiverLink = await createInlineTable(emptyHost, emptyTarget, '행 없는 받는 보기');
+  const emptyHostUrl = `${origin}/${emptyHost.id}`;
+  await page.goto(emptyHostUrl);
+  const emptyAddButton = inlineTable(emptyReceiverLink).locator('tr.qdb-new-row button.qdb-add-row');
+  await emptyAddButton.waitFor();
+  assert.deepEqual((await readDb(emptyTarget)).rows, []);
+  assert.deepEqual(await uidRows(emptyReceiverLink), []);
+  const transferCount = transfers.length;
+  const emptyGrip = localRow(emptySenderLink, emptyMovingId).locator('[data-table-row-action-trigger]');
+  const dropIntoEmpty = await transfer(transferApi, () => emptyGrip.dragTo(emptyAddButton));
+  assert.deepEqual(dropIntoEmpty.request().postDataJSON(), {
+    rowIds: [emptyMovingId], destination: { kind: 'database', databaseId: emptyTarget.id },
+    placement: { viewId: emptyReceiverLink, linked: true, position: 'last' },
+  });
+  const emptyReceipt = await dropIntoEmpty.json() as DatabaseRowMoveResult;
+  assert.deepEqual(emptyReceipt.rows, [{ sourceRowId: emptyMovingId, rowId: emptyMovingId, pageId: emptyMovingPageId }]);
+  assert.ok(emptyReceipt.undoId);
+
+  const verifyEmptyTarget = async (moved: boolean) => {
+    const [present, absent] = moved ? [emptyReceiverLink, emptySenderLink] : [emptySenderLink, emptyReceiverLink];
+    await localRow(present, emptyMovingId).getByText(emptyMovingTitle, { exact: true }).waitFor();
+    await localRow(absent, emptyMovingId).waitFor({ state: 'detached' });
+    assert.equal(page.url(), emptyHostUrl);
+    assert.deepEqual(await uidRows(emptyReceiverLink), moved ? [emptyMovingId] : []);
+    assert.deepEqual((await readDb(emptyTarget)).rows.map(({ id, pageId }) => ({ id, pageId })),
+      moved ? [{ id: emptyMovingId, pageId: emptyMovingPageId }] : []);
+    assert.equal((await readBody(emptyMovingPageId, emptyMovingBody)).parentId, moved ? emptyTarget.id : relationSource.id);
+  };
+  await verifyEmptyTarget(true);
+  const emptyHistoryCell = localRow(emptySenderLink, inlineSourceNeighbor).locator('td[data-property-id="title"]');
+  const undoIntoEmpty = await transfer(`${transferApi}/undo`, () => emptyHistoryCell.press('ControlOrMeta+z'));
+  assert.deepEqual(undoIntoEmpty.request().postDataJSON(), { undoId: emptyReceipt.undoId });
+  const emptyUndo = await undoIntoEmpty.json() as DatabaseRowMoveUndoResult;
+  assert.ok(emptyUndo.redoId);
+  await verifyEmptyTarget(false);
+  const redoIntoEmpty = await transfer(`${transferApi}/redo`, () => emptyHistoryCell.press('ControlOrMeta+Shift+z'));
+  assert.deepEqual(redoIntoEmpty.request().postDataJSON(), { redoId: emptyUndo.redoId });
+  await verifyEmptyTarget(true);
+  await page.reload();
+  await verifyEmptyTarget(true);
+  assert.deepEqual(transfers.slice(transferCount), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
+  console.log('Verified the empty linked table add-row drop, preserved page identity and body, and keyboard Undo/Redo.');
 
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
