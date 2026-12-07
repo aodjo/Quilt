@@ -296,6 +296,7 @@ export function DatabaseSurface({
   const calendarDocumentDrop = useCalendarSidebarDocumentDrop(databaseId, view.id,
     view.type === 'calendar' && !readOnly ? sidebarDocumentTarget : undefined);
   const calendarScheduleDrag = useCalendarScheduleDrag();
+  const calendarDescriptionId = useId();
   const calendarSchedulePending = useRef(false);
   const [calendarResizePreview, setCalendarResizePreview] = useState<{
     scope: string; rowId: string; edge: CalendarResizeEdge; source: string; value: string;
@@ -698,6 +699,7 @@ export function DatabaseSurface({
   if (view.type === 'calendar') {
     const date = viewDateProperty(data, view);
     const eventTimeFormat = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: 'UTC' });
+    const cardProperties = properties.filter((property) => property.type !== 'title' && property.type !== 'button');
     const weekly = view.calendarDisplayUnit === 'week';
     const monthStart = monthScroll.month;
     const year = weekly ? calendarAnchor.getFullYear() : monthStart.getFullYear();
@@ -755,6 +757,7 @@ export function DatabaseSurface({
     };
     const calendarRow = (row: DbRow, dates: readonly string[], rangeStartsHere: boolean, current: DbValue | undefined) => {
       const hasCard = data.subItemsEnabled || rowDiscussions?.canComment || rowDiscussionCount(row, rowDiscussions) > 0;
+      const name = rowTitle(row);
       const color = conditionalColor?.(row)?.row;
       const movable = canSchedule && typeof current === 'string' && !!current;
       const [startDate] = splitDatabaseDate(current);
@@ -762,11 +765,22 @@ export function DatabaseSurface({
         /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startDate.slice(11, 16))
         ? eventTimeFormat.format(new Date(`${startDate.slice(0, 16)}:00Z`))
         : undefined;
+      const values = cardProperties.flatMap((property) => {
+        const value = rowValue(data, row, property);
+        const error = data.errors?.[row.id]?.[property.id];
+        if (!error && (value == null || value === '' || (Array.isArray(value) && !value.length))) return [];
+        return [<span key={property.id} className="qdb-calendar-property" data-calendar-property={property.id} title={property.name}>
+          <CellDisplay property={property} value={value} error={error} choices={propertyChoices(property)} interactive={false} />
+        </span>];
+      });
+      const descriptionId = values.length ? `${calendarDescriptionId}-${row.id}-${dates[0]}` : undefined;
       const open = (
         <button
           type="button"
           className="qdb-calendar-row"
           data-calendar-start-time={eventTime ? true : undefined}
+          aria-label={descriptionId ? (eventTime ? `${name} ${eventTime}` : name) : undefined}
+          aria-describedby={descriptionId}
           data-row-id={hasCard ? undefined : row.id}
           data-conditional-color={hasCard ? undefined : color}
           disabled={!onOpenRow}
@@ -789,8 +803,11 @@ export function DatabaseSurface({
           } : undefined}
           onDragEnd={movable ? calendarScheduleDrag.clear : undefined}
         >
-          <span className="qdb-calendar-title">{rowTitle(row)}</span>
-          {eventTime && <time dateTime={startDate} className="qdb-calendar-event-time">{eventTime}</time>}
+          <span className="qdb-calendar-row-heading">
+            <span className="qdb-calendar-title">{name}</span>
+            {eventTime && <time dateTime={startDate} className="qdb-calendar-event-time">{eventTime}</time>}
+          </span>
+          {descriptionId && <span id={descriptionId} className="qdb-calendar-properties">{values}</span>}
         </button>
       );
       if (!hasCard) return open;

@@ -132,6 +132,7 @@ export function initialDatabaseData(
   } else if (type === 'calendar' || type === 'timeline') {
     properties.push({ id: 'date', name: ko ? '날짜' : 'Date', type: 'date' });
     view.dateProperty = 'date';
+    if (type === 'calendar') view.hiddenProperties = ['date'];
   } else if (type === 'map') {
     properties.push({ id: 'location', name: ko ? '위치' : 'Location', type: 'place' });
     view.mapBy = 'location';

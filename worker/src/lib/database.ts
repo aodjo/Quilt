@@ -66,6 +66,7 @@ import {
   buttonMessageProperty,
   DATABASE_VIEW_TYPES,
   supportsNestedSubItems,
+  defaultCalendarHiddenProperties,
   withDefaultSubItemFilter,
   MAX_DATABASE_PROPERTY_OPTIONS,
   MAX_DATABASE_PROPERTY_NAME_LENGTH,
@@ -1741,13 +1742,9 @@ function view(
     sorts.map((sort) => sort.propertyId),
     'sort properties',
   );
-  const hiddenProperties = unique(
-    (value.hiddenProperties === undefined
-      ? []
-      : array(value.hiddenProperties, 'hidden properties')
-    ).map(requireProperty),
-    'hidden properties',
-  );
+  const hiddenProperties = value.hiddenProperties === undefined
+    ? (type === 'calendar' ? defaultCalendarHiddenProperties(properties) : [])
+    : unique(array(value.hiddenProperties, 'hidden properties').map(requireProperty), 'hidden properties');
   const order = unique(
     (value.propertyOrder === undefined
       ? propertyIds

@@ -6,6 +6,7 @@ import {
   DATABASE_VIEW_TYPES,
   FEED_LOAD_LIMITS,
   TIMELINE_LOAD_LIMITS,
+  defaultCalendarHiddenProperties,
   supportsNestedSubItems,
   withDefaultSubItemFilter,
   type DbConditionalColorOperation,
@@ -101,7 +102,11 @@ export function ViewSettings({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState<DbView>(() => structuredClone(view));
+  const initialHiddenProperties = creating && view.type === 'calendar' ? [] : view.hiddenProperties;
+  const [draft, setDraft] = useState<DbView>(() => ({
+    ...structuredClone(view),
+    ...(creating && view.type === 'calendar' && { hiddenProperties: defaultCalendarHiddenProperties(data.schema.properties) }),
+  }));
   const [subItemsDraft, setSubItemsDraft] = useState<boolean>();
   const [dependencyDraft, setDependencyDraft] = useState<DbDependencySettings | null>();
   const [selectedTab, setTab] = useState(initialTab),
@@ -429,13 +434,19 @@ export function ViewSettings({
                   aria-pressed={draft.type === type}
                   onClick={() => patch({
                     type,
+                    ...((creating || view.type !== 'calendar') && draft.type === 'calendar' && type !== 'calendar' && {
+                      hiddenProperties: initialHiddenProperties,
+                    }),
                     ...(creating && type === 'feed' && draft.type !== 'feed' && {
                       hiddenProperties: properties.filter((property) => property.type !== 'title').map(({ id }) => id),
                       rowOpenMode: null,
                     }),
                     ...(creating && type !== 'feed' && draft.type === 'feed' && {
-                      hiddenProperties: view.hiddenProperties,
+                      hiddenProperties: initialHiddenProperties,
                       rowOpenMode: view.rowOpenMode,
+                    }),
+                    ...((creating || view.type !== 'calendar') && draft.type !== 'calendar' && type === 'calendar' && {
+                      hiddenProperties: defaultCalendarHiddenProperties(properties),
                     }),
                   })}
                 >

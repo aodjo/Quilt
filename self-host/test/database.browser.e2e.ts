@@ -1792,6 +1792,10 @@ try {
       await page.getByRole('button', { name: '알파 프로젝트', exact: true }).waitFor();
       await screenshot('calendar-light');
     }
+    if (type === 'timeline' || type === 'chart') {
+      const derived = (await get()).views.find((entry) => entry.name === names[type]);
+      assert.ok(derived && !derived.hiddenProperties.includes('price'));
+    }
     await page.reload();
     await page.locator(`.qdb-${type}`).waitFor();
     assert.equal(

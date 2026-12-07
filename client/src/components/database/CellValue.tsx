@@ -37,6 +37,7 @@ interface DisplayProps {
   error?: string;
   choices?: CellChoice[];
   statusDisplay?: 'checkbox';
+  interactive?: boolean;
 }
 type Direction = 'next' | 'previous' | 'down' | 'up';
 export type ChangeOptionColor = (propertyId: string, optionId: string, color: DbOptionColor) => Promise<unknown>;
@@ -166,7 +167,7 @@ function CopyableId({ value }: { value: string }) {
   );
 }
 
-export function CellDisplay({ property, value, error, choices = [], statusDisplay }: DisplayProps) {
+export function CellDisplay({ property, value, error, choices = [], statusDisplay, interactive = true }: DisplayProps) {
   const { t, locale } = useI18n();
   if (error)
     return (
@@ -243,18 +244,16 @@ export function CellDisplay({ property, value, error, choices = [], statusDispla
   if (property.type === 'file')
     return (
       <span className="qdb-cell-files">
-        {listValue(value).map((url) => (
-          <a
-            key={url}
-            href={safeLink(url)}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <Paperclip size={13} />
-            {fileName(url)}
-          </a>
-        ))}
+        {listValue(value).map((url) => {
+          const name = fileName(url);
+          const content = <><Paperclip size={13} aria-hidden="true" />{name}</>;
+          return interactive ? (
+            <a key={url} href={safeLink(url)} target="_blank" rel="noopener noreferrer"
+              onClick={(event) => event.stopPropagation()}>
+              {content}
+            </a>
+          ) : <span className="qdb-cell-file-label" key={url}>{content}</span>;
+        })}
       </span>
     );
   if (property.type === 'number' && typeof value === 'number' && Number.isFinite(value)) {
@@ -295,7 +294,7 @@ export function CellDisplay({ property, value, error, choices = [], statusDispla
       </span>
     );
   }
-  if (property.type === 'url')
+  if (interactive && property.type === 'url')
     return (
       <a
         className="qdb-cell-link"
@@ -307,7 +306,7 @@ export function CellDisplay({ property, value, error, choices = [], statusDispla
         {textValue(value)}
       </a>
     );
-  if (property.type === 'email')
+  if (interactive && property.type === 'email')
     return (
       <a
         className="qdb-cell-link"
@@ -317,7 +316,7 @@ export function CellDisplay({ property, value, error, choices = [], statusDispla
         {textValue(value)}
       </a>
     );
-  if (property.type === 'phone_number')
+  if (interactive && property.type === 'phone_number')
     return (
       <a
         className="qdb-cell-link"

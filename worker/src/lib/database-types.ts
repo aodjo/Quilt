@@ -596,6 +596,10 @@ export interface DbView {
   defaultTemplateId?: string | null;
 }
 
+export function defaultCalendarHiddenProperties(properties: readonly DbProperty[]): string[] {
+  return properties.filter(({ type }) => type !== 'title').map(({ id }) => id);
+}
+
 export function supportsNestedSubItems(type: DbView['type']): boolean {
   return type === 'table' || type === 'list' || type === 'timeline';
 }

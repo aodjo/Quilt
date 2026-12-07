@@ -766,7 +766,7 @@
 .qdb-calendar-card-heading > button.qdb-calendar-row[draggable="true"] {
   cursor: grab;
 }
-.qdb-calendar-row[data-calendar-start-time] {
+.qdb-calendar-row[data-calendar-start-time] .qdb-calendar-row-heading {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -777,6 +777,38 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.qdb-calendar-properties {
+  display: grid;
+  gap: 2px;
+  margin-top: 3px;
+  min-width: 0;
+}
+.qdb-calendar-property,
+.qdb-calendar-property .qdb-cell-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qdb-calendar-property {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.qdb-calendar-property :is(.qdb-cell-files, .qdb-cell-chips) {
+  flex-wrap: nowrap;
+  gap: 3px;
+  overflow: hidden;
+  vertical-align: middle;
+}
+.qdb-calendar-property .qdb-cell-chip {
+  font-size: 11px;
+  line-height: 16px;
+}
+.qdb-calendar-property .qdb-cell-file-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .qdb-calendar-event-time {
   flex: none;

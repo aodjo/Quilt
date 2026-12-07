@@ -1449,6 +1449,99 @@ try {
   assert.equal((await visibleWeekDays()).length, 42);
   console.log('Verified native and linked Calendar display settings, weekly navigation, and dated drops without changing undated rows.');
 
+  stage = 'rendering selected Calendar card properties on every weekly segment';
+  const freshCalendar = await request<Page>('/api/pages', 'POST', {
+    title: '새 캘린더의 기본 표시 속성', type: 'database', databaseView: 'calendar',
+  });
+  const freshCalendarView = (await request<DbData>(`/api/database/${freshCalendar.id}`)).views[0];
+  assert.equal(freshCalendarView?.dateProperty, 'date');
+  assert.deepEqual(freshCalendarView?.hiddenProperties, ['date']);
+  const cardDb = await makePage('캘린더 카드 속성', { type: 'database' });
+  const cardApi = `/api/database/${cardDb.id}`;
+  const cardViewId = 'calendar-card-properties';
+  const cardRowId = 'calendar-card-property-event';
+  const cardTitle = '속성이 표시되는 주간 연결 일정';
+  const cardNotes = '카드에 표시할 요약';
+  const cardLink = 'https://example.test/calendar-card';
+  const cardSecret = '카드에서 숨겨진 값';
+  for (const property of [
+    { id: 'card-date', name: '일정 날짜', type: 'date' }, status,
+    { id: 'card-notes', name: '요약', type: 'text' },
+    { id: 'card-link', name: '웹 주소', type: 'url' },
+    { id: 'card-hidden', name: '숨김 속성', type: 'text' },
+  ]) await request(`${cardApi}/mutate`, 'POST', { type: 'property.add', property });
+  await request(`${cardApi}/mutate`, 'POST', { type: 'view.add', view: {
+    id: cardViewId, name: '카드 속성 달력', type: 'calendar', dateProperty: 'card-date', filters: [], sorts: [],
+  } });
+  await request(`${cardApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: cardRowId, createdAt: now, updatedAt: now,
+    cells: { title: cardTitle, 'card-date': '2026-12-11/2026-12-14',
+      [status.id]: 'drop-active', 'card-notes': cardNotes, 'card-link': cardLink, 'card-hidden': cardSecret },
+  } });
+  const cardUrl = `${origin}/${cardDb.id}?view=${cardViewId}`;
+  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00+09:00'));
+  await page.goto(cardUrl);
+  const cards = (hostPage = page) => hostPage.locator(`[data-calendar-span-row="${cardRowId}"]`);
+  const fieldsOn = (hostPage = page) => cards(hostPage).locator('[data-calendar-property]');
+  await cards().first().waitFor();
+  assert.equal(await cards().count(), 2);
+  assert.equal(await fieldsOn().count(), 0);
+
+  await page.getByRole('button', { name: '보기 설정', exact: true }).click();
+  const cardSettings = page.getByRole('dialog', { name: '보기 설정', exact: true });
+  await cardSettings.locator('[data-view-settings-section="properties"]').click();
+  const propertyToggle = (name: string) => cardSettings.getByRole('checkbox', { name, exact: true });
+  for (const property of [status.name, '요약', '웹 주소', '일정 날짜', '숨김 속성'])
+    assert.equal(await propertyToggle(property).isChecked(), false);
+  for (const property of [status.name, '요약', '웹 주소']) await propertyToggle(property).check();
+  await cardSettings.locator('.qdb-property-rule').filter({ has: page.getByRole('checkbox', { name: '요약', exact: true }) })
+    .getByRole('button', { name: '위로 이동', exact: true }).click();
+  await cardSettings.getByRole('button', { name: '저장', exact: true }).click();
+  await cardSettings.waitFor({ state: 'hidden' });
+  const assertFields = async (hostPage: typeof page, ids: string[]) => {
+    const rendered = cards(hostPage);
+    await rendered.nth(1).waitFor();
+    assert.equal(await rendered.count(), 2);
+    for (const card of await rendered.all()) {
+      const fields = card.locator('[data-calendar-property]');
+      assert.deepEqual(await fields.evaluateAll((values) => values.map((value) => value.getAttribute('data-calendar-property'))), ids);
+      if (ids.includes('card-notes')) await card.getByText(cardNotes, { exact: true }).waitFor();
+      if (ids.includes(status.id)) await card.getByText('진행 중', { exact: true }).waitFor();
+      assert.equal(await fields.locator('a, button, input, textarea, select').count(), 0);
+      assert.equal(await card.getByText(cardSecret, { exact: true }).count(), 0);
+      await card.getByRole('button', { name: cardTitle, exact: true }).waitFor();
+    }
+  };
+  const nativeCardFields = ['card-notes', status.id, 'card-link'];
+  await assertFields(page, nativeCardFields);
+  await page.reload();
+  await assertFields(page, nativeCardFields);
+  const configured = (await request<DbData>(cardApi)).views.find(({ id }) => id === cardViewId);
+  assert.ok(configured);
+  assert.deepEqual(configured.hiddenProperties, ['card-date', 'card-hidden']);
+
+  stage = 'using independent Calendar property visibility in a linked and published view';
+  const cardLinkId = crypto.randomUUID();
+  await request(`/api/database/${linkHost.id}/linked-sources`, 'POST', { id: cardLinkId, sourceId: cardDb.id });
+  const cardLinkApi = `/api/database/linked/${cardLinkId}`;
+  const copiedCalendar = await request<{ viewRevision: string }>(cardLinkApi);
+  await request(cardLinkApi, 'PATCH', { viewRevision: copiedCalendar.viewRevision,
+    view: { ...configured, id: cardLinkId, hiddenProperties: [...configured.hiddenProperties, 'card-link'] } });
+  await page.goto(`${origin}/${linkHost.id}?view=${cardLinkId}`);
+  await assertFields(page, ['card-notes', status.id]);
+
+  const { publication: { slug: cardSlug } } = await request<{ publication: { slug: string } }>(
+    `/api/hosting/pages/${cardDb.id}/publication`, 'PUT', { title: '공개 일정', content: '{}' },
+  );
+  const publicCardContext = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul' });
+  const publicCardPage = await publicCardContext.newPage();
+  await publicCardPage.clock.setFixedTime(new Date('2026-12-07T12:00:00+09:00'));
+  await publicCardPage.goto(`${origin}/s/${cardSlug}?view=${cardViewId}`);
+  await assertFields(publicCardPage, nativeCardFields);
+  await publicCardContext.close();
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified Calendar property toggles, order, weekly continuation values, linked settings, and the published display.');
+
   stage = 'dragging an existing event between weekday cells in the native calendar';
   const originalCalendarView = (await request<DbData>(calendarApi)).views.find(({ id }) => id === calendarViewId);
   assert.ok(originalCalendarView);
