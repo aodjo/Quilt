@@ -686,18 +686,21 @@ export function DatabaseSurface({
       return { row, start: start.slice(0, 10), end: (end || start).slice(0, 10) };
     });
     const unscheduled = dated.filter(({ start }) => !start);
-    const calendarRow = (row: DbRow, scheduled = true) => {
+    const calendarRow = (row: DbRow, scheduledDate?: string) => {
       const hasCard = data.subItemsEnabled || rowDiscussions?.canComment || rowDiscussionCount(row, rowDiscussions) > 0;
       const color = conditionalColor?.(row)?.row;
+      const drop = scheduledDate && date?.type === 'date'
+        ? calendarDocumentDrop.dropProps(date.id, scheduledDate, row.id) : {};
       const open = (
         <button
           type="button"
-          className={scheduled ? 'qdb-calendar-row' : undefined}
+          className={scheduledDate ? 'qdb-calendar-row' : undefined}
           data-row-id={hasCard ? undefined : row.id}
           data-conditional-color={hasCard ? undefined : color}
           disabled={!onOpenRow}
           key={row.id}
           onClick={() => onOpenRow?.(row)}
+          {...(!hasCard && drop)}
         >
           {rowTitle(row)}
         </button>
@@ -710,6 +713,7 @@ export function DatabaseSurface({
           data-row-id={row.id}
           data-conditional-color={color}
           onContextMenu={discussOnContextMenu}
+          {...drop}
         >
           <div className="qdb-calendar-card-heading">
             {open}
@@ -768,7 +772,7 @@ export function DatabaseSurface({
                     key={key}
                     className={`qdb-day${day.getMonth() !== month.getMonth() ? ' muted' : ''}${key === dayKey(new Date()) ? ' today' : ''}`}
                     data-calendar-date={key}
-                    {...(!scheduled.length && date.type === 'date' ? calendarDocumentDrop.dayProps(date.id, key) : {})}
+                    {...(!scheduled.length && date.type === 'date' ? calendarDocumentDrop.dropProps(date.id, key) : {})}
                   >
                     <header>
                       <span>{day.getDate()}</span>
@@ -782,7 +786,7 @@ export function DatabaseSurface({
                         </button>
                       )}
                     </header>
-                    {scheduled.map(({ row }) => calendarRow(row))}
+                    {scheduled.map(({ row }) => calendarRow(row, key))}
                   </div>
                 );
               })}
@@ -794,7 +798,7 @@ export function DatabaseSurface({
             <summary>
               {t('dbx.noDate')} ({unscheduled.length})
             </summary>
-            {unscheduled.map(({ row }) => calendarRow(row, false))}
+            {unscheduled.map(({ row }) => calendarRow(row))}
           </details>
         )}
       </div>

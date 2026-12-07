@@ -16,12 +16,13 @@ export function useCalendarSidebarDocumentDrop(
     return () => document.removeEventListener('dragend', clear);
   }, [enabled]);
 
-  const dayProps = (propertyId: string, date: string) => {
+  const dropProps = (propertyId: string, date: string, rowId?: string) => {
     if (!receive) return {};
-    const key = JSON.stringify([databaseId, viewId, propertyId, date]);
+    const key = JSON.stringify([databaseId, viewId, propertyId, date, rowId]);
     const clear = () => setIndicator((current) => current === key ? undefined : current);
-    const drop = (event: DragEvent<HTMLDivElement>) => {
-      if (!event.dataTransfer.types.includes(SIDEBAR_DOCUMENT_DRAG)) return;
+    const drop = (event: DragEvent<HTMLElement>) => {
+      if (!event.dataTransfer.types.includes(SIDEBAR_DOCUMENT_DRAG) ||
+          !(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       event.dataTransfer.dropEffect = 'move';
@@ -38,11 +39,11 @@ export function useCalendarSidebarDocumentDrop(
       'data-calendar-document-drop': indicator === key || undefined,
       onDragOver: drop,
       onDrop: drop,
-      onDragLeave: (event: DragEvent<HTMLDivElement>) => {
+      onDragLeave: (event: DragEvent<HTMLElement>) => {
         if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) clear();
       },
     };
   };
 
-  return { error, dayProps };
+  return { error, dropProps };
 }

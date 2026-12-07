@@ -743,6 +743,12 @@ try {
   const calendarDocument = await makePage('달력의 빈 날짜 칸에 놓을 문서');
   const calendarBody = '달력에 옮겨도 유지되는 원래 문서 본문';
   await saveBody(calendarDocument, calendarBody);
+  const calendarEventDocument = await makePage('달력 일정 위에 놓을 문서');
+  const calendarEventBody = '기존 일정 위에 놓아도 유지되는 문서 본문';
+  await saveBody(calendarEventDocument, calendarEventBody);
+  const calendarRangeDocument = await makePage('달력 기간 일정 위에 놓을 문서');
+  const calendarRangeBody = '기간 일정 위에 놓아도 유지되는 문서 본문';
+  await saveBody(calendarRangeDocument, calendarRangeBody);
   await request(`${calendarApi}/mutate`, 'POST', { type: 'view.update', id: calendarViewId, patch: { dateProperty: activeDateId } });
   const beforeCalendar = await request<DbData>(calendarApi);
   const calendarMovePayload = {
@@ -787,6 +793,61 @@ try {
   await calendarDay.locator(`[data-row-id="${calendarRow.rowId}"]`).waitFor();
   assert.equal(await undatedCount.innerText(), countBeforeDrop);
   console.log('Verified a calendar day drop preserves original page identity and saves only the selected calendar date.');
+
+  stage = 'dropping directly onto a calendar event without accepting occupied cell whitespace';
+  await calendarDay.scrollIntoViewIfNeeded();
+  const blankDayEvents = await calendarDay.evaluate((day, sourceId) => {
+    const bounds = day.getBoundingClientRect();
+    const coordinates = { clientX: bounds.left + 12, clientY: bounds.bottom - 8 };
+    const hit = document.elementFromPoint(coordinates.clientX, coordinates.clientY);
+    if (hit !== day) return null;
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('application/x-quilt-sidebar-document', sourceId);
+    return ['dragover', 'drop'].map((type) => day.dispatchEvent(new DragEvent(type, {
+      bubbles: true, cancelable: true, dataTransfer, ...coordinates,
+    })));
+  }, calendarEventDocument.id);
+  assert.deepEqual(blankDayEvents, [true, true], 'Occupied calendar whitespace must ignore a sidebar document drop');
+  assert.equal((await readBody(calendarEventDocument, calendarEventBody)).parentId, null);
+  assert.equal((await request<DbData>(calendarApi)).revision, afterCalendar.revision);
+
+  const dropOnCalendarEvent = async (document: Page, body: string, date: string) => {
+    const day = page.locator(`.qdb-day[data-calendar-date="${date}"]`);
+    const event = day.locator(`[data-row-id="${calendarRow.rowId}"]`);
+    const response = await dragDocumentTo(document, event);
+    assert.deepEqual(response.request().postDataJSON(), {
+      ids: [document.id], destination: { kind: 'database', databaseId: calendarDatabase.id },
+      placement: { ...calendarPlacement, date },
+    });
+    const imported = ((await response.json()) as LibraryMoveResult).rows?.[0];
+    assert.equal(imported?.pageId, document.id);
+    assert.ok(imported);
+    const saved = await request<DbData>(calendarApi);
+    const cells = saved.rows.find(({ id }) => id === imported.rowId)?.cells;
+    assert.equal(cells?.[activeDateId], date);
+    assert.equal(cells?.[previousDateId] ?? null, null);
+    assert.equal((await readBody(document, body)).parentId, calendarDatabase.id);
+    await page.reload();
+    await day.locator(`[data-row-id="${imported.rowId}"]`).waitFor();
+    await event.waitFor();
+    return saved;
+  };
+  const afterEventDrop = await dropOnCalendarEvent(calendarEventDocument, calendarEventBody, calendarDate);
+  assert.equal(afterEventDrop.rows.length, afterCalendar.rows.length + 1);
+  assert.deepEqual(afterEventDrop.rows.find(({ id }) => id === calendarRow.rowId), afterCalendar.rows.find(({ id }) => id === calendarRow.rowId));
+  assert.equal((await readBody(calendarDocument, calendarBody)).parentId, calendarDatabase.id);
+
+  stage = 'dropping onto a range event uses the clicked calendar day';
+  const rangeDay = `${yearAndMonth}-18`;
+  const eventRange = `${calendarDate}/${yearAndMonth}-19`;
+  const beforeRangeDrop = await request<DbData>(`${calendarApi}/mutate`, 'POST', {
+    type: 'row.update', id: calendarRow.rowId, cells: { [activeDateId]: eventRange },
+  });
+  await page.reload();
+  const afterRangeDrop = await dropOnCalendarEvent(calendarRangeDocument, calendarRangeBody, rangeDay);
+  assert.equal(afterRangeDrop.rows.length, beforeRangeDrop.rows.length + 1);
+  assert.equal(afterRangeDrop.rows.find(({ id }) => id === calendarRow.rowId)?.cells[activeDateId], eventRange);
+  console.log('Verified occupied calendar days accept event drops on the clicked date and preserve existing events.');
 
   stage = 'dropping a sidebar document between cards in a grouped board';
   const boardId = 'import-board';
