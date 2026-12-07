@@ -115,19 +115,20 @@ async function readPlacement(
     view.subGroupBy || view.subItemsFilter === 'children') return;
   if (titleContains && (!row || !titlePropertyId ||
     !databaseRowTransferTitleMatches(page?.title ?? String(row.cells[titlePropertyId] ?? ''), titleContains))) return;
-  const statusTarget = statusFilter?.targets[0];
-  const requestedStatusTarget = requestedStatusFilter?.targets[0];
   if (requestedStatusFilter?.propertyId !== statusFilter?.propertyId ||
     requestedStatusFilter?.targets.length !== statusFilter?.targets.length ||
-    requestedStatusTarget?.type !== statusTarget?.type || requestedStatusTarget?.value !== statusTarget?.value) return;
-  if (statusFilter && statusTarget) {
-    const { propertyId } = statusFilter;
+    statusFilter?.targets.some(({ type, value }, index) => {
+      const requested = requestedStatusFilter?.targets[index];
+      return requested?.type !== type || requested.value !== value;
+    })) return;
+  if (statusFilter) {
+    const { propertyId, targets } = statusFilter;
     const property = target.data.schema.properties.find(({ id }) => id === propertyId);
     if (!row || !property) return;
-    const options = property.options?.filter((option) => statusTarget.type === 'option'
-      ? option.id === statusTarget.value : statusCategoryForOption(option) === statusTarget.value);
-    const value = options?.[0]?.id;
-    const matchingOptions = new Set(options?.map(({ id }) => id));
+    const options = targets.flatMap((target) => (property.options ?? []).filter((option) => target.type === 'option'
+      ? option.id === target.value : statusCategoryForOption(option) === target.value));
+    const value = options[0]?.id;
+    const matchingOptions = new Set(options.map(({ id }) => id));
     if (!value || !matchingOptions.has(String(databaseRowValue(target.data, row, property) ?? ''))) return;
     reassignedProperty = { propertyId, value, matchingOptions };
   }
