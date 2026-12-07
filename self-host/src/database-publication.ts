@@ -23,6 +23,8 @@ import {
 } from '../../worker/src/lib/database-date-filter';
 import { isLinkedViewId, linkedViewForCurrentSchema } from '../../worker/src/lib/database-linked';
 import { projectPublicDatabaseView } from '../../worker/src/lib/database-public-view';
+import { projectDatabaseRelationDisplay, scopeDatabaseRelationDisplayOptions } from '../../worker/src/lib/database-relation-display';
+import { databaseArchivedRowIds } from '../../worker/src/db/page-archives';
 import { databaseRowLayoutTabRelation, databaseRowLayoutTabRowIndex } from '../../worker/src/lib/database-row-layout';
 import { validateBlocks } from '../shared/document';
 
@@ -47,6 +49,18 @@ export async function databasePublication(
   const data = localDashboardWidgets(withoutDatabaseFormViews(normalizeDatabase(await read(page.id))), page.id),
     related: Record<string, DbData> = Object.assign(Object.create(null), { [page.id]: data });
   const sources = new Map<string, Promise<DbData | null>>();
+  const relatedPages = new Map([[page.id, page]]);
+  const archivedRows = new Map<string, Promise<string[]>>();
+  const withArchiveState = async (id: string, target: DbData) => {
+    const targetPage = relatedPages.get(id);
+    if (!targetPage) return target;
+    let archived = archivedRows.get(id);
+    if (!archived) {
+      archived = databaseArchivedRowIds(db, targetPage, target.rows);
+      archivedRows.set(id, archived);
+    }
+    return { ...target, archivedRowIds: await archived };
+  };
   const resolveSource = (id: string) => {
     if (id === page.id) return Promise.resolve(data);
     const existing = sources.get(id);
@@ -56,7 +70,9 @@ export async function databasePublication(
       if (target?.type !== 'database' || target.wrappedKey || target.workspaceId !== page.workspaceId ||
           !(await linkPermission(db, target))) return null;
       try {
-        return withoutDatabaseFormViews(normalizeDatabase(await read(id)));
+        const data = withoutDatabaseFormViews(normalizeDatabase(await read(id)));
+        relatedPages.set(id, target);
+        return data;
       } catch {
         return null;
       }
@@ -105,13 +121,20 @@ export async function databasePublication(
       }));
     }
   }
-  const snapshot = projectDatabaseConditionalColors(projectDatabaseGroupSettings(projectChartGroupScopes({
+  const previewIds = new Set(data.schema.properties.flatMap(({ relation }) =>
+    relation?.displayPropertyIds?.length && publicRelated[relation.databaseId] ? [relation.databaseId] : []));
+  const previewRelated = { ...publicRelated };
+  await Promise.all([...previewIds].map(async (id) => {
+    previewRelated[id] = await withArchiveState(id, publicRelated[id]);
+  }));
+  const projected = projectDatabaseConditionalColors(projectDatabaseGroupSettings(projectChartGroupScopes({
     ...projectDatabaseTemplates(projectDatabaseStructureLock(
       projectDatabaseRowLayoutTabs(publicData, ({ id }) => readableTabs.has(id)),
     )),
     ...result,
     relationOptions,
   })), { relatedRows: relationOptions });
+  const snapshot = projectDatabaseRelationDisplay(projected, previewRelated, { isPublic: true, now: dateContext.now });
   const dateFilterSnapshot = snapshotDatabaseDateFilterContext(snapshot, dateContext);
   if (dateFilterSnapshot) snapshot.dateFilterSnapshot = dateFilterSnapshot;
   if (!publisherId) return snapshot;
@@ -132,8 +155,14 @@ export async function databasePublication(
     for (const { tab, source, view } of tabs) {
       const selection = tab.relationPropertyId === undefined ? undefined
         : databaseRowLayoutTabRowIndex(source, tab.relationPropertyId, hostIds);
-      const projected = await projectPublicDatabaseView(tab.sourceId, source, view, async (id) =>
-        id === page.id && !hostLinkPermission ? null : resolveSource(id), selection, { dateContext, frozen: true });
+      const tabPreviewTargets = new Set(source.schema.properties.flatMap(({ relation }) =>
+        relation?.displayPropertyIds?.length ? [relation.databaseId] : []));
+      const tabSource = tabPreviewTargets.has(tab.sourceId) ? await withArchiveState(tab.sourceId, source) : source;
+      const projected = await projectPublicDatabaseView(tab.sourceId, tabSource, view, async (id) => {
+        if (id === page.id && !hostLinkPermission) return null;
+        const target = await resolveSource(id);
+        return target && tabPreviewTargets.has(id) ? withArchiveState(id, target) : target;
+      }, selection, { dateContext, frozen: true });
       track(tab.id, projected.data);
       views[tab.id] = projected.data;
       if (projected.rowScopes) {
@@ -243,7 +272,9 @@ export async function freezeLinkedDatabaseBlocks(
         computed: matched(data.computed),
         errors: matched(data.errors),
       }, { includedRowsOnly: true });
-      const safe = projectDatabaseConditionalColors(snapshot, { relatedRows: snapshot.relationOptions });
+      const safe = scopeDatabaseRelationDisplayOptions(
+        projectDatabaseConditionalColors(snapshot, { relatedRows: snapshot.relationOptions }),
+      );
       const fixedDate = snapshotDatabaseDateFilterContext(safe, dateContext);
       if (fixedDate) safe.dateFilterSnapshot = fixedDate;
       else if (safe.dateFilterSnapshot) delete safe.dateFilterSnapshot;

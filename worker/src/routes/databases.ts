@@ -9,6 +9,7 @@ import {
   DATABASE_ROW_LAYOUT_FIELDS,
   DATABASE_VIEW_TYPES,
   databaseSortPropertyAllowed,
+  databaseRelationDisplayPropertyAllowed,
   isDatabaseViewRowOrderMutation,
   supportsNestedSubItems,
   withDefaultSubItemFilter,
@@ -52,6 +53,7 @@ import {
   DatabaseFormPropertyConflictError,
   DatabaseStructureLockedError,
   DatabaseTableRowGroupMoveConflictError,
+  DatabaseRelationDisplayConflictError,
   dependencySettingsForSchema,
   DatabaseValidationError,
   databaseRelationLimitsAllowChanges,
@@ -107,6 +109,7 @@ import {
   type DatabaseRowHistoryWrite,
 } from '../db/database-row-history';
 import { projectPublicDatabaseView } from '../lib/database-public-view';
+import { projectDatabaseRelationDisplay } from '../lib/database-relation-display';
 import { databaseDateFilterContextFromHeaders } from '../lib/database-date-filter';
 import {
   canCommentOnProperty, supportsPropertyComments, type DatabaseRowPropertyCommentTarget,
@@ -455,6 +458,7 @@ async function loadDatabaseFormulaGraph(
   onRead?: (snapshot: ButtonFormulaRead) => void,
 ) {
   const related: Record<string, DbData> = { [page.id]: data };
+  const relatedPages = new Map([[page.id, page]]);
   const queue = [data],
     attempted = new Set([page.id]);
   // Resolve nested formula/rollup dependencies under the same viewer's ACL.
@@ -470,6 +474,7 @@ async function loadDatabaseFormulaGraph(
           const snapshot = await readRelatedDatabase(c.env.DB, c.get('userId'), page, targetId);
           if (snapshot) {
             target = snapshot.data;
+            relatedPages.set(targetId, snapshot.page);
             onRead?.({
               id: targetId, createdAt: snapshot.page.createdAt, updatedAt: snapshot.content.updatedAt, token: snapshot.token,
             });
@@ -481,7 +486,7 @@ async function loadDatabaseFormulaGraph(
         }
       }
   }
-  return { related, attempted };
+  return { related, attempted, relatedPages };
 }
 
 async function decorate(
@@ -492,7 +497,7 @@ async function decorate(
   source = data,
   relatedUpdates?: ReadonlyMap<string, DbData>,
 ): Promise<DbData> {
-  const { related, attempted } = await loadDatabaseFormulaGraph(c, page, data, relatedUpdates);
+  const { related, attempted, relatedPages } = await loadDatabaseFormulaGraph(c, page, data, relatedUpdates);
   const options: NonNullable<DbData['relationOptions']> = {};
   for (const prop of data.schema.properties)
     if (prop.relation) {
@@ -557,7 +562,20 @@ async function decorate(
     return related[id] ?? (attempted.has(id) ? null : relatedDatabase(c.env.DB, c.get('userId'), page, id));
   }, editor);
   const archivedRowIds = await databaseArchivedRowIds(c.env.DB, page, data.rows);
-  return projectDatabaseConditionalColors(projectDatabaseGroupSettings(projectChartGroupScopes({
+  const relationDisplayTargets = new Set(data.schema.properties.flatMap(({ relation }) =>
+    relation?.displayPropertyIds?.length && related[relation.databaseId] ? [relation.databaseId] : []));
+  const displayRelated = { ...related };
+  await Promise.all([...relationDisplayTargets].map(async (id) => {
+    const relatedPage = relatedPages.get(id) ?? await getPage(c.env.DB, id);
+    if (!relatedPage) {
+      delete displayRelated[id];
+      return;
+    }
+    const target = related[id];
+    displayRelated[id] = { ...target, archivedRowIds: id === page.id ? archivedRowIds :
+      await databaseArchivedRowIds(c.env.DB, relatedPage, target.rows) };
+  }));
+  const projected = projectDatabaseConditionalColors(projectDatabaseGroupSettings(projectChartGroupScopes({
     ...projectDatabaseTemplates(
       projectDatabaseStructureLock(projectDatabaseRowLayoutTabs(data, ({ id }) => readableTabs.has(id)), editor ? c.get('userId') : undefined),
       includeTemplates && editor,
@@ -573,6 +591,7 @@ async function decorate(
     ...(Object.keys(feedAuthors).length && { feedAuthors }),
     permission: permission!,
   })), { relatedRows: options, people: authenticated ? peopleIds : undefined });
+  return projectDatabaseRelationDisplay(projected, displayRelated, { isPublic: !authenticated });
 }
 async function validateReferences(
   db: D1Database,
@@ -641,11 +660,19 @@ async function validateReferences(
     const old = previous.schema.properties.find((entry) => entry.id === prop.id);
     if (prop.relation) {
       const changed = old?.relation?.databaseId !== prop.relation.databaseId;
+      const previousDisplay = changed ? [] : old?.relation?.displayPropertyIds ?? [];
+      // Copy plans carry settings already stored on the source. Missing target fields are projected away on read.
+      const newDisplay = plannedDatabases ? []
+        : prop.relation.displayPropertyIds?.filter((id) => !previousDisplay.includes(id)) ?? [];
       const changedCells = cells.filter(
         ({ current, previous }) => changed || !equal(previous?.[prop.id], current[prop.id]),
       );
-      if (changed || changedCells.some(({ current }) => (current[prop.id] as string[] | undefined)?.length)) {
+      if (changed || newDisplay.length || changedCells.some(({ current }) => (current[prop.id] as string[] | undefined)?.length)) {
         const target = (await resolve(prop)) ?? deny('Related database is not accessible', 403);
+        if (newDisplay.length) {
+          const displayable = new Set(target.schema.properties.filter(databaseRelationDisplayPropertyAllowed).map(({ id }) => id));
+          if (newDisplay.some((id) => !displayable.has(id))) deny('Invalid relation display property');
+        }
         const ids = new Set(target.rows.map((row) => row.id));
         for (const { current } of changedCells)
           for (const reference of (current[prop.id] as string[]) ?? [])
@@ -1353,7 +1380,8 @@ function errorResponse(c: Context<AppEnv>, error: unknown) {
   if (error instanceof DatabaseStructureLockedError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseConditionalColorConflictError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseFormPropertyConflictError) return c.json({ error: error.message }, 409);
-  if (error instanceof DatabaseTableRowGroupMoveConflictError) return c.json({ error: error.message }, 409);
+  if (error instanceof DatabaseTableRowGroupMoveConflictError || error instanceof DatabaseRelationDisplayConflictError)
+    return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseRowHistoryConflictError) return c.json({ error: error.message }, 409);
   if (error instanceof DatabaseValidationError) return c.json({ error: error.message }, 400);
   throw error;

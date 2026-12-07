@@ -6,6 +6,7 @@ import { filterConditions } from './database-filters';
 import { evaluateDatabase } from './database-formula';
 import { projectDatabaseGroupSettings } from './database-grouping';
 import { projectDatabaseConditionalColors } from './database-conditional-colors';
+import { projectDatabaseRelationDisplay } from './database-relation-display';
 import {
   createDatabaseDateFilterContext,
   snapshotDatabaseDateFilterContext,
@@ -153,7 +154,10 @@ export async function projectPublicDatabaseView(
     const referenced = new Set(rows.flatMap((row) => (row.cells[id] as string[] | undefined) ?? []));
     relationOptions[id] = options.filter((option) => referenced.has(option.id));
   }
-  const safe = localDashboardWidgets(projectDatabaseConditionalColors(projected, { relatedRows: relationOptions }), sourceId);
+  const safe = projectDatabaseRelationDisplay(
+    localDashboardWidgets(projectDatabaseConditionalColors(projected, { relatedRows: relationOptions }), sourceId),
+    related, { isPublic: true, now: dateContext.now },
+  );
   const dateFilterSnapshot = options.frozen && snapshotDatabaseDateFilterContext(safe, dateContext);
   return { data: dateFilterSnapshot ? { ...safe, dateFilterSnapshot } : safe, rowScopes };
 }

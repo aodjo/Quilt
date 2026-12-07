@@ -70,6 +70,7 @@ import {
   defaultCalendarHiddenProperties,
   pruneDatabaseSorts,
   withDefaultSubItemFilter,
+  MAX_DATABASE_PROPERTIES,
   MAX_DATABASE_PROPERTY_OPTIONS,
   MAX_DATABASE_PROPERTY_NAME_LENGTH,
   DATABASE_FILTER_DEPTH,
@@ -164,6 +165,7 @@ export class DatabaseStructureLockedError extends DatabaseValidationError {
 export class DatabaseConditionalColorConflictError extends DatabaseValidationError {}
 export class DatabaseFormPropertyConflictError extends DatabaseValidationError {}
 export class DatabaseTableRowGroupMoveConflictError extends DatabaseValidationError {}
+export class DatabaseRelationDisplayConflictError extends DatabaseValidationError {}
 
 export function structureLockedFor(data: Pick<DbData, 'structureLock'>, actorId?: string): boolean {
   return !!data.structureLock &&
@@ -809,7 +811,17 @@ function property(
   if (type === 'relation') {
     const relation = object(value.relation, 'relation');
     if (relation.limit !== undefined && relation.limit !== 1) fail('Invalid relation limit');
-    result.relation = { databaseId: id(relation.databaseId), ...(relation.limit === 1 && { limit: 1 }) };
+    const databaseId = id(relation.databaseId);
+    const displayPropertyIds = relation.displayPropertyIds === undefined
+      ? previous?.relation?.databaseId === databaseId ? previous.relation.displayPropertyIds : undefined
+      : unique(array(relation.displayPropertyIds, 'relation display properties').map(id), 'relation display properties');
+    if (displayPropertyIds && displayPropertyIds.length > MAX_DATABASE_PROPERTIES)
+      fail('Too many relation display properties');
+    result.relation = {
+      databaseId,
+      ...(relation.limit === 1 && { limit: 1 }),
+      ...(displayPropertyIds?.length && { displayPropertyIds }),
+    };
   }
   if (type === 'rollup') {
     const rollup = object(value.rollup, 'rollup');
@@ -2156,7 +2168,7 @@ export function normalizeDatabase(raw: unknown, previous?: DbData): DbData {
   });
   if (
     !properties.length ||
-    properties.length > 100 ||
+    properties.length > MAX_DATABASE_PROPERTIES ||
     properties.filter((prop) => prop.type === 'title').length !== 1
   )
     fail('A database must have exactly one title property');
@@ -3390,6 +3402,18 @@ export function applyDatabaseMutation(
       const entry = prop.options?.find((item) => item.id === optionId) ?? fail('Option not found');
       if (entry.color === action.color) return data;
       entry.color = action.color;
+      break;
+    }
+    case 'property.relationDisplay': {
+      const propertyId = id(action.id);
+      const databaseId = id(action.databaseId);
+      const old = data.schema.properties.find(({ id }) => id === propertyId);
+      if (!old?.relation || old.relation.databaseId !== databaseId)
+        throw new DatabaseRelationDisplayConflictError('The relation target changed. Reopen its display settings.');
+      const displayPropertyIds = array(action.displayPropertyIds, 'relation display properties');
+      const next = property({ ...old, relation: { ...old.relation, displayPropertyIds } });
+      if (JSON.stringify(next.relation) === JSON.stringify(old.relation)) return data;
+      data.schema.properties[data.schema.properties.indexOf(old)] = next;
       break;
     }
     case 'property.update': {

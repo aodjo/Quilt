@@ -172,7 +172,7 @@ export interface DbProperty {
   description?: string;
   icon?: string;
   formula?: string;
-  relation?: { databaseId: string; limit?: 1 };
+  relation?: { databaseId: string; limit?: 1; displayPropertyIds?: string[] };
   rollup?: { relationPropertyId: string; propertyId: string; aggregation: DbRollupAggregation };
   numberFormat?: 'number' | 'percent' | 'currency';
   personNotifications?: 'users' | 'none';
@@ -368,6 +368,7 @@ export const DATABASE_FORM_PROPERTY_TYPES = [
 ] as const;
 export type DbFormPropertyType = (typeof DATABASE_FORM_PROPERTY_TYPES)[number];
 export type DbFormChoiceDisplay = 'list' | 'dropdown';
+export const MAX_DATABASE_PROPERTIES = 100;
 export const MAX_DATABASE_PROPERTY_OPTIONS = 200;
 export const MAX_DATABASE_PROPERTY_NAME_LENGTH = 200;
 
@@ -679,11 +680,23 @@ export interface DbData {
   /** Response-only fields; authorization is applied before resolving relations. */
   computed?: Record<string, Record<string, DbValue>>;
   errors?: Record<string, Record<string, string>>;
-  relationOptions?: Record<string, Array<{ id: string; title: string }>>;
+  relationOptions?: Record<string, DbRelationOption[]>;
   rowIcons?: Record<string, string>;
   feedAuthors?: Record<string, string>;
   permission?: 'full' | 'edit' | 'comment' | 'view';
 }
+
+export interface DbRelationOption {
+  id: string;
+  title: string;
+  displayValues?: Array<{
+    property: Pick<DbProperty, 'id' | 'name' | 'type' | 'options' | 'numberFormat' | 'rollup'>;
+    value: DbValue;
+  }>;
+}
+
+export const databaseRelationDisplayPropertyAllowed = ({ type }: Pick<DbProperty, 'type'>): boolean =>
+  !['title', 'button', 'relation', 'person', 'created_by', 'last_edited_by', 'file'].includes(type);
 
 export interface DbRowHistoryResult {
   id: string;
@@ -786,6 +799,7 @@ export type DbMutation =
       placement?: { viewId: string; anchorId: string; side: 'left' | 'right' };
     }
   | { type: 'property.update'; id: string; patch: Partial<DbProperty> }
+  | { type: 'property.relationDisplay'; id: string; databaseId: string; displayPropertyIds: string[] }
   | { type: 'property.duplicate'; id: string; newId: string; viewId?: string }
   | { type: 'property.option.add'; id: string; option: DbOption }
   | { type: 'property.option.color'; id: string; optionId: string; color: DbOptionColor }

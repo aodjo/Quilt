@@ -145,7 +145,7 @@ test('database publication freezes local formulas and exposes relation/rollup va
         id: 'related',
         name: 'Related',
         type: 'relation' as const,
-        relation: { databaseId: target.id },
+        relation: { databaseId: target.id, displayPropertyIds: ['amount'] },
       },
       {
         id: 'total',
@@ -181,6 +181,10 @@ test('database publication freezes local formulas and exposes relation/rollup va
     assert.equal(owner.computed?.local?.derived, secretAmount + 1);
     assert.equal(owner.computed?.local?.relatedText, targetRow);
     assert.equal(owner.relationOptions?.related?.[0]?.title, secretLabel);
+    assert.deepEqual(owner.relationOptions?.related?.[0]?.displayValues?.map(({ value }) => value), [secretAmount]);
+    await f.mutate(target, { type: 'row.add', row: { id: 'unreferenced-preview', cells: { title: 'Other row', amount: 167803994 },
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
+
     const relationScope = { propertyId: 'related', keys: [`value:${JSON.stringify(targetRow)}`] };
     await f.mutate(source, { type: 'view.update', id: owner.defaultViewId, patch: {
       type: 'chart',
@@ -215,6 +219,7 @@ test('database publication freezes local formulas and exposes relation/rollup va
     assert.equal(privateSnapshot.data.computed?.local?.double, 6);
     assert.deepEqual(privateSnapshot.data.rows[0]?.cells.related, []);
     assert.equal(privateSnapshot.data.relationOptions?.related, undefined);
+    assert.equal(privateSnapshot.data.schema.properties.find(({ id }) => id === 'related')?.relation?.displayPropertyIds, undefined);
     assert.deepEqual(privateSnapshot.data.views[0]?.chart?.hiddenCategories?.keys, []);
     assert.deepEqual(privateSnapshot.data.views.find(({ id }) => id === 'grouped')
       ?.groupSettings?.hidden, []);
@@ -250,6 +255,9 @@ test('database publication freezes local formulas and exposes relation/rollup va
     assert.equal(publicSnapshot.data.computed?.local?.total, secretAmount);
     assert.equal(publicSnapshot.data.computed?.local?.derived, secretAmount + 1);
     assert.equal(publicSnapshot.data.relationOptions?.related?.[0]?.title, secretLabel);
+    assert.deepEqual(publicSnapshot.data.relationOptions?.related?.find(({ id }) => id === targetRow)?.displayValues?.map(({ value }) => value), [secretAmount]);
+    assert.equal(publicSnapshot.data.relationOptions?.related?.find(({ id }) => id === 'unreferenced-preview')?.displayValues, undefined);
+    assert.ok(!publicSnapshot.content.includes('167803994'));
     assert.deepEqual(publicSnapshot.data.views[0]?.chart?.hiddenCategories, relationScope);
     assert.deepEqual(publicSnapshot.data.views.find(({ id }) => id === 'grouped')
       ?.groupSettings?.hidden, [relatedGroupKey]);

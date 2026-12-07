@@ -72,11 +72,15 @@ test('workspace duplication keeps owned data sources and their rows in the copie
     await f.json('owner', `/api/database/${root.id}/owned-sources`, 'POST', { id: sourceId }, f.source.id);
     const secondaryMutation = '/api/database/' + sourceId + '/mutate';
     await f.json('owner', secondaryMutation, 'POST', {
-      type: 'property.add', property: { id: 'related', type: 'relation', name: 'Related', relation: { databaseId: sourceId, limit: 1 } },
+      type: 'property.add', property: { id: 'amount', type: 'number', name: 'Amount' },
+    }, f.source.id);
+    await f.json('owner', secondaryMutation, 'POST', {
+      type: 'property.add', property: { id: 'related', type: 'relation', name: 'Related',
+        relation: { databaseId: sourceId, limit: 1, displayPropertyIds: ['amount'] } },
     }, f.source.id);
     const stamp = new Date().toISOString();
     await f.json('owner', secondaryMutation, 'POST', {
-      type: 'row.add', row: { id: 'secondary', cells: { title: 'Secondary row' }, createdAt: stamp, updatedAt: stamp },
+      type: 'row.add', row: { id: 'secondary', cells: { title: 'Secondary row', amount: 24 }, createdAt: stamp, updatedAt: stamp },
     }, f.source.id);
     await f.json('owner', secondaryMutation, 'POST', {
       type: 'row.update', id: 'secondary', cells: { related: ['secondary'] },
@@ -93,8 +97,9 @@ test('workspace duplication keeps owned data sources and their rows in the copie
     const copied = await f.json<DbData>('owner', `/api/database/${views[0]!.sourceId}`, 'GET', undefined, f.target.id);
     assert.equal(copied.rows[0]?.cells.title, 'Secondary row');
     assert.deepEqual(copied.schema.properties.find(({ id }) => id === 'related')?.relation,
-      { databaseId: views[0]!.sourceId, limit: 1 });
+      { databaseId: views[0]!.sourceId, limit: 1, displayPropertyIds: ['amount'] });
     assert.deepEqual(copied.rows[0]?.cells.related, [copied.rows[0]?.id]);
+    assert.equal(copied.relationOptions?.related[0]?.displayValues?.[0]?.value, 24);
   } finally { await f.close(); }
 });
 

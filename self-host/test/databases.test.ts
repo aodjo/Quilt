@@ -5107,6 +5107,90 @@ test('full database and ordinary document moves both reject inverse-edge races a
   }
 });
 
+test('relation previews round-trip in configured order and expose only readable live target values', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Related properties');
+    const endpoint = '/api/database/' + target.id;
+    const mutateTarget = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const status = { id: 'state', name: 'Status', type: 'status' as const, options: [
+      { id: 'ready', name: 'Ready', color: 'green' as const },
+      { id: 'started', name: 'Started', color: 'blue' as const },
+    ] };
+    await mutateTarget({ type: 'property.add', property: status });
+    await mutateTarget({ type: 'property.add', property: { id: 'amount', name: 'Amount', type: 'number' } });
+    await mutateTarget({ type: 'property.add', property: {
+      id: 'calculated', name: 'Calculated', type: 'formula', formula: 'prop("Amount") * 2',
+    } });
+    await mutateTarget({ type: 'property.add', property: { id: 'note', name: 'Note', type: 'text' } });
+    const stamp = new Date().toISOString();
+    for (const id of ['live', 'archived']) {
+      await mutateTarget({ type: 'row.add', row: { id,
+        cells: { title: id, state: 'ready', amount: 8, note: 'Unselected target preview text' },
+        createdAt: stamp, updatedAt: stamp } });
+    }
+    const archived = await f.req('owner', endpoint + '/row/archived/page');
+    assert.equal(archived.status, 200);
+    const { pageId } = await archived.json() as { pageId: string };
+    assert.equal((await f.req('owner', '/api/pages/' + pageId + '/archive', 'PUT', { archived: true })).status, 200);
+    await f.mutate({ type: 'property.add', property: {
+      id: 'related', name: 'Related', type: 'relation',
+      relation: { databaseId: target.id, limit: 1, displayPropertyIds: ['calculated', 'state', 'amount'] },
+    } });
+    await f.addRow('source');
+    await f.mutate({ type: 'row.update', id: 'source', cells: { related: ['live'] } });
+    const configured = await f.get();
+    const option = configured.relationOptions!.related.find(({ id }) => id === 'live');
+    assert.deepEqual(option?.displayValues?.map(({ property, value }) => [property.id, value]),
+      [['calculated', 16], ['state', 'ready'], ['amount', 8]]);
+    assert.deepEqual(option?.displayValues?.[1]?.property.options, [{ id: 'ready', name: 'Ready', color: 'green' }]);
+    assert.equal(configured.relationOptions!.related.find(({ id }) => id === 'archived')?.displayValues, undefined);
+    assert.ok(!JSON.stringify(configured.relationOptions).includes('Unselected target preview text'));
+
+    const revise = (displayPropertyIds: string[]): DbMutation => ({ type: 'property.relationDisplay', id: 'related',
+      databaseId: target.id, displayPropertyIds });
+    for (const ids of [['state', 'state'], ['title'], ['missing']]) {
+      const invalid = await f.req('owner', f.endpoint + '/mutate', 'POST', revise(ids));
+      assert.equal(invalid.status, 400, await invalid.clone().text());
+    }
+    assert.equal((await f.get()).revision, configured.revision);
+    await f.mutate({ type: 'property.update', id: 'related', patch: { relation: { databaseId: target.id } } });
+    const revised = await f.mutate(revise(['amount', 'state']));
+    assert.equal(revised.schema.properties.find(({ id }) => id === 'related')?.relation?.limit, undefined);
+    const renamed = await f.mutate({ type: 'property.update', id: 'related', patch: {
+      name: 'Related items', relation: { databaseId: target.id, limit: 1 },
+    } });
+    assert.deepEqual(renamed.schema.properties.find(({ id }) => id === 'related')?.relation?.displayPropertyIds, ['amount', 'state']);
+    await mutateTarget({ type: 'property.delete', id: 'state' });
+    const repairedResponse = await f.get();
+    assert.deepEqual(repairedResponse.schema.properties.find(({ id }) => id === 'related')?.relation?.displayPropertyIds, ['amount']);
+    assert.deepEqual(repairedResponse.relationOptions?.related[0]?.displayValues?.map(({ property }) => property.id), ['amount']);
+
+    await f.req('owner', '/api/pages/' + f.page.id + '/sharing/people', 'POST', { email: 'member@example.test', permission: 'edit' });
+    const denied = await f.get('member');
+    assert.equal(denied.relationOptions?.related, undefined);
+    assert.equal(denied.schema.properties.find(({ id }) => id === 'related')?.relation?.displayPropertyIds, undefined);
+    assert.equal((await f.req('member', f.endpoint + '/mutate', 'POST', revise(['note']))).status, 403);
+    await f.req('owner', '/api/pages/' + target.id + '/sharing/people', 'POST', { email: 'member@example.test', permission: 'view' });
+    assert.equal((await f.get('member')).relationOptions?.related[0]?.displayValues?.[0]?.value, 8);
+
+    await f.mutate(revise([]));
+    const cleared = await f.get();
+    assert.equal(cleared.schema.properties.find(({ id }) => id === 'related')?.relation?.displayPropertyIds, undefined);
+    assert.equal(cleared.relationOptions?.related[0]?.displayValues, undefined);
+    await f.mutate({ type: 'row.update', id: 'source', cells: { related: [] } });
+    const redirected = await f.mutate({ type: 'property.update', id: 'related', patch: { relation: { databaseId: f.page.id } } });
+    const stale = await f.req('owner', f.endpoint + '/mutate', 'POST', revise(['amount']));
+    assert.equal(stale.status, 409, await stale.clone().text());
+    assert.equal((await f.get()).revision, redirected.revision);
+  } finally {
+    await f.close();
+  }
+});
+
 test('one-page relations preserve old links and reject new over-limit edits atomically', async () => {
   const f = await fixture();
   try {
@@ -5183,7 +5267,7 @@ test('duplicate database persists both content modes and remaps self relations a
       { id: 'ready', name: 'Ready', color: 'green' }, { id: 'later', name: 'Later', color: 'gray' },
     ] } });
     await f.mutate({ type: 'property.add', property: {
-      id: 'related', type: 'relation', name: 'Peer', relation: { databaseId: f.page.id, limit: 1 },
+      id: 'related', type: 'relation', name: 'Peer', relation: { databaseId: f.page.id, limit: 1, displayPropertyIds: ['state'] },
     } });
     await f.mutate({ type: 'property.add', property: { id: 'archive_me', type: 'text', name: 'Old property' } });
     await f.mutate({ type: 'database.subItems', enabled: true });
@@ -5243,7 +5327,8 @@ test('duplicate database persists both content modes and remaps self relations a
     assert.equal(full.defaultTemplateId, 'starter');
     assert.deepEqual(full.rows.map(({ id, parentRowId, cells }) => [id, parentRowId, cells]),
       source.rows.map(({ id, parentRowId, cells }) => [id, parentRowId, cells]));
-    assert.deepEqual(full.schema.properties.find(({ id }) => id === 'related')?.relation, { databaseId: page.id, limit: 1 });
+    assert.deepEqual(full.schema.properties.find(({ id }) => id === 'related')?.relation,
+      { databaseId: page.id, limit: 1, displayPropertyIds: ['state'] });
     assert.equal(full.relationOptions?.related.some(({ id, title }) => id === 'child' && title === 'Child'), true);
     assert.equal(visibleRows(full, full.views[0]).map(({ id }) => id).join(','), 'parent');
     assert.ok(full.rows[0].pageId && full.rows[0].pageId !== pageId);
