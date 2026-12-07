@@ -15,7 +15,7 @@ interface Props {
   property: DbProperty;
   groups: (GroupBucket & { count: number })[];
   limit: number;
-  renderRow: (row: DbRow, drag?: DatabaseCardRowDrag) => ReactNode;
+  renderRow: (row: DbRow, drag?: DatabaseCardRowDrag, group?: GroupBucket) => ReactNode;
   onLoadMore: () => void;
   onAdd?: (cells: Record<string, DbValue>) => void;
   groupValue: (row: DbRow) => DbValue;
@@ -141,6 +141,7 @@ export function DatabaseCardGroups({
                           onDragEnd: finishDrag,
                         }
                       : undefined,
+                    group,
                   ),
                 )}
               </div>

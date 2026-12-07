@@ -6,7 +6,7 @@ import {
   databaseGroupMultiMode, databaseGroupToday, getGroupProperty,
 } from '../lib/database-grouping';
 import { databaseRowValue } from '../lib/database-chart';
-import type { DbData, DbGroupSettings, DbProperty, DbRow, DbValue, DbView } from '../lib/database-types';
+import { supportsNestedSubItems, type DbData, type DbGroupSettings, type DbProperty, type DbRow, type DbValue, type DbView } from '../lib/database-types';
 import type { LibraryDatabaseDropGroup, LibraryDatabasePlacement } from '../lib/library-move-types';
 import { retiredPrimarySourceSql } from './database-owned-sources';
 import { pageArchiveExistsSql } from './page-archives';
@@ -96,7 +96,7 @@ function groupImport(
 
   // In a nested view the displayed group belongs to the top-level ancestor.
   let groupAnchor = anchor;
-  const nested = view.type === 'table' && view.subItemsDisplay !== 'flat';
+  const nested = data.subItemsEnabled && supportsNestedSubItems(view.type) && view.subItemsDisplay !== 'flat';
   if (nested && groupAnchor?.parentRowId) {
     const rows = new Map(data.rows.map((row) => [row.id, row]));
     while (groupAnchor?.parentRowId) groupAnchor = rows.get(groupAnchor.parentRowId);
@@ -130,7 +130,7 @@ export function planLibraryDatabasePlacement(
   data: DbData, added: DbRow[], placement: LibraryDatabasePlacement, view: DbView, stamp: number,
   availableGroupValues: ReadonlyMap<string, ReadonlySet<string>>,
 ) {
-  if (view.type !== 'table' && view.type !== 'board') return;
+  if (view.type !== 'table' && view.type !== 'board' && view.type !== 'list') return;
   const anchor = 'rowId' in placement ? data.rows.find(({ id }) => id === placement.rowId) : undefined;
   if ('rowId' in placement && !anchor) return;
   const groups = [];
@@ -146,7 +146,7 @@ export function planLibraryDatabasePlacement(
     groups.push(group);
     Object.assign(cells, group.cells);
   }
-  const parentRowId = view.type === 'table' && data.subItemsEnabled && view.subItemsDisplay !== 'flat' ? anchor?.parentRowId : undefined;
+  const parentRowId = data.subItemsEnabled && supportsNestedSubItems(view.type) && view.subItemsDisplay !== 'flat' ? anchor?.parentRowId : undefined;
   const incoming = groups.length || parentRowId ? added.map((row) => ({
     ...row, cells: { ...row.cells, ...cells }, ...(parentRowId && { parentRowId }),
   })) : added;

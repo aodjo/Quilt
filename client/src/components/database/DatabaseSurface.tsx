@@ -2,6 +2,7 @@ import { lazy, Suspense, useState, useRef, useId, useMemo, type ReactNode, type 
 import { useSearchParams } from 'react-router-dom';
 import type { DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import type { SidebarDocumentTarget } from './useSidebarDocumentImport';
+import { useListSidebarDocumentDrop } from './useListSidebarDocumentDrop';
 import {
   Archive,
   ChevronLeft,
@@ -29,7 +30,7 @@ import type {
 import { createReaderDatabaseDateFilterContext, databaseRowsByArchive, isCompleteDatabaseFilter, rowValue, viewDateProperty, viewProperties, visibleRows } from '../../lib/databaseView';
 import { databaseConditionalColorLookup } from '../../lib/databaseConditionalColor';
 import { propertyTypeIcon } from '../../lib/databaseCells';
-import { databaseGroupLabel, linearDatabaseGroups } from '../../lib/databaseGrouping';
+import { databaseGroupLabel, linearDatabaseGroups, type GroupBucket } from '../../lib/databaseGrouping';
 import { parseDatabaseSnapshot } from '../../lib/databaseSnapshot';
 import {
   subItemDisplay,
@@ -278,6 +279,8 @@ export function DatabaseSurface({
   onUpload,
 }: Props) {
   const { t, locale } = useI18n();
+  const listDocumentDrop = useListSidebarDocumentDrop(databaseId, view.id,
+    view.type === 'list' && !readOnly ? sidebarDocumentTarget : undefined);
   const [limit, setLimit] = useState(100),
     [month, setMonth] = useState(
       () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
@@ -524,7 +527,16 @@ export function DatabaseSurface({
   }
   if (view.type === 'gallery' || view.type === 'list') {
     const cardProperties = properties.filter((property) => property.type !== 'title').slice(0, 3);
-    const listRow = (row: DbRow, drag?: DatabaseCardRowDrag) => {
+    const grouping = linearDatabaseGroups(displayData, view, rows, {
+      summaryRows,
+      rowForGroup: (row) => {
+        const rootId = outline?.entries.get(row.id)?.rootId;
+        return (rootId && outline?.entries.get(rootId)?.row) || row;
+      },
+      label: (property, value, member) => databaseGroupLabel(displayData, property, value, t, locale, member),
+      locale,
+    });
+    const listRow = (row: DbRow, drag?: DatabaseCardRowDrag, bucket?: GroupBucket) => {
       const entry = outline?.entries.get(row.id);
       const name = rowTitle(row);
       return (
@@ -536,6 +548,7 @@ export function DatabaseSurface({
           data-subitem-depth={entry?.depth}
           onContextMenu={discussOnContextMenu}
           {...drag}
+          {...listDocumentDrop.rowProps(row.id, bucket && grouping ? { property: grouping.property, bucket } : undefined)}
         >
           {entry && outline && (
             <SubItemToggle
@@ -565,33 +578,30 @@ export function DatabaseSurface({
       );
     };
     const renderRow = view.type === 'gallery' ? card : listRow;
-    const grouping = linearDatabaseGroups(displayData, view, rows, {
-      summaryRows,
-      rowForGroup: (row) => {
-        const rootId = outline?.entries.get(row.id)?.rootId;
-        return (rootId && outline?.entries.get(rootId)?.row) || row;
-      },
-      label: (property, value, member) => databaseGroupLabel(displayData, property, value, t, locale, member),
-      locale,
-    });
+    const listDropError = view.type === 'list' && listDocumentDrop.error &&
+      <p role="alert" className="qdb-error">{listDocumentDrop.error}</p>;
     if (grouping) {
       return (
-        <DatabaseCardGroups
-          key={`${view.id}:${view.type}:${grouping.property.id}`}
-          layout={view.type}
-          {...grouping}
-          limit={limit}
-          renderRow={renderRow}
-          onLoadMore={loadMore}
-          onAdd={addInGroup}
-          groupValue={(row) => rowValue(data, row, grouping.property)}
-          canDragRow={(row) => !outline?.entries.get(row.id)?.depth}
-          onUpdate={readOnly ? undefined : onUpdateCells}
-        />
+        <>
+          {listDropError}
+          <DatabaseCardGroups
+            key={`${view.id}:${view.type}:${grouping.property.id}`}
+            layout={view.type}
+            {...grouping}
+            limit={limit}
+            renderRow={renderRow}
+            onLoadMore={loadMore}
+            onAdd={addInGroup}
+            groupValue={(row) => rowValue(data, row, grouping.property)}
+            canDragRow={(row) => !outline?.entries.get(row.id)?.depth}
+            onUpdate={readOnly ? undefined : onUpdateCells}
+          />
+        </>
       );
     }
     return (
       <>
+        {listDropError}
         <div className={view.type === 'gallery' ? 'qdb-gallery' : 'qdb-list'}>
           {rows.slice(0, limit).map((row) => renderRow(row))}
         </div>

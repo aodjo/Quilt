@@ -479,6 +479,80 @@ try {
   assert.deepEqual(unassignedData.rows.find(({ id }) => id === unassignedRow?.rowId)?.cells[people.id], []);
   console.log('Verified People group assignments, saved positions, assignment notifications, and unassigned drops after membership changes.');
 
+  stage = 'dropping sidebar documents at grouped list row edges';
+  const listDatabase = await makePage('목록에서 문서를 옮길 데이터베이스', { type: 'database' });
+  const listApi = `/api/database/${listDatabase.id}`;
+  const groupedListId = 'import-grouped-list';
+  const plainListId = 'import-plain-list';
+  const listAnchorId = 'list-anchor-row';
+  const listLastId = 'list-last-row';
+  await request(`${listApi}/mutate`, 'POST', { type: 'property.add', property: status });
+  for (const [id, title] of [[listAnchorId, '목록 기준 행'], [listLastId, '목록 마지막 행']]) {
+    await request(`${listApi}/mutate`, 'POST', { type: 'row.add', row: {
+      id, cells: { title, [status.id]: 'drop-active' }, createdAt: now, updatedAt: now,
+    } });
+  }
+  await request(`${listApi}/mutate`, 'POST', { type: 'view.add', view: {
+    id: groupedListId, name: '그룹 목록', type: 'list', filters: [], sorts: [],
+    groupBy: status.id, groupSettings, rowOrder: [listAnchorId, listLastId],
+  } });
+  await request(`${listApi}/mutate`, 'POST', { type: 'view.add', view: {
+    id: plainListId, name: '일반 목록', type: 'list', filters: [], sorts: [],
+    rowOrder: [listAnchorId, listLastId],
+  } });
+  const listBeforeDoc = await makePage('그룹 목록 행 위에 놓을 문서');
+  const listAfterDoc = await makePage('그룹 목록 행 아래에 놓을 문서');
+  const plainEdgeDoc = await makePage('일반 목록 행 위에 놓을 문서');
+  const listNestedDoc = await makePage('목록 행에 넣을 하위 문서');
+  const listNestedBody = '목록 행에 넣어도 원래 문서 본문이 남습니다';
+  await saveBody(listNestedDoc, listNestedBody);
+  const listRowAt = (id: string) => page.locator(`.qdb-list-row[data-row-id="${id}"]`);
+  const listOrder = (list: Locator) => list.locator('.qdb-list-row').evaluateAll((entries) =>
+    entries.map((entry) => entry.getAttribute('data-row-id')),
+  );
+  const verifyListPlacement = async (document: Page, viewId: string, edge: 'before' | 'after', grouped: boolean) => {
+    const response = await dragDocumentTo(document, listRowAt(listAnchorId), edge);
+    assert.deepEqual(response.request().postDataJSON(), { ids: [document.id], destination: { kind: 'database', databaseId: listDatabase.id },
+      placement: { viewId, position: edge, rowId: listAnchorId,
+        ...(grouped && { group: { propertyId: status.id, key: groupKey('drop-active') } }) } });
+    const imported = ((await response.json()) as LibraryMoveResult).rows?.[0];
+    assert.equal(imported?.pageId, document.id);
+    assert.ok(imported);
+    await listRowAt(imported.rowId).waitFor();
+    return imported.rowId;
+  };
+  await page.goto(`${origin}/${listDatabase.id}?view=${groupedListId}`);
+  const beforeListRow = await verifyListPlacement(listBeforeDoc, groupedListId, 'before', true);
+  const afterListRow = await verifyListPlacement(listAfterDoc, groupedListId, 'after', true);
+  const groupedList = page.locator(`.qdb-card-group[data-group-key='${groupKey('drop-active')}'] .qdb-list`);
+  await page.reload();
+  await listRowAt(afterListRow).waitFor();
+  assert.deepEqual(await listOrder(groupedList), [beforeListRow, listAnchorId, afterListRow, listLastId]);
+  const savedList = await request<DbData>(listApi);
+  for (const id of [beforeListRow, afterListRow])
+    assert.equal(savedList.rows.find((row) => row.id === id)?.cells[status.id], 'drop-active');
+
+  stage = 'dropping beside and onto rows in an ungrouped list';
+  await page.goto(`${origin}/${listDatabase.id}?view=${plainListId}`);
+  const plainListRow = await verifyListPlacement(plainEdgeDoc, plainListId, 'before', false);
+  const plainList = page.locator('.qdb-list');
+  assert.deepEqual((await listOrder(plainList)).slice(0, 3), [plainListRow, listAnchorId, listLastId]);
+  const nestedListMove = await dragDocumentTo(listNestedDoc, listRowAt(listAnchorId));
+  const afterListNesting = await request<DbData>(listApi);
+  const listParentPageId = afterListNesting.rows.find(({ id }) => id === listAnchorId)?.pageId;
+  assert.ok(listParentPageId);
+  assert.deepEqual(nestedListMove.request().postDataJSON(), { ids: [listNestedDoc.id],
+    destination: { kind: 'page', pageId: listParentPageId },
+    rowDestination: { databaseId: listDatabase.id, rowId: listAnchorId } });
+  assert.equal((await readBody(listNestedDoc, listNestedBody)).parentId, listParentPageId);
+  assert.equal(afterListNesting.rows.length, savedList.rows.length + 1);
+  await listRowAt(listAnchorId).getByRole('button', { name: '목록 기준 행', exact: true }).click();
+  const nestedListLink = page.locator('.qdb-row-child-pages').getByRole('link', { name: listNestedDoc.title, exact: true });
+  await nestedListLink.click();
+  await page.waitForURL((url) => url.pathname === `/${listNestedDoc.id}`);
+  await page.getByText(listNestedBody, { exact: true }).waitFor();
+  console.log('Verified list row edges retain placement and grouping, while center drops nest the original document.');
+
   stage = 'dropping a sidebar document between cards in a grouped board';
   const boardId = 'import-board';
   const boardAnchorId = 'original-active';
