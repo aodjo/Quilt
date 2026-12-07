@@ -10,7 +10,7 @@ import type { AccountPageViewMode, PageAnalytics, PageAnalyticsPeriod, PageViewM
   WorkspacePageAnalyticsPolicy } from '../../../worker/src/lib/page-analytics-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
 import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
-import type { LibraryMoveDestination, LibraryMoveRequest, LibraryMoveResult } from '../../../worker/src/lib/library-move-types';
+import type { LibraryMoveDestination, LibraryMoveRequest, LibraryMoveResult, LibraryNestedMoveHistoryRequest, LibraryNestedMoveHistoryResult } from '../../../worker/src/lib/library-move-types';
 import type { WorkspaceCopyRequest, WorkspaceCopyResult } from '../../../worker/src/lib/workspace-copy-types';
 import type { DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../../worker/src/lib/database-row-move-types';
 import type { SidebarChange, SidebarLayout } from '../../../worker/src/lib/sidebar-types';
@@ -885,6 +885,13 @@ export function moveLibraryPages(workspaceId: string, ids: string[], destination
   return request<LibraryMoveResult>(`${BASE}/library/move`, {
     method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
     body: JSON.stringify({ ids, destination, placement, rowDestination }),
+  });
+}
+
+export function applyLibraryNestedMoveHistory(workspaceId: string, transition: LibraryNestedMoveHistoryRequest) {
+  return request<LibraryNestedMoveHistoryResult>(`${BASE}/library/move/nested-history`, {
+    method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
+    body: JSON.stringify(transition),
   });
 }
 

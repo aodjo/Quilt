@@ -12,7 +12,7 @@ import { parseContent } from '../../client/src/lib/editor/serialization';
 import { createWorkspace } from '../../worker/src/db/workspaces';
 import { EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
 import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
-import type { LibraryMoveResult } from '../../worker/src/lib/library-move-types';
+import type { LibraryMoveResult, LibraryNestedMoveHistoryRequest, LibraryNestedMoveHistoryResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
 import type { AppEnv, Page } from '../../worker/src/types';
 import { createHost } from '../src/app';
@@ -855,7 +855,8 @@ try {
   const boardEarlierId = 'board-first-card';
   const boardBetween = await makePage('보드 카드 사이에 놓을 문서');
   const boardInside = await makePage('보드 카드 안으로 옮길 문서');
-  const boardInsideBody = '카드 아래로 옮겨도 유지되는 문서 본문';
+  const boardChild = await makePage('카드로 옮긴 문서의 하위 페이지', { parentId: boardInside.id });
+  let boardInsideBody = '카드 아래로 옮겨도 유지되는 문서 본문';
   await saveBody(boardInside, boardInsideBody);
   await request(`${groupedApi}/mutate`, 'POST', { type: 'row.update', id: boardAnchorId, cells: { [people.id]: ['owner'] } });
   await request(`${groupedApi}/mutate`, 'POST', { type: 'row.add', row: {
@@ -910,6 +911,72 @@ try {
   assert.equal((await readBody(boardInside, boardInsideBody)).parentId, boardParentPageId);
   assert.equal(afterInsideDrop.rows.length, boardData.rows.length);
   assert.deepEqual(await boardOrder(), [boardEarlierId, boardRow.rowId, boardAnchorId]);
+  stage = 'undoing and redoing a nested document move without reverting document edits';
+  const { undoId } = await insideDrop.json() as LibraryMoveResult;
+  assert.ok(undoId);
+  boardInsideBody = '이동 후 수정한 본문도 실행 취소와 다시 실행에 남음';
+  await saveBody(boardInside, boardInsideBody);
+  const nestedHistoryApi = '/api/library/move/nested-history';
+  const nestedHistory = async (direction: 'undo' | 'redo', fromVersion: number) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === nestedHistoryApi && entry.request().method() === 'POST'),
+      page.keyboard.press(direction === 'undo' ? 'ControlOrMeta+z' : 'ControlOrMeta+Shift+z'),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    const command = response.request().postDataJSON() as LibraryNestedMoveHistoryRequest;
+    assert.equal(command.undoId, undoId);
+    assert.equal(command.direction, direction);
+    assert.equal(command.expectedVersion, fromVersion);
+    assert.deepEqual(await response.json(), { movedIds: [boardInside.id], version: fromVersion + 1 });
+    return command;
+  };
+  const undo = await nestedHistory('undo', 0);
+  const sidebarDocument = page.locator(`.sidebar .nav-row-link[href="/${boardInside.id}"]`);
+  await sidebarDocument.waitFor();
+  const restored = await readBody(boardInside, boardInsideBody);
+  assert.equal(restored.parentId, boardInside.parentId);
+  assert.equal(restored.scope, boardInside.scope);
+  assert.equal(restored.order, boardInside.order);
+  assert.equal((await request<Page>(pageApi(boardChild.id))).parentId, boardInside.id);
+
+  // A network retry acknowledges the existing transition without moving the page again.
+  assert.deepEqual(await request<LibraryNestedMoveHistoryResult>(nestedHistoryApi, 'POST', undo),
+    { movedIds: [boardInside.id], version: 1 });
+  database.sqlite.prepare("INSERT INTO workspace_members(workspace_id,user_id,role,joined_at) VALUES (?,?,'member',1)")
+    .run(workspace.id, 'member');
+  try {
+    const unrelatedActor = await member.request.post(`${origin}${nestedHistoryApi}`, {
+      headers: { 'X-Workspace-Id': workspace.id }, data: { ...undo, direction: 'redo', expectedVersion: 1 },
+    });
+    assert.equal(unrelatedActor.status(), 404);
+  } finally {
+    database.sqlite.prepare('DELETE FROM workspace_members WHERE workspace_id=? AND user_id=?').run(workspace.id, 'member');
+  }
+  const reusedRequest = await owner.request.post(`${origin}${nestedHistoryApi}`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { ...undo, direction: 'redo', expectedVersion: 1 },
+  });
+  assert.equal(reusedRequest.status(), 409);
+  const sidebarSibling = await makePage('원래 사이드바 위치에 나중에 들어온 문서');
+  database.sqlite.prepare('UPDATE pages_meta SET sort_order=? WHERE id=?').run(boardInside.order + 1, sidebarSibling.id);
+  const competingRedo = await owner.request.post(`${origin}${nestedHistoryApi}`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { ...undo, direction: 'redo', expectedVersion: 1, requestId: 'competing-redo' },
+  });
+  assert.equal(competingRedo.status(), 409);
+  assert.equal((await readBody(boardInside, boardInsideBody)).parentId, boardInside.parentId);
+  await request('/api/library/trash', 'POST', { ids: [sidebarSibling.id] });
+  await nestedHistory('redo', 1);
+  await sidebarDocument.waitFor({ state: 'hidden' });
+  const staleUndo = await owner.request.post(`${origin}${nestedHistoryApi}`, {
+    headers: { 'X-Workspace-Id': workspace.id }, data: undo,
+  });
+  assert.equal(staleUndo.status(), 409);
+  await page.reload();
+  await boardCard(boardAnchorId).waitFor();
+  assert.equal((await readBody(boardInside, boardInsideBody)).parentId, boardParentPageId);
+  assert.equal((await request<Page>(pageApi(boardChild.id))).parentId, boardInside.id);
+  assert.equal((await request<DbData>(groupedApi)).rows.length, boardData.rows.length);
   const wrongParentCard = await owner.request.post(`${origin}/api/library/move`, {
     headers: { 'X-Workspace-Id': workspace.id },
     data: { ids: [staleRelationDocument.id], destination: { kind: 'page', pageId: boardParentPageId },
@@ -1007,6 +1074,43 @@ try {
     await rowVisitor.close();
   }
   console.log('Verified full-page rows retain their original body, open moved children, and keep private child links off anonymous live links.');
+
+  stage = 'restoring the original private subtree from a team database card';
+  const privateParent = await makePage('하위 문서의 원래 개인 위치');
+  const privateDocument = await makePage('팀 카드로 옮긴 개인 하위 문서', { parentId: privateParent.id });
+  const privateChild = await makePage('팀 카드로 함께 옮긴 자손', { parentId: privateDocument.id });
+  const teamId = workspace.defaultTeamId!;
+  const teamDatabase = await makePage('팀 카드 이동 검증', { type: 'database', scope: 'team', teamId });
+  const teamDatabaseApi = `/api/database/${teamDatabase.id}`;
+  const teamRowId = 'team-card';
+  await request(`${teamDatabaseApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: teamRowId, cells: { title: '팀 카드' }, createdAt: now, updatedAt: now,
+  } });
+  const { pageId: teamCardPageId } = await request<{ pageId: string }>(`${teamDatabaseApi}/row/${teamRowId}/page`);
+  const { undoId: teamMove } = await request<LibraryMoveResult>('/api/library/move', 'POST', {
+    ids: [privateDocument.id], destination: { kind: 'page', pageId: teamCardPageId },
+    rowDestination: { databaseId: teamDatabase.id, rowId: teamRowId },
+  });
+  assert.ok(teamMove);
+  assert.equal((await request<Page>(pageApi(privateChild.id))).teamId, teamId);
+  const teamUndo = { undoId: teamMove, direction: 'undo', expectedVersion: 0, requestId: 'private-subtree-undo' };
+  await request(`${pageApi(privateChild.id)}/sharing`, 'PUT', { access: 'workspace', permission: 'view' });
+  const changedSharingUndo = await owner.request.post(`${origin}${nestedHistoryApi}`, {
+    headers: { 'X-Workspace-Id': workspace.id }, data: teamUndo,
+  });
+  assert.equal(changedSharingUndo.status(), 409);
+  assert.equal((await request<Page>(pageApi(privateDocument.id))).parentId, teamCardPageId);
+  database.sqlite.prepare('DELETE FROM page_access_settings WHERE page_id=?').run(privateChild.id);
+  assert.deepEqual(await request<LibraryNestedMoveHistoryResult>(nestedHistoryApi, 'POST', teamUndo),
+    { movedIds: [privateDocument.id], version: 1 });
+  const originalPrivate = await request<Page>(pageApi(privateDocument.id));
+  assert.equal(originalPrivate.parentId, privateParent.id);
+  assert.equal(originalPrivate.scope, 'personal');
+  const originalPrivateChild = await request<Page>(pageApi(privateChild.id));
+  assert.equal(originalPrivateChild.parentId, privateDocument.id);
+  assert.equal(originalPrivateChild.teamId, null);
+  assert.equal(originalPrivateChild.scope, 'personal');
+  console.log('Verified nested document history protects scope changes and preserves edits and descendants across undo and redo.');
 
   assert.deepEqual(runtimeErrors, []);
 

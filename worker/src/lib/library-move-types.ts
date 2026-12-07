@@ -30,6 +30,19 @@ export interface LibraryMovedRow {
 
 export interface LibraryMoveResult {
   movedIds: string[];
+  undoId?: string;
   /** Canonical row placements for a database destination, including an already-committed retry. */
   rows?: LibraryMovedRow[];
+}
+
+export interface LibraryNestedMoveHistoryRequest {
+  undoId: string;
+  direction: 'undo' | 'redo';
+  expectedVersion: number;
+  requestId: string;
+}
+
+export interface LibraryNestedMoveHistoryResult {
+  movedIds: string[];
+  version: number;
 }

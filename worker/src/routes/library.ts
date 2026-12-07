@@ -4,6 +4,7 @@ import { addLibraryFavorites, parseLibraryPreferences, patchLibraryPreferences, 
 import { LibraryMoveError, moveLibraryPages, parseLibraryMove } from '../db/library-move';
 import { copyWorkspacePages, parseWorkspaceCopy, WorkspaceCopyError } from '../db/workspace-copy';
 import type { AppEnv } from '../types';
+import { applyLibraryNestedMoveHistory } from '../db/library-nested-move-history';
 import { changeLibraryPageIcons, LibraryPageActionError, restoreLibraryTrash, trashLibraryPages } from '../db/library-page-actions';
 import { MAX_LIBRARY_ACTION_PAGES } from '../lib/library-types';
 
@@ -121,6 +122,21 @@ libraryRouter.post('/move', async (c) => {
       case 'databaseCapacity': return c.json({ error: t('api.libraryMoveDatabaseCapacity'), code: error.code }, 409);
     }
   }
+});
+
+
+libraryRouter.post('/move/nested-history', async (c) => {
+  const t = c.get('t');
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  const { undoId, direction, expectedVersion, requestId } = body ?? {};
+  if (!isPageId(undoId) || !isPageId(requestId) || (direction !== 'undo' && direction !== 'redo') ||
+      typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0)
+    return c.json({ error: t('api.invalidLibraryMove') }, 400);
+  const result = await applyLibraryNestedMoveHistory(c.env.DB, c.get('workspaceId')!, c.get('userId'),
+    { undoId, direction, expectedVersion, requestId });
+  if (result === 'notFound') return c.json({ error: t('errors.notFound') }, 404);
+  if (result === 'changed') return c.json({ error: t('api.libraryNestedMoveChanged') }, 409);
+  return c.json(result);
 });
 
 

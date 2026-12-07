@@ -22,6 +22,7 @@ import {
 } from './library-database-placement';
 import { databaseGroupingPeople, unavailableDatabasePeople } from './database-people';
 import { recordPersonAssignments } from './inbox';
+import { recordLibraryNestedMove } from './library-nested-move-history';
 
 type MoveFault = 'forbidden' | 'notFound' | 'destinationUnavailable' | 'invalidTree' | 'protected' | 'ownership' | 'databaseChanged' | 'databaseCapacity';
 interface MovePlan { fault: MoveFault | null; movedIds: string }
@@ -569,10 +570,13 @@ export async function moveLibraryPages(
   const plan = db.prepare(`${moveQuery}
     SELECT fault,(SELECT json_group_array(id) FROM (SELECT id FROM root_moves ORDER BY position)) AS movedIds FROM decision`)
     .bind(...parameters);
-  const statements = [plan, ...moveStatements(db, parameters)];
+  const undoId = row && ids.length === 1 ? crypto.randomUUID() : undefined;
+  const statements = [plan];
+  if (undoId) statements.push(recordLibraryNestedMove(db, moveQuery, parameters, undoId));
+  statements.push(...moveStatements(db, parameters));
   if (destination.kind === 'private') statements.push(...privatizeMovedPages(db, actorId, workspaceId, items));
-  const [result] = await db.batch<MovePlan>(statements);
+  const [result, receipt] = await db.batch<MovePlan & { id?: string }>(statements);
   const move = result?.results[0];
   if (!move || move.fault) throw new LibraryMoveError(move?.fault ?? 'invalidTree');
-  return { movedIds: JSON.parse(move.movedIds) as string[] };
+  return { movedIds: JSON.parse(move.movedIds) as string[], ...(undoId && receipt?.results[0]?.id === undoId && { undoId }) };
 }

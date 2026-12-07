@@ -5,7 +5,8 @@ import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
 import { notifyDatabaseRowPlacement } from '../../lib/databaseRowPlacement';
 import { useOptionalWorkspaces } from '../../workspaces';
-import { useDatabaseActionHistory } from './useDatabaseActionHistory';
+import type { DatabaseHistoryDirection } from '../../lib/databaseActionHistory';
+import { useDatabaseActionHistory, useDatabaseHistoryScope } from './useDatabaseActionHistory';
 
 export interface SidebarDocumentTarget {
   linked?: true;
@@ -19,6 +20,7 @@ export function useSidebarDocumentImport(databaseId: string | undefined, viewId:
   const { refreshPages } = useAppContext();
   const { t } = useI18n();
   const history = useDatabaseActionHistory();
+  const historyScope = useDatabaseHistoryScope();
   const inFlight = useRef(false);
   const scope = `${workspace?.id}:${databaseId}:${viewId}`;
   const [failure, setFailure] = useState<{ scope: string; message: string }>();
@@ -44,6 +46,25 @@ export function useSidebarDocumentImport(databaseId: string | undefined, viewId:
         history.trackWrite(write);
         const result = await write;
         if (api.getWorkspaceId() !== workspace.id) return;
+        if ('insideRowId' in position && result.undoId) {
+          const undoId = result.undoId;
+          let version = 0;
+          let pending: { direction: DatabaseHistoryDirection; requestId: string } | undefined;
+          history.record(historyScope, {
+            id: undoId,
+            canApply: () => api.getWorkspaceId() === workspace.id,
+            apply: async (direction) => {
+              if (pending?.direction !== direction) pending = { direction, requestId: crypto.randomUUID() };
+              const transition = await api.applyLibraryNestedMoveHistory(workspace.id,
+                { undoId, direction, expectedVersion: version, requestId: pending.requestId });
+              version = transition.version;
+              pending = undefined;
+              if (api.getWorkspaceId() !== workspace.id) return;
+              notifyDatabaseRowPlacement(workspace.id, [databaseId]);
+              void refreshPages().catch(() => undefined);
+            },
+          });
+        }
         notifyDatabaseRowPlacement(workspace.id, [databaseId]);
         void refreshPages().catch(() => undefined);
         return result;
