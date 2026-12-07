@@ -10,7 +10,7 @@ import { Hono } from 'hono';
 import { chromium, type Locator } from 'playwright';
 import { parseContent } from '../../client/src/lib/editor/serialization';
 import { createWorkspace } from '../../worker/src/db/workspaces';
-import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
+import type { DbData, DbMutation, DbProperty } from '../../worker/src/lib/database-types';
 import type { DatabaseRowMovePropertyLoss, DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../worker/src/lib/database-row-move-types';
 import type { LibraryMoveDestination } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
@@ -1313,6 +1313,103 @@ try {
   await verifyFilteredMove(true);
   assert.deepEqual(transfers.slice(titleFilterTransferCount), [transferApi, transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
   console.log('Verified inline Title contains transfers preserve matching titles, append the exact needle when needed, and rewind titles, placement, and identity with Undo/Redo.');
+
+  stage = 'moving a row into a Status-grouped inline table without adopting the hovered group';
+  const groupedInlineHost = await makePage('상태 그룹으로 옮기는 인라인 표 문서');
+  const groupedInlineTarget = await makePage('상태 그룹을 가진 받는 데이터 소스', { type: 'database' });
+  const groupedInverse = await pair(groupedInlineTarget, '상태 그룹 이동 뒤 연결');
+  const groupedStatus = (id: string) => ({
+    id, name: '이동 상태', type: 'status', options: [
+      { id: `${id}-ready`, name: '시작 전', color: 'gray', statusCategory: 'todo' },
+      { id: `${id}-active`, name: '진행 중', color: 'blue', statusCategory: 'inProgress' },
+      { id: `${id}-done`, name: '완료', color: 'green', statusCategory: 'complete' },
+    ],
+  } satisfies DbProperty);
+  const groupedSourceStatus = groupedStatus('grouped-source-status');
+  const groupedTargetStatus = groupedStatus('grouped-target-status');
+  const [originalStatus] = groupedSourceStatus.options;
+  const [retainedStatus, hoveredStatus] = groupedTargetStatus.options;
+  await mutate(relationSource, { type: 'property.add', property: groupedSourceStatus });
+  await mutate(groupedInlineTarget, { type: 'property.add', property: groupedTargetStatus });
+  const groupedMovingId = 'inline-grouped-moving';
+  const groupedMovingTitle = '시작 전 상태를 유지하는 항목';
+  const groupedMovingBody = '상태 그룹 사이에서 옮겨도 유지되는 본문';
+  const groupedReadyId = 'inline-grouped-ready';
+  const groupedAnchorId = 'inline-grouped-anchor';
+  const groupedTailId = 'inline-grouped-tail';
+  await mutate(relationSource, { type: 'row.add', row: {
+    id: groupedMovingId, cells: { title: groupedMovingTitle, [groupedSourceStatus.id]: originalStatus.id, paired: ['relation-peer'] },
+    createdAt: now, updatedAt: now,
+  } });
+  for (const [id, title, option] of [
+    [groupedReadyId, '시작 전 기존 행', retainedStatus],
+    [groupedAnchorId, '진행 중 기준 행', hoveredStatus],
+    [groupedTailId, '진행 중 다음 행', hoveredStatus],
+  ] as const) await mutate(groupedInlineTarget, { type: 'row.add', row: {
+    id, cells: { title, [groupedTargetStatus.id]: option.id }, createdAt: now, updatedAt: now,
+  } });
+  const { pageId: groupedMovingPageId } = await request<{ pageId: string }>(`${databaseApi(relationSource)}/row/${groupedMovingId}/page`);
+  await saveBody(groupedMovingPageId, groupedMovingBody);
+  const groupedSenderLink = await createInlineTable(groupedInlineHost, relationSource, '원래 상태가 있는 표');
+  const groupedReceiverLink = await createInlineTable(groupedInlineHost, groupedInlineTarget, '상태 그룹으로 받는 표', {
+    groupBy: groupedTargetStatus.id, groupSettings: { propertyId: groupedTargetStatus.id, mode: 'exact', hideEmpty: false },
+    rowOrder: [groupedReadyId, groupedAnchorId, groupedTailId],
+  });
+  const groupedSavedView = await inlineView(groupedReceiverLink);
+  const groupedInlineUrl = `${origin}/${groupedInlineHost.id}`;
+  const bucketKey = (optionId: string) => `value:${JSON.stringify(optionId)}`;
+  const targetBucket = (optionId: string) => inlineTable(groupedReceiverLink).locator(`tbody[data-group-key='${bucketKey(optionId)}']`);
+  const bucketRowIds = (optionId: string) => targetBucket(optionId).locator('tr[data-row-id]').evaluateAll((rows) =>
+    rows.map((entry) => entry.getAttribute('data-row-id')));
+  await page.goto(groupedInlineUrl);
+  await targetBucket(hoveredStatus.id).locator(`tr[data-row-id="${groupedAnchorId}"]`).waitFor();
+  const groupedTransferCount = transfers.length;
+  const groupedGrip = localRow(groupedSenderLink, groupedMovingId).locator('[data-table-row-action-trigger]');
+  const groupedEdge = await edgeOf(groupedReceiverLink, groupedAnchorId);
+  const groupedDrop = await transfer(transferApi, () => groupedGrip.dragTo(groupedEdge.receiver, { targetPosition: groupedEdge.targetPosition }));
+  assert.deepEqual(groupedDrop.request().postDataJSON(), {
+    rowIds: [groupedMovingId], destination: { kind: 'database', databaseId: groupedInlineTarget.id },
+    placement: { viewId: groupedReceiverLink, linked: true, rowId: groupedAnchorId, position: 'after',
+      group: { propertyId: groupedTargetStatus.id, key: bucketKey(hoveredStatus.id) } },
+  });
+  const groupedReceipt = await groupedDrop.json() as DatabaseRowMoveResult;
+  assert.deepEqual(groupedReceipt.rows, [{ sourceRowId: groupedMovingId, rowId: groupedMovingId, pageId: groupedMovingPageId }]);
+  assert.ok(groupedReceipt.undoId);
+
+  const verifyGroupedMove = async (moved: boolean) => {
+    await localRow(moved ? groupedReceiverLink : groupedSenderLink, groupedMovingId).getByText(groupedMovingTitle, { exact: true }).waitFor();
+    await localRow(moved ? groupedSenderLink : groupedReceiverLink, groupedMovingId).waitFor({ state: 'detached' });
+    assert.deepEqual(await bucketRowIds(hoveredStatus.id), [groupedAnchorId, groupedTailId]);
+    assert.deepEqual(new Set(await bucketRowIds(retainedStatus.id)), new Set(moved ? [groupedReadyId, groupedMovingId] : [groupedReadyId]));
+    const [rowData, receiverView, peer, rowPage] = await Promise.all([
+      readDb(moved ? groupedInlineTarget : relationSource), inlineView(groupedReceiverLink), readDb(relationPeer),
+      readBody(groupedMovingPageId, groupedMovingBody),
+    ]);
+    const transferred = rowData.rows.find(({ id }) => id === groupedMovingId);
+    assert.equal(transferred?.pageId, groupedMovingPageId);
+    assert.equal(transferred?.cells[moved ? groupedTargetStatus.id : groupedSourceStatus.id], moved ? retainedStatus.id : originalStatus.id);
+    assert.deepEqual(transferred?.cells.paired, ['relation-peer']);
+    assert.equal(rowPage.parentId, moved ? groupedInlineTarget.id : relationSource.id);
+    assert.deepEqual(peer.rows[0]?.cells[sourceInverse] ?? [], moved ? [] : [groupedMovingId]);
+    assert.deepEqual(peer.rows[0]?.cells[groupedInverse] ?? [], moved ? [groupedMovingId] : []);
+    assert.equal(receiverView.groupBy, groupedSavedView.groupBy);
+    assert.deepEqual(receiverView.groupSettings, groupedSavedView.groupSettings);
+    assert.equal(page.url(), groupedInlineUrl);
+  };
+  await verifyGroupedMove(true);
+  const groupHistoryCell = localRow(groupedSenderLink, inlineSourceNeighbor).locator('td[data-property-id="title"]');
+  const groupUndoResponse = await transfer(`${transferApi}/undo`, () => groupHistoryCell.press('ControlOrMeta+z'));
+  assert.deepEqual(groupUndoResponse.request().postDataJSON(), { undoId: groupedReceipt.undoId });
+  const groupUndo = await groupUndoResponse.json() as DatabaseRowMoveUndoResult;
+  assert.ok(groupUndo.redoId);
+  await verifyGroupedMove(false);
+  const groupRedoResponse = await transfer(`${transferApi}/redo`, () => groupHistoryCell.press('ControlOrMeta+Shift+z'));
+  assert.deepEqual(groupRedoResponse.request().postDataJSON(), { redoId: groupUndo.redoId });
+  await verifyGroupedMove(true);
+  await page.reload();
+  await verifyGroupedMove(true);
+  assert.deepEqual(transfers.slice(groupedTransferCount), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
+  console.log('Verified a cross-source Status-group edge preserves the moved row status, identity, body and backlinks through Undo/Redo and reload.');
 
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
