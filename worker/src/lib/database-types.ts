@@ -865,7 +865,7 @@ export type DbMutation =
   | { type: 'view.conditionalColor'; id: string; operation: DbConditionalColorOperation }
   | ({ type: 'view.row.move'; id: string; beforeId: string | null; historyId?: string } &
       ({ rowId: string; rowIds?: never } | { rowId?: never; rowIds: string[] }))
-  | { type: 'view.row.order'; id: string; rowOrder: string[]; expectedSorts: DbSort[]; historyId?: string }
+  | { type: 'view.row.order'; id: string; rowOrder: string[]; expectedSorts: DbSort[]; expectedRevision?: number; historyId?: string }
   | DbTableRowGroupMove
   | DbTableRowParentMove
   | DbBoardRowMove

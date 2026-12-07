@@ -3719,6 +3719,8 @@ export function applyDatabaseMutation(
     case 'view.row.order': {
       const target = findView(action.id);
       if (target.type !== 'table') fail('Table view required');
+      if (action.expectedRevision !== undefined && data.revision !== action.expectedRevision)
+        throw new DatabaseTableRowGroupMoveConflictError('The database changed. Refresh before reordering rows.');
       if (JSON.stringify(action.expectedSorts) !== JSON.stringify(target.sorts))
         throw new DatabaseTableRowGroupMoveConflictError('The view sort changed. Refresh before reordering rows.');
       const order = normalizeBulkDatabaseRowIds(action.rowOrder);
