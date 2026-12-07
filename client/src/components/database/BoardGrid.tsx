@@ -9,7 +9,7 @@ import type {
   DbView,
 } from '../../../../worker/src/lib/database-types';
 import { EMPTY_CHART_GROUP } from '../../../../worker/src/lib/database-chart';
-import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-grouping';
+import { canImportIntoDatabaseGroup, isDateRangeRollup } from '../../../../worker/src/lib/database-grouping';
 import { databaseStatusValue } from '../../../../worker/src/lib/database-status';
 import { SIDEBAR_DOCUMENT_DRAG } from '../../lib/databaseRowSidebarDrag';
 import { useI18n } from '../../i18n';
@@ -110,7 +110,7 @@ export function BoardGrid({
       : valueText(data, property, value) || t('dbx.noGroup');
   const buildBuckets = (property: DbProperty, settings?: DbGroupSettings) =>
     groupBuckets(data, rows, property, settings, {
-      label: (value, member) => member.bucket
+      label: (value, member) => member.bucket || (value === null && isDateRangeRollup(property))
         ? databaseGroupLabel(data, property, value, t, locale, member)
         : groupName(property, value),
       includeEmptyValues: true,

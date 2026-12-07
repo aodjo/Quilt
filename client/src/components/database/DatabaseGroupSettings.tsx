@@ -11,6 +11,7 @@ import {
   DEFAULT_DATABASE_GROUP_RANGE,
   isDatabaseGroupRange,
   isDatabaseGroupTimeZone,
+  isDateRangeRollup,
 } from '../../../../worker/src/lib/database-grouping';
 import { useI18n } from '../../i18n';
 import {
@@ -51,8 +52,10 @@ function GroupAxis({
   const config = subgroup ? view.subGroupSettings : view.groupSettings;
   const settings = config && config.propertyId === property?.id ? config : undefined;
   const sort = settings?.sort ?? defaultSort;
-  const modes = property ? databaseGroupModes(property) : [];
   const mode = settings?.mode ?? 'exact';
+  const dateRange = isDateRangeRollup(property);
+  const modes = property ? databaseGroupModes(property)
+    .filter((entry) => !dateRange || entry !== 'exact' || mode === 'exact') : [];
   const range = settings?.range ?? DEFAULT_DATABASE_GROUP_RANGE;
   const invalidRange = mode === 'numberRange' && !isDatabaseGroupRange(range);
   const properties = data.schema.properties.filter(
@@ -125,7 +128,7 @@ function GroupAxis({
   const key = (normal: string, sub: string) => t(`dbx.group.${subgroup ? sub : normal}`);
   const propertyLabel = key('property', 'subProperty');
   const sortLabel = key('sort', 'subSort');
-  const modeLabel = key('mode', 'subMode');
+  const modeLabel = dateRange ? t('dbx.group.dateBy') : key('mode', 'subMode');
   return (
     <fieldset className="qdb-group-settings" data-group-axis={axis} disabled={readOnly}>
       <legend>{key('settings', 'subSettings')}</legend>
@@ -157,6 +160,7 @@ function GroupAxis({
               {modeLabel}
               <select
                 data-group-field="mode"
+                aria-label={modeLabel}
                 value={mode}
                 onChange={(event) => changeMode(event.currentTarget.value as DbGroupMode)}
               >
@@ -167,7 +171,9 @@ function GroupAxis({
                         ? 'dbx.group.mode.statusOption'
                         : entry === 'exact' && property.type === 'number'
                           ? 'dbx.group.mode.unique'
-                          : `dbx.group.mode.${entry}`,
+                          : entry === 'relative' && dateRange
+                            ? 'dbx.group.relativeDate'
+                            : `dbx.group.mode.${entry}`,
                     )}
                   </option>
                 ))}
@@ -201,8 +207,8 @@ function GroupAxis({
               }
             >
               <option value="manual">{t('dbx.group.manual')}</option>
-              <option value="asc">{t('dbx.ascending')}</option>
-              <option value="desc">{t('dbx.descending')}</option>
+              <option value="asc">{t(dateRange ? 'dbx.group.oldestFirst' : 'dbx.ascending')}</option>
+              <option value="desc">{t(dateRange ? 'dbx.group.newestFirst' : 'dbx.descending')}</option>
             </select>
           </label>
           <label className="qdb-group-checkbox">

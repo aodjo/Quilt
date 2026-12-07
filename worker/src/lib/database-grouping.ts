@@ -5,6 +5,7 @@ import {
   databaseGroupMode,
   databaseTransformedGroupKey,
   databaseTransformedGroupMember,
+  isDateRangeRollup,
   type DatabaseGroupMember,
 } from './database-group-buckets';
 
@@ -16,6 +17,7 @@ export {
   databaseGroupToday,
   isDatabaseGroupRange,
   isDatabaseGroupTimeZone,
+  isDateRangeRollup,
   type DatabaseGroupBucket,
 } from './database-group-buckets';
 
@@ -53,7 +55,7 @@ export function databaseGroupMultiMode(
 }
 
 export function isBoardGroupProperty(property: DbProperty) {
-  return boardProperties.includes(property.type);
+  return boardProperties.includes(property.type) || isDateRangeRollup(property);
 }
 
 export function getGroupProperty(

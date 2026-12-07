@@ -48,7 +48,12 @@ export interface DatabaseGroupMember {
   bucket?: DatabaseGroupBucket;
 }
 
+export function isDateRangeRollup(property?: DbProperty): boolean {
+  return property?.type === 'rollup' && property.rollup?.aggregation === 'date_range';
+}
+
 export function databaseGroupModes(property: DbProperty): DbGroupMode[] {
+  if (isDateRangeRollup(property)) return ['relative', ...calendarModes, 'exact'];
   const modes: DbGroupMode[] = ['exact'];
   if (initialTypes.includes(property.type)) modes.push('initial');
   if (DATABASE_DATE_TYPES.some((type) => type === property.type)) modes.push(...calendarModes, 'relative');
@@ -178,9 +183,12 @@ export function databaseGroupToday(now: Date, timeZone?: string): string {
   return dayString(todayInZone(now, timeZone));
 }
 
-function calendarBounds(date: Date, mode: CalendarMode): [Date, Date] {
+function calendarBounds(property: DbProperty, date: Date, mode: CalendarMode): [Date, Date] {
   const start = new Date(date.getTime());
-  if (mode === 'week') start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
+  if (mode === 'week') {
+    const weekStartsOn = isDateRangeRollup(property) ? 0 : 1;
+    start.setUTCDate(start.getUTCDate() - (start.getUTCDay() - weekStartsOn + 7) % 7);
+  }
   if (mode === 'month') start.setUTCDate(1);
   if (mode === 'year') start.setUTCMonth(0, 1);
   const end = new Date(start.getTime());
@@ -208,7 +216,7 @@ function dateGroup(
   zone?: string,
 ): DatabaseGroupMember {
   const calendar = mode === 'relative' ? 'month' : mode;
-  const [unclippedStart, unclippedEnd] = calendarBounds(date, calendar);
+  const [unclippedStart, unclippedEnd] = calendarBounds(property, date, calendar);
   let start = unclippedStart;
   let end = unclippedEnd;
   if (mode === 'relative') {
@@ -315,7 +323,7 @@ export function databaseTransformedGroupKey(
     if (extra !== undefined || !calendarMode(mode) ||
         !day || !/^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}$/.test(day)) return undefined;
     const date = new Date(`${day}T00:00:00Z`);
-    if (!Number.isFinite(date.getTime()) || dayString(calendarBounds(date, mode)[0]) !== day) return undefined;
+    if (!Number.isFinite(date.getTime()) || dayString(calendarBounds(property, date, mode)[0]) !== day) return undefined;
     return { modes: mode === 'month' ? ['month', 'relative'] : [mode] };
   }
   try {

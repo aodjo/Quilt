@@ -129,6 +129,8 @@ export function linkedViewForCurrentSchema(view: DbView, data: DbData): DbView {
     groupBy: present(view.groupBy),
     subGroupBy: present(view.subGroupBy),
   };
+  if (view.type === 'board' && grouping.groupBy && getGroupProperty(data, grouping)?.id !== grouping.groupBy)
+    grouping.groupBy = undefined;
   if (!getGroupProperty(data, grouping, 'subgroup')) grouping.subGroupBy = undefined;
   const groupSettings = (settings: DbGroupSettings | null | undefined, axis: GroupAxis) => {
     const property = getGroupProperty(data, grouping, axis);

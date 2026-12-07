@@ -12,7 +12,9 @@ import { chartValueKey, EMPTY_CHART_GROUP } from '../../worker/src/lib/database-
 import {
   databaseGroupMultiMode,
   databaseFixedGroupMembers,
+  databaseGroupKeyStatus,
   databaseGroupMembers,
+  databaseGroupModes,
   databaseGroupToday,
   getGroupProperty,
   isDatabaseGroupRange,
@@ -269,6 +271,55 @@ test('initial grouping groups Unicode prefixes and keeps synthetic targets read-
     assert.deepEqual(group(value), { key: 'initial:other', value: null, bucket: { kind: 'otherInitial' } });
   assert.equal(group('').key, EMPTY_CHART_GROUP);
   assert.equal(group(null).key, EMPTY_CHART_GROUP);
+});
+
+test('date-range rollups group by their start while exact groups remain readable', () => {
+  const rollup = {
+    id: 'duration', name: 'Duration', type: 'rollup',
+    rollup: { relationPropertyId: 'related', propertyId: 'day', aggregation: 'date_range' },
+  } satisfies DbProperty;
+  const data = applyDatabaseMutation(fixture(), { type: 'property.add', property: rollup });
+  const raw = '2026-12-07T08:15:00+09:00/2027-01-10';
+  const now = new Date('2026-12-06T16:00:00Z');
+  assert.deepEqual(databaseGroupModes(rollup), ['relative', 'day', 'week', 'month', 'year', 'exact']);
+  const settings: DbGroupSettings = {
+    propertyId: rollup.id, mode: 'relative', sort: 'desc', timeZone: 'Asia/Seoul', hidden: ['relative:today'],
+  };
+  const grouped = applyDatabaseMutation(data, { type: 'view.update', id: 'table',
+    patch: { groupBy: rollup.id, groupSettings: settings } });
+  assert.deepEqual(grouped.views[0].groupSettings, settings);
+  assert.equal(databaseGroupMembers(rollup, raw, 'combined', undefined, settings, now)[0].key, 'relative:today');
+  assert.equal(databaseGroupMembers(rollup, raw, 'combined', undefined, { ...settings, mode: 'day' }, now)[0].key,
+    'date:day:2026-12-07');
+  const weekly: DbGroupSettings = { ...settings, mode: 'week', hidden: ['date:week:2026-12-06'] };
+  assert.equal(databaseGroupMembers(rollup, raw, undefined, undefined, weekly, now)[0].key,
+    'date:week:2026-12-06');
+  assert.equal(databaseGroupKeyStatus(rollup, 'date:week:2026-12-06', undefined, weekly), 'valid');
+  const board = applyDatabaseMutation(grouped, { type: 'view.update', id: 'board',
+    patch: { groupBy: rollup.id, groupSettings: weekly } });
+  assert.equal(getGroupProperty(board, board.views[1])?.id, rollup.id);
+  assert.deepEqual(board.views[1].groupSettings, weekly);
+  assert.equal(databaseGroupMembers(rollup, raw, 'combined', undefined, { ...settings, mode: 'exact' }, now)[0].key,
+    chartValueKey(raw));
+  const legacySettings = { propertyId: rollup.id, mode: 'exact', sort: 'manual', order: [chartValueKey(raw)] } as const;
+  const legacy = applyDatabaseMutation(data, { type: 'view.update', id: 'table',
+    patch: { groupBy: rollup.id, groupSettings: { ...legacySettings, order: [...legacySettings.order] } } });
+  assert.deepEqual(legacy.views[0].groupSettings, legacySettings);
+  const changed = applyDatabaseMutation(board, { type: 'property.update', id: rollup.id,
+    patch: { rollup: { ...rollup.rollup, aggregation: 'latest_date' } } });
+  assert.equal(changed.views[0].groupBy, rollup.id);
+  assert.equal(changed.views[1].groupBy, undefined);
+  assert.equal(changed.views[1].groupSettings, undefined);
+  assert.deepEqual(changed.views[0].groupSettings, { propertyId: rollup.id, sort: 'desc' });
+  const linkedTable = linkedViewForCurrentSchema(grouped.views[0], changed);
+  assert.deepEqual(linkedTable.groupSettings, { propertyId: rollup.id, sort: 'desc', hidden: [] });
+  const linkedBoard = linkedViewForCurrentSchema(board.views[1], changed);
+  assert.equal(linkedBoard.groupBy, undefined);
+  assert.equal(linkedBoard.groupSettings, undefined);
+  const renamedBoard = validateLinkedDatabaseView({ ...linkedBoard, name: 'Renamed' }, changed, linkedBoard);
+  assert.equal(getGroupProperty(changed, renamedBoard)?.id, 'state');
+  assert.equal(renamedBoard.groupSettings, undefined);
+  assert.deepEqual(databaseGroupModes(changed.schema.properties.find(({ id }) => id === rollup.id)!), ['exact']);
 });
 
 test('date grouping uses calendar boundaries and a configured relative time zone', () => {

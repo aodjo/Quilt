@@ -2686,6 +2686,93 @@ try {
   }
   console.log('Verified native, linked, and published duration cells and Calendar card duration properties.');
 
+  stage = 'grouping Date range rollups by their start in native and linked tables';
+  await page.clock.setFixedTime(formulaCalendarClock);
+  const relativeRollupToday = page.locator('.qdb-table tbody[data-group-key="relative:today"]');
+  const relativeRollupLastWeek = page.locator('.qdb-table tbody[data-group-key="relative:last7Days"]');
+  const groupByRollup = async () => {
+    await page.getByRole('button', { name: `${rangeRollupName} 속성 편집`, exact: true }).click();
+    await page.locator('.qdb-column-menu:popover-open').getByRole('button', { name: '그룹화', exact: true }).click();
+    await relativeRollupToday.locator(`[data-row-id="${timedDurationId}"]`).waitFor();
+    await relativeRollupLastWeek.locator(`[data-row-id="${formulaCalendarRowId}"]`).waitFor();
+    assert.equal(await relativeRollupToday.locator('.qdb-group-row button > span').innerText(), '오늘');
+    const groupOrder = await page.locator('.qdb-table tbody[data-group-key]').evaluateAll((groups) =>
+      groups.map((group) => group.getAttribute('data-group-key')));
+    assert.ok(groupOrder.indexOf('relative:last7Days') < groupOrder.indexOf('relative:today'));
+  };
+  await page.goto(`${origin}/${formulaCalendar.id}?view=${durationData.defaultViewId}`);
+  await groupByRollup();
+  const groupedDurationView = (await request<DbData>(formulaCalendarApi)).views.find(({ id }) => id === durationData.defaultViewId);
+  assert.equal(groupedDurationView?.groupBy, rangeRollupId);
+  assert.deepEqual(groupedDurationView?.groupSettings, {
+    propertyId: rangeRollupId, mode: 'relative', sort: 'asc', timeZone: 'Asia/Seoul',
+  });
+  await page.reload();
+  await relativeRollupToday.locator(`[data-row-id="${timedDurationId}"]`).waitFor();
+
+  await page.getByRole('button', { name: '보기 설정', exact: true }).click();
+  await unitDialog.getByRole('button', { name: '그룹', exact: true }).click();
+  const dateBy = unitDialog.getByRole('combobox', { name: '날짜 기준', exact: true });
+  await dateBy.waitFor();
+  assert.deepEqual(await dateBy.locator('option').allTextContents(), ['상대 날짜', '일', '주', '월', '연도']);
+  assert.equal(await unitDialog.getByRole('combobox', { name: '그룹 순서', exact: true })
+    .locator('option:checked').innerText(), '오래된 순');
+  await dateBy.selectOption('day');
+  await unitDialog.getByRole('button', { name: '저장', exact: true }).click();
+  await unitDialog.waitFor({ state: 'hidden' });
+  const decemberThird = page.locator('.qdb-table tbody[data-group-key="date:day:2026-12-03"]');
+  await decemberThird.locator(`[data-row-id="${formulaCalendarRowId}"]`).waitFor();
+
+  await page.goto(`${origin}/${linkHost.id}?view=${formulaLinkId}`);
+  await groupByRollup();
+  const groupedDurationLink = (await request<{ data: DbData }>(formulaLinkApi)).data.views[0];
+  assert.equal(groupedDurationLink.groupBy, rangeRollupId);
+  assert.equal(groupedDurationLink.groupSettings?.mode, 'relative');
+  await page.reload();
+  await relativeRollupToday.locator(`[data-row-id="${timedDurationId}"]`).waitFor();
+  assert.equal((await request<DbData>(formulaCalendarApi)).views.find(({ id }) => id === durationData.defaultViewId)?.groupSettings?.mode, 'day');
+  const rollupBoardId = 'date-rollup-board';
+  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.add',
+    view: { id: rollupBoardId, name: '기간 롤업 보드', type: 'board' } });
+  await page.goto(`${origin}/${formulaCalendar.id}?view=${rollupBoardId}`);
+  const openBoardGrouping = async () => {
+    await page.getByRole('button', { name: '보기 설정', exact: true }).click();
+    await unitDialog.getByRole('button', { name: '그룹', exact: true }).click();
+  };
+  const saveBoardGrouping = async () => {
+    await unitDialog.getByRole('button', { name: '저장', exact: true }).click();
+    await unitDialog.waitFor({ state: 'hidden' });
+  };
+  await openBoardGrouping();
+  await unitDialog.getByRole('combobox', { name: '그룹 기준 속성', exact: true }).selectOption(rangeRollupId);
+  await saveBoardGrouping();
+  const boardToday = page.locator('.qdb-board-cell[data-group-key="relative:today"]');
+  const timedRollupCard = boardToday.locator(`.qdb-card[data-row-id="${timedDurationId}"]`);
+  await timedRollupCard.waitFor();
+  const beforeRollupDrag = await request<DbData>(formulaCalendarApi);
+  assert.equal(beforeRollupDrag.views.find(({ id }) => id === rollupBoardId)?.groupSettings?.sort, 'asc');
+  const boardPast = page.locator('.qdb-board-cell[data-group-key="relative:last7Days"]');
+  await timedRollupCard.dragTo(boardPast.locator(`.qdb-card[data-row-id="${formulaCalendarRowId}"]`));
+  assert.equal((await request<DbData>(formulaCalendarApi)).revision, beforeRollupDrag.revision);
+  const sameGroupCard = boardToday.locator(`.qdb-card[data-row-id="${roundedDownDurationId}"]`);
+  const [reorderRollupResponse] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${formulaCalendarApi}/mutate`
+      && entry.request().postDataJSON()?.type === 'view.row.move'),
+    sameGroupCard.dragTo(timedRollupCard, { targetPosition: { x: 24, y: 2 } }),
+  ]);
+  assert.ok(reorderRollupResponse.ok(), await reorderRollupResponse.text());
+  const rollupBoardOrder = ((await reorderRollupResponse.json()) as DbData).views.find(({ id }) => id === rollupBoardId)?.rowOrder;
+  assert.ok(rollupBoardOrder && rollupBoardOrder.indexOf(roundedDownDurationId) < rollupBoardOrder.indexOf(timedDurationId));
+  await openBoardGrouping();
+  await unitDialog.getByRole('combobox', { name: '날짜 기준', exact: true }).selectOption('week');
+  await saveBoardGrouping();
+  const decemberWeek = page.locator('.qdb-board-cell[data-group-key="date:week:2026-12-06"]');
+  await decemberWeek.locator(`.qdb-card[data-row-id="${timedDurationId}"]`).waitFor();
+  assert.match((await decemberWeek.getAttribute('aria-label')) ?? '', /2026년 12월 6일\s*~\s*12일/);
+  await page.locator('.qdb-board-cell[aria-label="기간 롤업 없음"]').waitFor();
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified Date range rollups group by the original start in native/linked tables and read-only date groups in Board.');
+
   stage = 'creating a calendar event from the date header action';
   await page.goto(nativeCalendarUrl);
   const creationDay = page.locator('.qdb-day[data-calendar-date]:not(.muted)').first();

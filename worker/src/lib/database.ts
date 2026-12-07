@@ -125,6 +125,7 @@ import {
   isBoardGroupProperty,
   isDatabaseGroupRange,
   isDatabaseGroupTimeZone,
+  isDateRangeRollup,
   projectDatabaseGroupSettings,
   supportsDatabaseGrouping,
 } from './database-grouping';
@@ -2485,6 +2486,26 @@ function applyPropertyChange(data: DbData, old: DbProperty, next: DbProperty, fo
       if (view.groupSettings?.propertyId === old.id) delete view.groupSettings;
       if (view.subGroupSettings?.propertyId === old.id) delete view.subGroupSettings;
       if (view.subGroupBy === old.id && !isBoardGroupProperty(next)) delete view.subGroupBy;
+    } else if (isDateRangeRollup(old) && !isDateRangeRollup(next)) {
+      if (view.type === 'board') {
+        if (view.groupBy === old.id) {
+          delete view.groupBy;
+          delete view.groupSettings;
+        }
+        if (view.subGroupBy === old.id) {
+          delete view.subGroupBy;
+          delete view.subGroupSettings;
+        }
+      }
+      const settings = view.groupSettings;
+      if (settings?.propertyId === old.id) {
+        if (settings.mode && settings.mode !== 'exact') {
+          delete settings.mode;
+          delete settings.order;
+          delete settings.hidden;
+        }
+        delete settings.timeZone;
+      }
     }
     if (!view.chart) continue;
     if (view.chart.categoryProperty === old.id && !chartPropertyAllowed(next, 'category'))
