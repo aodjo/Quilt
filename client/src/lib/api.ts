@@ -1506,10 +1506,10 @@ export function databaseRowPage(id: string, rowId: string, workspaceId?: string 
 }
 
 export function moveDatabaseRows(id: string, rowIds: string[], destination: LibraryMoveDestination,
-  workspaceId: string, confirmation?: string) {
+  workspaceId: string, confirmation?: string, insertAtStart?: true) {
   return request<DatabaseRowMoveResult>(`${BASE}/database/${encodeURIComponent(id)}/rows/move`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspaceId },
-    body: JSON.stringify({ rowIds, destination, confirmation }),
+    body: JSON.stringify({ rowIds, destination, confirmation, insertAtStart }),
   });
 }
 

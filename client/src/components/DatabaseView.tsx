@@ -94,6 +94,7 @@ import { PropertyEditor } from './database/PropertyEditor';
 import { PropertyTypePicker } from './database/PropertyTypePicker';
 import { RowDetail } from './database/RowDetail';
 import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type DatabaseRowMoveItem } from './database/DatabaseRowMoveDialog';
+import type { DatabaseRowSidebarTarget } from '../lib/databaseRowSidebarDrag';
 import { RowLayoutDialog } from './database/RowLayoutDialog';
 import { PublicRowLayoutView } from './database/PublicRowLayoutView';
 import { PropertyCommentDialog, RowDiscussionDialog } from './database/RowComments';
@@ -305,7 +306,7 @@ function DatabasePanel({
   const [showRowLayout, setShowRowLayout] = useState(false);
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [rowOpenError, setRowOpenError] = useState('');
-  const [rowMove, setRowMove] = useState<{ items: DatabaseRowMoveItem[]; opened: boolean }>();
+  const [rowMove, setRowMove] = useState<{ items: DatabaseRowMoveItem[]; opened: boolean; target?: DatabaseRowSidebarTarget }>();
   const [discussion, setDiscussion] = useState<{ rowId: string; propertyId?: string; childId: string; viewId: string }>();
   const openingDiscussion = useRef<symbol | undefined>(undefined);
   const navigatingRow = useRef(false);
@@ -1099,9 +1100,9 @@ function DatabasePanel({
   const canMove = canEdit && !readOnly && !publicLink && !archivedOnly && !!actorId && !!workspace &&
     workspace.role !== 'guest' && view?.type !== 'chart';
   const canMoveItem = (item: DbRow) => canMove && canMoveDatabaseRow(item, context.pages, pageId, permission);
-  const openRowMove = (items: DbRow[], opened = false) => {
+  const openRowMove = (items: DbRow[], target?: DatabaseRowSidebarTarget, opened = false) => {
     if (!items.length || !items.every(canMoveItem)) return;
-    setRowMove({ opened, items: items.map((item) => databaseRowMoveItem(item, context.pages, pageId)) });
+    setRowMove((current) => current ?? { opened, target, items: items.map((item) => databaseRowMoveItem(item, context.pages, pageId)) });
   };
   const completeRowMove = (result: api.DatabaseRowMoveResult) => {
     const openMoved = rowMove?.opened && result.rows.find(({ sourceRowId }) => sourceRowId === rowId);
@@ -1887,7 +1888,7 @@ function DatabasePanel({
             canConfigure && view.type !== 'chart' ? () => mutate({ type: 'database.rowLayout.reset' }) : undefined
           }
           onOpenRelatedRow={showRow}
-          onMove={canMoveItem(row) ? () => openRowMove([row], true) : undefined}
+          onMove={canMoveItem(row) ? () => openRowMove([row], undefined, true) : undefined}
           onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
           onAddSubItem={canEdit && data.subItemsEnabled ? addSubItem : undefined}
           onSetParent={canEdit && data.subItemsEnabled ? setParent : undefined}
@@ -1898,7 +1899,7 @@ function DatabasePanel({
           onOpenPage={(childId) => void navigateToRow(childId)}
         />
       )}
-      {rowMove && <DatabaseRowMoveDialog databaseId={pageId} items={rowMove.items}
+      {rowMove && <DatabaseRowMoveDialog databaseId={pageId} items={rowMove.items} sidebarTarget={rowMove.target}
         beforeMove={async () => (await (flushRow.current?.() ?? true)) && !pending.current.length && !failed.current.length}
         onClose={() => setRowMove(undefined)} onMoved={completeRowMove} />}
       {activeDiscussion && commentRow && commentProperty && supportsPropertyComments(commentProperty, 'table') && (

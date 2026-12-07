@@ -710,6 +710,80 @@ try {
   await page.goto(`${origin}/${keyboardPageId}`);
   await document.getByText(keyboardBody, { exact: true }).waitFor();
 
+  stage = 'dragging selected rows onto a sidebar database without opening the destination picker';
+  const sidebarSource = await makePage('사이드바 드래그 원본', { type: 'database' });
+  const sidebarTarget = await makePage('사이드바 드래그 데이터베이스', { type: 'database' });
+  const sidebarFolder = await makePage('사이드바 드래그 문서');
+  const sidebarFirst = 'sidebar-first', sidebarSecond = 'sidebar-second', sidebarDoc = 'sidebar-doc';
+  const sidebarExisting = 'sidebar-existing', sidebarExistingLast = 'sidebar-existing-last';
+  const sidebarProperty = { id: 'sidebar-note', name: '이동 메모', type: 'text' } as const;
+  await mutate(sidebarSource, { type: 'property.add', property: sidebarProperty });
+  await mutate(sidebarTarget, { type: 'property.add', property: sidebarProperty });
+  for (const [id, title] of [[sidebarFirst, '먼저 선택'], [sidebarSecond, '다음 선택'], [sidebarDoc, '문서로 이동']]) {
+    await mutate(sidebarSource, { type: 'row.add', row: { id, cells: { title, [sidebarProperty.id]: '이동할 값' },
+      createdAt: now, updatedAt: now } });
+  }
+  for (const id of [sidebarExisting, sidebarExistingLast]) {
+    await mutate(sidebarTarget, { type: 'row.add', row: { id, cells: { title: id }, createdAt: now, updatedAt: now } });
+  }
+  const targetViewId = (await readDb(sidebarTarget)).views[0].id;
+  await mutate(sidebarTarget, { type: 'view.row.order', id: targetViewId, rowOrder: [sidebarExistingLast, sidebarExisting], expectedSorts: [] });
+  const firstSidebarPage = await request<{ pageId: string }>(`${databaseApi(sidebarSource)}/row/${sidebarFirst}/page`);
+  const sidebarDocPage = await request<{ pageId: string }>(`${databaseApi(sidebarSource)}/row/${sidebarDoc}/page`);
+  await saveBody(firstSidebarPage.pageId, '드래그 후에도 같은 페이지의 본문');
+  await saveBody(sidebarDocPage.pageId, '문서로 이동한 뒤에도 같은 본문');
+  const dragToSidebar = async (rowId: string, destination: Page) => {
+    const nav = page.locator(`.sidebar .nav-row-link[href="/${destination.id}"]`);
+    await row(rowId).hover();
+    const handle = row(rowId).locator('[data-table-row-action-trigger]');
+    return (await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${databaseApi(sidebarSource)}/rows/move`),
+      handle.dragTo(nav),
+    ]))[0];
+  };
+  await page.goto(`${origin}/${sidebarSource.id}`);
+  await row(sidebarFirst).locator('[data-select-table-row]').check();
+  await row(sidebarSecond).locator('[data-select-table-row]').check();
+  const sidebarBatch = await dragToSidebar(sidebarFirst, sidebarTarget);
+  assert.ok(sidebarBatch.ok(), await sidebarBatch.text());
+  assert.deepEqual(sidebarBatch.request().postDataJSON(), {
+    rowIds: [sidebarFirst, sidebarSecond], destination: { kind: 'database', databaseId: sidebarTarget.id }, insertAtStart: true,
+  });
+  const sidebarMoved = await sidebarBatch.json() as DatabaseRowMoveResult;
+  await row(sidebarFirst).waitFor({ state: 'detached' });
+  assert.equal(await search.count(), 0);
+  assert.equal(sidebarMoved.rows[0].pageId, firstSidebarPage.pageId);
+  assert.equal((await readBody(firstSidebarPage.pageId, '드래그 후에도 같은 페이지의 본문')).parentId, sidebarTarget.id);
+  const assertSidebarTargetOrder = async () => {
+    const incoming = await readDb(sidebarTarget);
+    assert.deepEqual(incoming.rows.map(({ id }) => id), [sidebarSecond, sidebarFirst, sidebarExisting, sidebarExistingLast]);
+    assert.deepEqual(incoming.views[0].rowOrder, [sidebarSecond, sidebarFirst, sidebarExistingLast, sidebarExisting]);
+    assert.equal(incoming.rows[0].cells[sidebarProperty.id], '이동할 값');
+  };
+  await assertSidebarTargetOrder();
+  const sidebarUndo = await request<DatabaseRowMoveUndoResult>(`${databaseApi(sidebarSource)}/rows/move/undo`,
+    'POST', { undoId: sidebarMoved.undoId });
+  assert.ok(sidebarUndo.redoId);
+  assert.deepEqual((await readDb(sidebarTarget)).views[0].rowOrder, [sidebarExistingLast, sidebarExisting]);
+  await request<DatabaseRowMoveResult>(`${databaseApi(sidebarSource)}/rows/move/redo`, 'POST', { redoId: sidebarUndo.redoId });
+  await assertSidebarTargetOrder();
+
+  stage = 'confirming property loss before dropping a row onto a sidebar document';
+  await page.reload();
+  const sidebarWarning = await dragToSidebar(sidebarDoc, sidebarFolder);
+  assert.equal(sidebarWarning.status(), 409);
+  const sidebarLoss = await sidebarWarning.json() as DatabaseRowMovePropertyLoss;
+  assert.deepEqual(sidebarLoss.properties, [sidebarProperty.name]);
+  await page.locator('[data-row-move-confirmation]').waitFor();
+  assert.match(await page.locator('[data-row-move-confirmation]').innerText(), /이동 메모/);
+  assert.equal(await search.count(), 0);
+  assert.equal((await request<Page>(pageApi(sidebarDocPage.pageId))).parentId, sidebarSource.id);
+  const sidebarDocMove = await applyMove(sidebarSource, [sidebarDoc], { kind: 'page', pageId: sidebarFolder.id }, sidebarLoss.confirmation);
+  assert.ok(sidebarDocMove.ok(), await sidebarDocMove.text());
+  assert.equal((await readBody(sidebarDocPage.pageId, '문서로 이동한 뒤에도 같은 본문')).parentId, sidebarFolder.id);
+  await row(sidebarDoc).waitFor({ state: 'detached' });
+  console.log('Verified sidebar database drops, batch ordering with Undo/Redo, and document drops with a direct loss confirmation.');
+
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
 } catch (error) {

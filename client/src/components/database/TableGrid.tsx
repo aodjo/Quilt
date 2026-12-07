@@ -15,6 +15,7 @@ import { MAX_LIBRARY_MOVE_PAGES } from '../../../../worker/src/lib/library-move-
 import { canCommentOnProperty, supportsPropertyComments } from '../../../../worker/src/lib/database-property-comments';
 import { aggregate, rowValue, seedNewTablePasteRow, valueText } from '../../lib/databaseView';
 import { readTableClipboard, writeTableClipboard } from '../../lib/databaseTableClipboard';
+import { startDatabaseRowSidebarDrag, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import {
   databaseGroupLabel,
   databaseGroupMultiMode,
@@ -56,7 +57,6 @@ export interface TableRowDragHandle {
 export type TableRowGroupChange = Pick<DbTableRowGroupMove, 'propertyId' | 'updates'>;
 export type TableRowParentMove = Pick<DbTableRowParentMove, 'rowIds' | 'parentRowId' | 'beforeId'>;
 export type ReorderTableRow = (rowIds: string[], beforeId: string | null, clearSorts: boolean, groupChange?: TableRowGroupChange) => Promise<unknown>;
-const TABLE_ROW_DRAG = 'application/x-quilt-table-row';
 
 interface Props {
   databaseId?: string;
@@ -85,7 +85,7 @@ interface Props {
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
   onRunButton?: RunDatabaseRowButton;
   onBulkMutate?: (action: DbBulkRowMutation) => Promise<DbData>;
-  onMoveRows?: (rows: DbRow[]) => void;
+  onMoveRows?: (rows: DbRow[], target?: DatabaseRowSidebarTarget) => void;
   canMoveRow?: (row: DbRow) => boolean;
   onRevealPasteRows?: (ids: string[], appended: number) => void;
   onAdd?: (cells?: Record<string, DbValue>, parentRowId?: string) => Promise<DbRow | undefined>;
@@ -309,6 +309,7 @@ export function TableGrid({
   }>();
   const draggingRow = useRef<{ scope: string; key: string; keys: string[]; selected: boolean }>(null);
   const dismissRowDragPreview = useRef<() => void>(undefined);
+  const dismissSidebarDrag = useRef<() => void>(undefined);
   const rowDragEscape = useRef<AbortController>(undefined);
   const [rowDrop, setRowDrop] = useState<
     { kind: 'row'; key: string; side: RowDropSide } | { kind: 'group' | 'sub-item'; key: string }
@@ -388,6 +389,7 @@ export function TableGrid({
   const reorderScope = JSON.stringify([rowSelectionScope, view.sorts, confirmReorderSorts]);
   useEffect(() => () => {
     dismissRowDragPreview.current?.();
+    dismissSidebarDrag.current?.();
     rowDragEscape.current?.abort();
   }, [reorderScope]);
   const selection = useTableRowSelection(rowSelectionScope, canBulkMutate, selectionCandidates, placements);
@@ -458,6 +460,8 @@ export function TableGrid({
     draggingRow.current = null;
     dismissRowDragPreview.current?.();
     dismissRowDragPreview.current = undefined;
+    dismissSidebarDrag.current?.();
+    dismissSidebarDrag.current = undefined;
     setRowDrop(undefined);
   };
   const finishRowDrag = (event: DragEvent<HTMLButtonElement>) => {
@@ -641,6 +645,18 @@ export function TableGrid({
       draggingRow.current = { scope: reorderScope, key: source.key, keys: [...movingKeys], selected };
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData(TABLE_ROW_DRAG, source.key);
+      dismissSidebarDrag.current?.();
+      dismissSidebarDrag.current = undefined;
+      if (databaseId && onMoveRows && canMoveRow && movingKeys.size <= MAX_LIBRARY_MOVE_PAGES) {
+        const rows = placements.filter(({ key }) => movingKeys.has(key)).map(({ row }) => row);
+        if (rows.every(canMoveRow)) dismissSidebarDrag.current = startDatabaseRowSidebarDrag({
+          handle: event.currentTarget,
+          key: source.key,
+          sourceId: databaseId,
+          pageIds: new Set(rows.flatMap(({ pageId }) => pageId ?? [])),
+          moveTo: (target) => onMoveRows(rows, target),
+        });
+      }
       const handleRow = event.currentTarget.closest<HTMLTableRowElement>('tr[data-row-id]');
       if (handleRow) {
         const previewRows = selected ? placements.flatMap(({ key }) => {

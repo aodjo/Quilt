@@ -29,6 +29,7 @@ import type { ChangeOptionColor } from './CellValue';
 import { databaseButtonDestination, type RunDatabaseRowButton } from './DatabaseButtonCell';
 import { databaseButtonNavigationOptions } from './DatabaseButtonConfirmation';
 import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type DatabaseRowMoveItem } from './DatabaseRowMoveDialog';
+import type { DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
 import { useDatabaseHistoryShortcuts } from './useDatabaseHistoryShortcuts';
 import { ColumnQuickSettings } from './ColumnQuickSettings';
@@ -122,7 +123,7 @@ export function LinkedDatabaseBlock({
   const [propertyEditor, setPropertyEditor] = useState<{ property?: DbProperty; initial?: DbProperty; placement?: PropertyPlacement }>();
   const [propertyToDelete, setPropertyToDelete] = useState<DbProperty>();
   const [hierarchyRowId, setHierarchyRowId] = useState<string>();
-  const [rowMove, setRowMove] = useState<{ sourceId: string; items: DatabaseRowMoveItem[] }>();
+  const [rowMove, setRowMove] = useState<{ sourceId: string; items: DatabaseRowMoveItem[]; target?: DatabaseRowSidebarTarget }>();
   const [peek, setPeek] = useState<{ sourceId: string; row: DbRow; mode: 'side' | 'center'; expectedRevision?: number }>();
   const flushRow = useRef<(() => Promise<boolean>) | null>(null);
   const openingRow = useRef(false);
@@ -333,9 +334,11 @@ export function LinkedDatabaseBlock({
   };
   const canMove = canEdit && !!actorId && !!workspace && workspace.role !== 'guest' && selectedView.type !== 'chart';
   const canMoveItem = (item: DbRow) => canMove && canMoveDatabaseRow(item, context.pages, loadedSourceId, data.permission);
-  const openRowMove = (items: DbRow[]) => {
+  const openRowMove = (items: DbRow[], target?: DatabaseRowSidebarTarget) => {
     if (!items.length || !items.every(canMoveItem)) return;
-    setRowMove({ sourceId: loadedSourceId, items: items.map((item) => databaseRowMoveItem(item, context.pages, loadedSourceId)) });
+    setRowMove((current) => current ?? {
+      sourceId: loadedSourceId, target, items: items.map((item) => databaseRowMoveItem(item, context.pages, loadedSourceId)),
+    });
   };
   const changed = !!draft && (JSON.stringify(selectedView.filters) !== JSON.stringify(sharedView.filters) ||
     JSON.stringify(selectedView.sorts) !== JSON.stringify(sharedView.sorts));
@@ -681,6 +684,7 @@ export function LinkedDatabaseBlock({
         onOpenPage={(pageId) => void openFullRow(pageId)}
       />}
       {rowMove && rowMove.sourceId === loadedSourceId && <DatabaseRowMoveDialog databaseId={loadedSourceId} items={rowMove.items}
+        sidebarTarget={rowMove.target}
         beforeMove={async () => !history.busy && (await (flushRow.current?.() ?? true))}
         onClose={() => setRowMove(undefined)} onMoved={() => {
           if (currentRow && rowMove.items.some(({ rowId }) => rowId === currentRow.id)) setPeek(undefined);

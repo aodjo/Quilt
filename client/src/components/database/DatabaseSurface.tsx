@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState, useRef, useId, useMemo, type ReactNode, type RefObject } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import type { DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import {
   Archive,
   ChevronLeft,
@@ -91,7 +92,7 @@ interface Props {
   onRunButton?: RunDatabaseRowButton;
   onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
   onBulkMutate?: (action: DbBulkRowMutation) => Promise<DbData>;
-  onMoveRows?: (items: DbRow[]) => void;
+  onMoveRows?: (items: DbRow[], target?: DatabaseRowSidebarTarget) => void;
   canMoveRow?: (row: DbRow) => boolean;
   onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
   onTimelineTableVisibility?: (visible: boolean) => void;

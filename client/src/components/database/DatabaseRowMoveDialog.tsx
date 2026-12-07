@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { DatabaseRowMovePropertyLoss } from '../../../../worker/src/lib/database-row-move-types';
 import type { LibraryMoveDestination } from '../../../../worker/src/lib/library-move-types';
 import { useI18n } from '../../i18n';
 import * as api from '../../lib/api';
 import { useWorkspaces } from '../../workspaces';
-import { PageMoveDialog } from '../PageMoveDialog';
+import { LibraryActionDialog, PageMoveDialog } from '../PageMoveDialog';
+import type { DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import { useWorkspaceCopyCompletion } from '../WorkspaceCopyCompletion';
 import { useDatabaseRowMoveNotice } from './DatabaseRowMoveNotice';
 import { useDatabaseActionHistory } from './useDatabaseActionHistory';
@@ -34,13 +35,14 @@ function moveLoss(cause: unknown): DatabaseRowMovePropertyLoss | undefined {
   if (details.properties.length || structure?.hierarchy || structure?.dependencies) return details as DatabaseRowMovePropertyLoss;
 }
 
-export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, onMoved, openCopyOf }: {
+export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, onMoved, openCopyOf, sidebarTarget }: {
   databaseId: string;
   items: DatabaseRowMoveItem[];
   beforeMove: () => boolean | Promise<boolean>;
   onClose: () => void;
   onMoved: (result: api.DatabaseRowMoveResult) => void;
   openCopyOf?: string;
+  sidebarTarget?: DatabaseRowSidebarTarget;
 }) {
   const { t, locale } = useI18n();
   const { active: workspace } = useWorkspaces();
@@ -49,6 +51,7 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
   const completeWorkspaceCopy = useWorkspaceCopyCompletion();
   const [workspaceId] = useState(api.getWorkspaceId);
   const submitting = useRef(false);
+  const startedSidebarMove = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [loss, setLoss] = useState<{ destination: LibraryMoveDestination; result: DatabaseRowMovePropertyLoss }>();
@@ -66,7 +69,8 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
       const rowIds = items.map(({ rowId, pageId }) => rowId ?? source?.rows.find((row) => row.pageId === pageId)?.id);
       if (!rowIds.every((id): id is string => !!id)) throw new Error(t('dbx.row.moveChanged'));
       const confirmation = loss && JSON.stringify(loss.destination) === JSON.stringify(destination) ? loss.result.confirmation : undefined;
-      const write = api.moveDatabaseRows(databaseId, rowIds, destination, workspace.id, confirmation);
+      const insertAtStart = sidebarTarget && destination.kind === 'database' ? true : undefined;
+      const write = api.moveDatabaseRows(databaseId, rowIds, destination, workspace.id, confirmation, insertAtStart);
       history.trackWrite(write);
       result = await write;
     } catch (cause) {
@@ -85,6 +89,12 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
       onMoved(result);
     }
   };
+  const moveFromSidebar = useEffectEvent(() => {
+    if (!sidebarTarget || startedSidebarMove.current) return;
+    startedSidebarMove.current = true;
+    void move(sidebarTarget.destination);
+  });
+  useEffect(() => { moveFromSidebar(); }, [sidebarTarget]);
 
   const warning = loss?.result;
   const message = warning ? [
@@ -101,6 +111,19 @@ export function DatabaseRowMoveDialog({ databaseId, items, beforeMove, onClose, 
   const canCopy = !!sourceRows || (items.length > 0 && items.every(({ pageId }) => !!pageId));
   const openCopiedSource = sourceRows ? items.find(({ pageId }) => pageId && pageId === openCopyOf)?.rowId : openCopyOf;
 
+  if (sidebarTarget) {
+    if (!warning && !error) return null;
+    return <LibraryActionDialog title={t('library.move')} busy={busy} onClose={onClose}>
+      <p className="library-action-detail">{sidebarTarget.title}</p>
+      {warning && <p className="library-feedback" role="alert" data-row-move-confirmation="">{message}</p>}
+      {error && <p className="library-feedback" role="alert">{error}</p>}
+      <div className="modal-actions">
+        <button type="button" autoFocus className="modal-btn" disabled={busy} onClick={onClose}>{t('common.cancel')}</button>
+        <button type="button" className="modal-btn primary" data-library-bulk-confirm="" disabled={busy}
+          onClick={() => void move(sidebarTarget.destination)}>{t('library.move')}</button>
+      </div>
+    </LibraryActionDialog>;
+  }
   return <PageMoveDialog selected={items.map(({ pageId, ownerId }) => ({
     id: pageId ?? '', parentId: databaseId, ownerId, type: 'doc',
   }))} busy={busy} error={error} sourceDatabaseId={databaseId}
