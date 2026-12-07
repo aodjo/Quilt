@@ -5,7 +5,7 @@ import { linkedViewForCurrentSchema } from '../lib/database-linked';
 import type { DatabaseRowViewPlacement } from '../lib/database-row-move-types';
 import { databaseRowTransferGroup } from '../lib/database-row-transfer-group';
 import { databaseRowTransferTitleFilter, databaseRowTransferTitleMatches } from '../lib/database-row-transfer-title';
-import type { DbData, DbRow, DbView } from '../lib/database-types';
+import type { DbData, DbRow, DbValue, DbView } from '../lib/database-types';
 import type { DatabaseSnapshot } from './database-row-move';
 import { rowMoveRawFingerprint } from './database-row-move-undo-receipt';
 import {
@@ -69,12 +69,15 @@ async function readPlacement(
   if (!saved || saved.id !== request.viewId || saved.type !== 'table') return;
   const view = linked ? linkedViewForCurrentSchema(saved, target.data) : saved;
   const requestedGroup = 'rowId' in request ? request.group : undefined;
+  let selectedGroup: { propertyId: string; value: DbValue } | undefined;
   if (view.groupBy || requestedGroup) {
     const property = databaseRowTransferGroup(target.data, view);
     if (!row || !requestedGroup || property?.id !== requestedGroup.propertyId ||
-      view.groupSettings?.hidden?.includes(requestedGroup.key) ||
-      !databaseGroupMembers(property, databaseRowValue(target.data, row, property))
-        .some(({ key }) => key === requestedGroup.key)) return;
+      view.groupSettings?.hidden?.includes(requestedGroup.key)) return;
+    const member = databaseGroupMembers(property, databaseRowValue(target.data, row, property))
+      .find(({ key }) => key === requestedGroup.key);
+    if (!member) return;
+    if (property.type === 'select') selectedGroup = { propertyId: property.id, value: member.value };
   }
   const titleContains = databaseRowTransferTitleFilter(target.data, view);
   const requestedTitleContains = 'rowId' in request ? request.titleContains : undefined;
@@ -93,7 +96,7 @@ async function readPlacement(
     .bind(...(anchorValues && page ? [...anchorValues, page.createdAt, ...(titleContains ? [page.title] : [])] : []),
       ...(linkedGuard?.values ?? []))] : [];
 
-  return { anchor, linked, linkedHost, preconditions, saved, view, titleContains, titlePropertyId, requestedGroup };
+  return { anchor, linked, linkedHost, preconditions, saved, view, titleContains, titlePropertyId, requestedGroup, selectedGroup };
 }
 
 function placementWrite(
@@ -132,10 +135,10 @@ export async function planDatabaseRowViewPlacement(
   if (placement.position === 'last' && target.data.rows.length) return;
   const current = await readPlacement(db, context, placement, expected);
   if (!current) return;
-  const { view, saved, linked, linkedHost, anchor, titleContains, titlePropertyId, requestedGroup } = current;
+  const { view, saved, linked, linkedHost, anchor, titleContains, titlePropertyId, requestedGroup, selectedGroup } = current;
   // Descendants that come along with a row have no independently targeted drop.
   if (titleContains && added.some(({ parentRowId }) => parentRowId)) return;
-  const incoming = titleContains && titlePropertyId ? added.map((row) => {
+  let incoming = titleContains && titlePropertyId ? added.map((row) => {
     const title = String(row.cells[titlePropertyId] ?? '');
     if (databaseRowTransferTitleMatches(title, titleContains)) return row;
     return { ...row, cells: { ...row.cells, [titlePropertyId]: title + titleContains } };
@@ -144,7 +147,11 @@ export async function planDatabaseRowViewPlacement(
     const title = String(row.cells[titlePropertyId] ?? '');
     return title.length > 1000 || !databaseRowTransferTitleMatches(title, titleContains);
   })) return;
-  // The drop targets a position in the view without rewriting the transferred group value.
+  if (selectedGroup) {
+    const { propertyId, value } = selectedGroup;
+    incoming = incoming.map((row) => row.parentRowId ? row : { ...row, cells: { ...row.cells, [propertyId]: value } });
+  }
+  // The target view supplies order. Status rows keep their mapped status.
   const result = requestedGroup && 'rowId' in placement
     ? planLibraryDatabasePlacement(data, incoming, { ...placement, group: undefined },
       { ...view, groupBy: undefined, groupSettings: undefined }, stamp, new Map())
@@ -156,7 +163,10 @@ export async function planDatabaseRowViewPlacement(
     appliedOrderFingerprint: await rowMoveRawFingerprint(JSON.stringify(result.view.rowOrder)),
   };
   const confirmationKey = [anchor, linkedHost, linked && await rowMoveRawFingerprint(linked.viewJson)];
-  return { ...placementWrite(db, target, { ...data, rows }, current, result.view.rowOrder), added: incoming, snapshot, confirmationKey, titleContains };
+  return {
+    ...placementWrite(db, target, { ...data, rows }, current, result.view.rowOrder),
+    added: incoming, snapshot, confirmationKey, titleContains, reassignedSelectProperty: selectedGroup?.propertyId,
+  };
 }
 
 export async function undoDatabaseRowViewPlacement(
