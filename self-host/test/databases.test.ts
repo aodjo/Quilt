@@ -6053,6 +6053,68 @@ test('Status-grouped table edges keep the mapped status and require a current gr
   }
 });
 
+test('Select-group drops assign the target option without discarding unrelated property warnings', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Select assignment receiver');
+    const endpoint = `/api/database/${target.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const select = (id: string, option: { id: string; name: string; color: 'orange' | 'green' }): DbMutation => ({
+      type: 'property.add', property: { id, name: 'Choice', type: 'select', options: [option] },
+    });
+    // The duplicate display name should not hide the second property's loss.
+    for (const propertyId of ['group-choice', 'independent-choice']) {
+      await f.mutate(select(propertyId, { id: 'source-orange', name: 'Orange', color: 'orange' }));
+      await save(select(propertyId, { id: 'target-green', name: 'Green', color: 'green' }));
+    }
+    await f.addRow('just-choice', 'Group option only', { 'group-choice': 'source-orange' });
+    await f.addRow('two-choices', 'An independent choice as well', {
+      'group-choice': 'source-orange', 'independent-choice': 'source-orange',
+    });
+    const stamp = new Date().toISOString();
+    await save({ type: 'row.add', row: {
+      id: 'green-anchor', cells: { title: 'Green anchor', 'group-choice': 'target-green' }, createdAt: stamp, updatedAt: stamp,
+    } });
+    const viewId = (await read()).views[0]!.id;
+    await save({ type: 'view.update', id: viewId, patch: { groupBy: 'group-choice' } });
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const args = {
+      rowIds: ['just-choice'], destination: { kind: 'database', databaseId: target.id },
+      placement: {
+        viewId, rowId: 'green-anchor', position: 'after', group: { propertyId: 'group-choice', key: chartValueKey('target-green') },
+      },
+    };
+    const moved = await move(args);
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const { rows: [arrival], undoId } = await moved.json() as { rows: Array<{ rowId: string; pageId: string }>; undoId: string };
+    assert.ok(arrival && undoId);
+    assert.equal((await read()).rows.find(({ id }) => id === arrival.rowId)?.cells['group-choice'], 'target-green');
+    const other = await move({ ...args, rowIds: ['two-choices'] });
+    assert.equal(other.status, 409, await other.clone().text());
+    const loss = await other.json() as { code: string; properties: string[] };
+    assert.equal(loss.code, 'propertyLoss');
+    assert.deepEqual(loss.properties, ['Choice']);
+    assert.deepEqual((await f.get()).rows.map(({ id }) => id), ['two-choices']);
+    const undone = await move({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const restored = (await f.get()).rows.find(({ id }) => id === 'just-choice');
+    assert.equal(restored?.cells['group-choice'], 'source-orange');
+    assert.equal(restored?.pageId, arrival.pageId);
+    const { redoId } = await undone.json() as { redoId: string };
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.deepEqual((await read()).views[0]?.rowOrder, ['green-anchor', arrival.rowId]);
+    assert.equal((await read()).rows.find(({ id }) => id === arrival.rowId)?.cells['group-choice'], 'target-green');
+  } finally {
+    await f.close();
+  }
+});
+
 test('relation picker creation checks both ACLs and rolls back stale targets or revoked access', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
