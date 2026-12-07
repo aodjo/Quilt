@@ -5182,6 +5182,62 @@ test('relation picker creation atomically creates one real target row and replac
   }
 });
 
+test('relation picker creation and sequenced buttons commit both sides of reciprocal links', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Reciprocal targets');
+    const targetPath = `/api/database/${target.id}`;
+    const stamp = new Date().toISOString();
+    const targetAdded = await f.req('owner', `${targetPath}/mutate`, 'POST', {
+      type: 'row.add', row: { id: 'prior', cells: { title: 'Prior' }, createdAt: stamp, updatedAt: stamp },
+    });
+    assert.equal(targetAdded.status, 200, await targetAdded.clone().text());
+    await f.addRow('reciprocal-trigger');
+    await f.mutate({ type: 'property.add', property: { id: 'paired', type: 'relation', name: 'Paired',
+      relation: { databaseId: target.id, limit: 1 } } });
+    const paired = await f.mutate({ type: 'property.relationInverse', id: 'paired', databaseId: target.id, inverseName: 'From source' });
+    const inverse = paired.schema.properties.find(({ id }) => id === 'paired')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    await f.mutate({ type: 'row.update', id: 'reciprocal-trigger', cells: { paired: ['prior'] } });
+    const targetData = async () => await (await f.req('owner', targetPath)).json() as DbData;
+    const readBack = async (id: string) => (await targetData()).rows.find((row) => row.id === id)?.cells[inverse] ?? [];
+    assert.deepEqual(await readBack('prior'), ['reciprocal-trigger']);
+
+    const createPath = `${f.endpoint}/row/reciprocal-trigger/relation/paired/create`;
+    const request = { title: 'Created together', requestId: crypto.randomUUID(), expectedTargetId: target.id, expectedSelection: ['prior'] };
+    const response = await f.req('owner', createPath, 'POST', request, { 'X-Workspace-Id': f.workspace.id });
+    assert.equal(response.status, 200, await response.clone().text());
+    const { rowId, data } = await response.json() as { rowId: string; data: DbData };
+    assert.deepEqual(data.rows[0]?.cells.paired, [rowId]);
+    assert.deepEqual(await readBack('prior'), []);
+    assert.deepEqual(await readBack(rowId), ['reciprocal-trigger']);
+
+    const settings: DbButtonSettings = {
+      edits: [{ propertyId: 'paired', propertyType: 'relation', value: ['prior'] }],
+      editPages: [{ databaseId: target.id, selection: {
+        kind: 'filtered', mode: 'and', propertyTypes: { [inverse]: 'relation' },
+        filters: [{ id: 'inverse-filter', propertyId: inverse, operator: 'contains', value: 'reciprocal-trigger' }],
+      }, edits: [{ propertyId: 'title', propertyType: 'title', value: 'Matched re-linked prior' }] }],
+      order: ['editRow', 'editPages:0', 'confirm'],
+      confirm: { message: 'Continue?', accept: 'Continue', cancel: 'Cancel' },
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'paired-action', name: 'Replace link', type: 'button', button: settings } });
+    const action = { type: 'row.runButton', id: 'reciprocal-trigger', propertyId: 'paired-action',
+      requestId: crypto.randomUUID(), phase: 'beforeConfirmation', expected: settings } as const;
+    const run = await f.mutate(action);
+    assert.deepEqual(run.rows[0]?.cells.paired, ['prior']);
+    assert.deepEqual(await readBack('prior'), ['reciprocal-trigger']);
+    assert.deepEqual(await readBack(rowId), []);
+    assert.deepEqual((await targetData()).rows.map(({ id, cells }) => [id, cells.title]),
+      [['prior', 'Matched re-linked prior'], [rowId, 'Created together']]);
+    const revision = (await targetData()).revision;
+    await f.mutate(action);
+    assert.equal((await targetData()).revision, revision);
+  } finally {
+    await f.close();
+  }
+});
+
 test('relation picker creation checks both ACLs and rolls back stale targets or revoked access', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);

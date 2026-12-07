@@ -3294,6 +3294,7 @@ async function runButtonWithEffects(
     let created = previousPhase?.created;
     const previousItems = new Map(Object.entries(previousPhase?.createdItems ?? {}));
     const createdItems = new Map(previousItems);
+    const mirroredPages = new Map<string, Page>();
     let opened: DbButtonOpenTarget | undefined;
     let openedUrl: string | undefined;
     let notice: Awaited<ReturnType<typeof prepareButtonNotification>>;
@@ -3301,6 +3302,8 @@ async function runButtonWithEffects(
       const creation = creationSteps.get(step);
       const destination = openingSteps.get(step);
       const edits = rowEditSteps.get(step);
+      const previousStep = (creation || edits || step.startsWith('editPages:')) &&
+        new Map([...plans].map(([id, plan]) => [id, plan.data]));
       if (creation) {
         const item = await prepareButtonItem(await loadTarget(creation.databaseId), creation, actor, ranAt, resolveCells);
         if (creation.id === undefined) created = item;
@@ -3334,6 +3337,20 @@ async function runButtonWithEffects(
       } else if (step.startsWith('editPages:')) {
         const edit = settings.editPages![Number(step.slice('editPages:'.length))];
         await prepareButtonPageEdits(c, await loadTarget(edit.databaseId), edit, plans, ranAt, resolveCells);
+      }
+      if (previousStep) {
+        // Later steps read staged back-links, while their transaction still checks the original stored snapshots.
+        const seeds = [...plans].map(([id, plan]) => ({ ...plan,
+          previous: { ...plan.previous, data: previousStep.get(id) ?? plan.previous.data },
+        }));
+        const mirrored = await planDatabaseReciprocalWrites(c, seeds, ranAt);
+        for (const [id, plan] of mirrored) {
+          const staged = plans.get(id);
+          if (staged?.data === plan.data) continue;
+          mirroredPages.set(id, plan.page);
+          if (staged) staged.data = plan.data;
+          else plans.set(id, { ...plan, children: [], editedPages: new Set() });
+        }
       }
     }
     let confirmation: ButtonConfirmationSnapshot | undefined;
@@ -3377,13 +3394,14 @@ async function runButtonWithEffects(
       return deny('A source used by a button variable is no longer accessible', 403);
     const externalReads = reads.filter(({ id }) => !plans.has(id));
     const writes = [];
+    const plannedData = mirroredPages.size ? new Map([...plans].map(([id, plan]) => [id, plan.data])) : undefined;
     for (const plan of plans.values()) {
       const changed = plan.data.revision !== plan.previous.data.revision;
       let children = plan.children;
       if (changed) {
         const newPageIds = new Set(children.map(({ pageId }) => pageId));
         const rows = plan.data.rows.map((row) => newPageIds.has(row.pageId ?? '') ? { ...row, pageId: undefined } : row);
-        await validateReferences(db, actor, plan.page, plan.data, plan.previous.data, rows);
+        await validateReferences(db, actor, plan.page, plan.data, plan.previous.data, rows, plannedData);
         children = children.map((child) => {
           const row = plan.data.rows.find(({ id }) => id === child.row.id)!;
           return { ...child, row, title: rowTitle(plan.data, row) };
@@ -3408,6 +3426,7 @@ async function runButtonWithEffects(
         OR related_page.type<>'database' OR NULLIF(related_page.wrapped_key,'') IS NOT NULL
         OR COALESCE((${pagePermissionRankQuery(true, 'related_page.id')}),0)<1
     )` : '';
+    const reciprocalGuards = [...mirroredPages.values()].map((page) => databaseRelationWriteGuard(page, actor));
     // Publishing the receipt requires every write. A failed compare-and-swap
     // trips the NOT NULL constraint and rolls the entire D1 batch back.
     const additionalItems = createdItems.size ? Object.fromEntries(createdItems) : undefined;
@@ -3415,10 +3434,12 @@ async function runButtonWithEffects(
     const receipt = db.prepare(`INSERT INTO database_button_runs
       (source_id,source_created_at,request_id,actor_id,request_hash,target_id,row_id,child_id,variables_json,open_target_json,confirmation_json,created_items_json,opened_url)
       VALUES (?,?,?,?,CASE WHEN ${writes.map(() => tokenExists).join(' AND ')} ${readsUnchanged}
-        ${allowedDependencies ? `AND ${allowedDependencies}` : ''} THEN ? END,?,?,?,?,?,?,?,?)`)
+        ${allowedDependencies ? `AND ${allowedDependencies}` : ''}
+        ${reciprocalGuards.map(({ sql }) => `AND ${sql}`).join(' ')} THEN ? END,?,?,?,?,?,?,?,?)`)
       .bind(...key, actor, ...writes.flatMap(({ id, token }) => [id, token]),
         ...(externalReads.length ? [JSON.stringify(externalReads), source.workspaceId ?? null, actor, actor, actor, actor] : []),
-        ...dependencyArgs, hash, created?.databaseId ?? null, created?.rowId ?? null, created?.pageId ?? null,
+        ...dependencyArgs, ...reciprocalGuards.flatMap(({ values }) => values),
+        hash, created?.databaseId ?? null, created?.rowId ?? null, created?.pageId ?? null,
         resumedValues, opened ? JSON.stringify(opened) : null, confirmation ? JSON.stringify(confirmation) : null,
         additionalItems ? JSON.stringify(additionalItems) : null, additionalUrl ?? null);
     const notifications = notice ? [recordButtonNotifications(db, {
@@ -4865,25 +4886,30 @@ async function createDatabaseRelationRow(
     }, actorId, now);
     if (selfRelation) nextSource.revision = old.data.revision + 1;
     const created = nextTarget.rows.find(({ id }) => id === rowId)!;
-    const edited = nextSource.rows.find(({ id }) => id === sourceRowId)!;
-    await validateReferences(db, actorId, source, nextSource, old.data, [edited],
-      new Map([[target.id, selfRelation ? nextSource : nextTarget]]));
+    const plans = await planDatabaseReciprocalWrites(c, [
+      { page: source, previous: old, data: nextSource },
+      ...(!selfRelation ? [{ page: target, previous: oldTarget, data: nextTarget }] : []),
+    ], now);
+    const plannedSource = plans.get(source.id)!.data;
+    const edited = plannedSource.rows.find(({ id }) => id === sourceRowId)!;
+    await validateReferences(db, actorId, source, plannedSource, old.data, [edited],
+      new Map([...plans].map(([id, plan]) => [id, plan.data])));
 
     const options = { bulkActorId: actorId, editorId: actorId, trackRowEdits: true };
-    const sourceWrite = await prepareDatabaseCommit(db, source, old, nextSource, [], true, undefined, activity, options);
-    const writes = [{ ...sourceWrite, id: source.id }];
-    if (!selfRelation) {
-      const targetWrite = await prepareDatabaseCommit(db, target, oldTarget, nextTarget, [], true, undefined, activity, options);
-      writes.push({ ...targetWrite, id: target.id });
+    const writes = [];
+    for (const { page, previous, data } of plans.values()) {
+      const write = await prepareDatabaseCommit(db, page, previous, data, [], true, undefined, activity, options);
+      writes.push({ ...write, id: page.id });
     }
     try {
       await db.batch([...writes.flatMap(({ statements }) => statements), checkedRelationCreateReceipt(db, source, target, created,
-        { actorId, requestId, requestHash, sourceRowPageId: row?.pageId }, writes)]);
+        { actorId, requestId, requestHash, sourceRowPageId: row?.pageId,
+          relatedPages: [...plans.values()].map(({ page }) => page) }, writes)]);
     } catch (error) {
       if (isDatabaseRelationCreateConflict(error)) continue;
       throw error;
     }
-    return { source, data: nextSource, rowId };
+    return { source, data: plannedSource, rowId };
   }
   return deny('The databases changed repeatedly. Please retry.', 409);
 }

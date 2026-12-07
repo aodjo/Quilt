@@ -47,12 +47,13 @@ export function checkedRelationCreateReceipt(
   source: Page,
   target: Page,
   row: Pick<DbRow, 'id' | 'createdAt'>,
-  { actorId, requestId, requestHash, sourceRowPageId }: {
-    actorId: string; requestId: string; requestHash: string; sourceRowPageId?: string;
+  { actorId, requestId, requestHash, sourceRowPageId, relatedPages = [] }: {
+    actorId: string; requestId: string; requestHash: string; sourceRowPageId?: string; relatedPages?: readonly Page[];
   },
   writes: ReadonlyArray<{ id: string; token: string }>,
 ) {
-  const guards = (target.id === source.id ? [source] : [source, target]).map((page) => databaseRelationWriteGuard(page, actorId));
+  const pages = new Map([source, target, ...relatedPages].map((page) => [page.id, page]));
+  const guards = [...pages.values()].map((page) => databaseRelationWriteGuard(page, actorId));
   if (sourceRowPageId) guards.push(activeSourceRowPage(source, sourceRowPageId));
   const committed = "EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND content ->> '_commit'=?)";
   // A missing token or revoked guard produces NULL and rolls back every prepared write and side effect.
