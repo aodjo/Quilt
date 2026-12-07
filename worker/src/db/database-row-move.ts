@@ -475,7 +475,7 @@ export async function moveDatabaseRows(
     return recorded?.before !== computed?.before || recorded?.after !== computed?.after;
   })) return redoConflict();
   if (transferredCells) {
-    const reassignedProperty = positioned?.reassignedSelectProperty;
+    const reassignedProperty = positioned?.reassignedGroupProperty;
     const reassignedRows = reassignedProperty
       ? new Set(added.flatMap((row, index) => row.parentRowId ? [] : [pages[index]!.source.id]))
       : undefined;
