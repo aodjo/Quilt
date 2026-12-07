@@ -6186,6 +6186,111 @@ test('Status group headings and add rows assign the target status and honor grou
   }
 });
 
+test('Status category drops preserve mapped member statuses and replay the adopted option', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Status category destination');
+    const endpoint = `/api/database/${target.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await f.mutate({ type: 'property.add', property: { id: 'source-phase', name: 'Phase', type: 'status', options: [
+      { id: 'source-queued', name: 'Source queued', color: 'gray', statusCategory: 'todo' },
+      { id: 'source-verified', name: 'Verified', color: 'green', statusCategory: 'complete' },
+    ] } });
+    const done = { id: 'target-done', name: 'Done', color: 'green', statusCategory: 'complete' } as const;
+    const verified = { id: 'target-verified', name: 'Verified', color: 'green', statusCategory: 'complete' } as const;
+    const approved = { id: 'target-approved', name: 'Approved', color: 'green', statusCategory: 'complete' } as const;
+    const accepted = { id: 'target-accepted', name: 'Accepted', color: 'green', statusCategory: 'complete' } as const;
+    const waiting = { id: 'target-waiting', name: 'Waiting', color: 'gray', statusCategory: 'todo' } as const;
+    const review = { id: 'target-review', name: 'Under review', color: 'blue', statusCategory: 'inProgress' } as const;
+    const working = { id: 'target-working', name: 'Working', color: 'blue', statusCategory: 'inProgress' } as const;
+    await save({ type: 'property.add', property: {
+      id: 'target-phase', name: 'Phase', type: 'status', statusDefaultOptionId: waiting.id,
+      options: [done, verified, approved, accepted, waiting, review, working],
+    } });
+    for (const rowId of ['heading-incoming', 'tail-incoming', 'edge-incoming', 'empty-incoming']) {
+      await f.addRow(rowId, rowId, { 'source-phase': 'source-queued' });
+    }
+    for (const rowId of ['already-verified', 'verified-edge']) {
+      await f.addRow(rowId, rowId, { 'source-phase': 'source-verified' });
+    }
+    const stamp = new Date().toISOString();
+    const existing = [['approved-anchor', approved.id], ['waiting-anchor', waiting.id], ['verified-anchor', verified.id]] as const;
+    for (const [id, status] of existing) {
+      await save({ type: 'row.add', row: { id, cells: { title: id, 'target-phase': status },
+        createdAt: stamp, updatedAt: stamp } });
+    }
+    const viewId = (await read()).views[0]!.id;
+    const group = { propertyId: 'target-phase', key: 'statusCategory:complete' };
+    const configure = (hidden?: string[]) => save({ type: 'view.update', id: viewId, patch: {
+      groupBy: group.propertyId, groupSettings: { propertyId: group.propertyId, mode: 'statusCategory', hideEmpty: false, hidden },
+    } });
+    const setOrder = (rowOrder: string[]) => save({ type: 'view.row.order', id: viewId, rowOrder, expectedSorts: [] });
+    await configure([group.key]);
+    await setOrder(['verified-anchor', 'approved-anchor', 'waiting-anchor']);
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const transfer = (rowId: string, position: 'first' | 'last' | 'after', anchor?: string, groupKey = group.key) => move({
+      rowIds: [rowId], destination: { kind: 'database', databaseId: target.id },
+      placement: { viewId, position, rowId: anchor, group: { ...group, key: groupKey } },
+    });
+    assert.equal((await transfer('heading-incoming', 'first')).status, 404);
+    await configure();
+    assert.equal((await transfer('edge-incoming', 'after', 'verified-anchor', 'statusCategory:todo')).status, 404);
+
+    const heading = await transfer('heading-incoming', 'first');
+    assert.equal(heading.status, 200, await heading.clone().text());
+    const { rows: [arrival], undoId } = await heading.json() as {
+      rows: Array<{ rowId: string; pageId: string }>; undoId: string;
+    };
+    assert.ok(arrival && undoId);
+    const order = async () => (await read()).views[0]?.rowOrder;
+    const status = async (rowId: string) => (await read()).rows.find(({ id }) => id === rowId)?.cells[group.propertyId];
+    assert.deepEqual(await order(), [arrival.rowId, 'verified-anchor', 'approved-anchor', 'waiting-anchor']);
+    assert.equal(await status(arrival.rowId), done.id);
+
+    const tail = await transfer('tail-incoming', 'last');
+    assert.equal(tail.status, 200, await tail.clone().text());
+    assert.equal(await status('tail-incoming'), done.id);
+    const edge = await transfer('edge-incoming', 'after', 'verified-anchor');
+    assert.equal(edge.status, 200, await edge.clone().text());
+    assert.equal(await status('edge-incoming'), done.id);
+    const alreadyVerified = await transfer('already-verified', 'first');
+    assert.equal(alreadyVerified.status, 200, await alreadyVerified.clone().text());
+    assert.equal(await status('already-verified'), verified.id);
+    const verifiedEdge = await transfer('verified-edge', 'after', 'approved-anchor');
+    assert.equal(verifiedEdge.status, 200, await verifiedEdge.clone().text());
+    assert.equal(await status('verified-edge'), verified.id);
+    assert.deepEqual(await order(), ['already-verified', arrival.rowId, 'verified-anchor', 'edge-incoming', 'approved-anchor',
+      'verified-edge', 'tail-incoming', 'waiting-anchor']);
+
+    const undone = await move({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const { redoId } = await undone.json() as { redoId: string };
+    const restored = (await f.get()).rows.find(({ id }) => id === 'heading-incoming');
+    assert.equal(restored?.pageId, arrival.pageId);
+    assert.equal(restored?.cells['source-phase'], 'source-queued');
+    await save({ type: 'property.update', id: group.propertyId,
+      patch: { options: [accepted, verified, approved, done, waiting, review, working] } });
+    const newOrder = ['approved-anchor', 'already-verified', 'verified-anchor', 'edge-incoming', 'verified-edge',
+      'tail-incoming', 'waiting-anchor'];
+    await setOrder(newOrder);
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.deepEqual(await order(), [arrival.rowId, ...newOrder]);
+    assert.equal(await status(arrival.rowId), done.id);
+    assert.equal((await read()).rows.find(({ id }) => id === arrival.rowId)?.pageId, arrival.pageId);
+    const empty = await transfer('empty-incoming', 'first', undefined, 'statusCategory:inProgress');
+    assert.equal(empty.status, 200, await empty.clone().text());
+    assert.equal(await status('empty-incoming'), review.id);
+  } finally {
+    await f.close();
+  }
+});
+
 test('relation picker creation checks both ACLs and rolls back stale targets or revoked access', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
