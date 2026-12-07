@@ -6021,6 +6021,67 @@ test('an exact Status filter on a table adopts its option and guards move histor
   }
 });
 
+test('Status category filter redo retains its adopted option only while it still matches', async () => {
+  const f = await fixture();
+  try {
+    const destination = await f.create('Status category filter');
+    const endpoint = `/api/database/${destination.id}`;
+    const read = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    const queued = { id: 'queued', name: 'Queued', color: 'gray', statusCategory: 'todo' } as const;
+    const done = { id: 'done', name: 'Done', color: 'green', statusCategory: 'complete' } as const;
+    const approved = { id: 'approved', name: 'Approved', color: 'green', statusCategory: 'complete' } as const;
+    const phase = { id: 'phase', name: 'Phase', type: 'status' } as const;
+    await f.mutate({ type: 'property.add', property: { ...phase, options: [queued] } });
+    await save({ type: 'property.add', property: { ...phase, options: [queued, done, approved] } });
+    await f.addRow('moving', 'Moving', { phase: queued.id });
+    const stamp = new Date().toISOString();
+    await save({ type: 'row.add', row: { id: 'anchor', cells: { title: 'Anchor', phase: approved.id },
+      createdAt: stamp, updatedAt: stamp } });
+    const viewId = (await read()).views[0]!.id;
+    const targetFilter = { propertyId: phase.id, targets: [{ type: 'category', value: 'complete' }] } as const;
+    await save({ type: 'view.update', id: viewId, patch: { filters: [{ id: 'category', propertyId: phase.id,
+      operator: 'equals', statusTargets: [...targetFilter.targets] }] } });
+    const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
+      { 'X-Workspace-Id': f.workspace.id });
+    const undo = async (undoId: string) => {
+      const result = await move({ undoId }, '/undo');
+      assert.equal(result.status, 200, await result.clone().text());
+      return (await result.json() as { redoId: string }).redoId;
+    };
+    const moved = await move({
+      rowIds: ['moving'], destination: { kind: 'database', databaseId: destination.id },
+      placement: { viewId, rowId: 'anchor', position: 'after', statusFilter: targetFilter },
+    });
+    assert.equal(moved.status, 200, await moved.clone().text());
+    const { rows: [arrival], undoId } = await moved.json() as { rows: { rowId: string; pageId: string }[]; undoId: string };
+    assert.ok(arrival && undoId);
+    const movedRow = async () => (await read()).rows.find(({ id }) => id === arrival.rowId);
+    assert.equal((await movedRow())?.cells.phase, done.id);
+
+    const redoId = await undo(undoId);
+    await save({ type: 'property.update', id: phase.id, patch: { options: [queued, approved, done] } });
+    const redone = await move({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.equal((await movedRow())?.pageId, arrival.pageId);
+    assert.equal((await movedRow())?.cells.phase, done.id);
+
+    const nextRedoId = await undo((await redone.json() as { undoId: string }).undoId);
+    await save({ type: 'property.update', id: phase.id,
+      patch: { options: [queued, approved, { ...done, statusCategory: 'inProgress' }] } });
+    assert.equal((await move({ redoId: nextRedoId }, '/redo')).status, 409);
+    assert.deepEqual((await read()).rows.map(({ id }) => id), ['anchor']);
+    const restored = (await f.get()).rows[0];
+    assert.equal(restored?.pageId, arrival.pageId);
+    assert.equal(restored?.cells.phase, queued.id);
+  } finally {
+    await f.close();
+  }
+});
+
 test('filtered row transfers roll back when an authoritative page title changes during the move', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
