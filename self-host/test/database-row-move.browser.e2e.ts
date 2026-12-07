@@ -1514,6 +1514,8 @@ try {
   assert.deepEqual(transfers.slice(selectTransferCount), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
   console.log('Verified a cross-source Select-group edge adopts the receiver option at the chosen position and restores the original option on Undo.');
 
+  // Keep both linked tables in view so Playwright does not scroll the drag handle offscreen before mouse-down.
+  await page.setViewportSize({ width: 1440, height: 1320 });
   for (const { option, position, initialCount } of [
     { option: receiverViolet, position: 'first', initialCount: 0 },
     { option: receiverTeal, position: 'last', initialCount: 0 },
