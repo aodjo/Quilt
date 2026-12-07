@@ -501,19 +501,23 @@ try {
   const boardColumn = page.locator(`.qdb-board-cell[data-group-key='${groupKey('drop-active')}'][data-subgroup-key='${groupKey('owner')}']`);
   const boardCard = (id: string) => boardColumn.locator(`.qdb-card[data-row-id="${id}"]`);
   const boardOrder = () => boardColumn.locator('.qdb-card[data-row-id]').evaluateAll((cards) => cards.map((card) => card.getAttribute('data-row-id')));
-  await boardCard(boardAnchorId).waitFor();
-  const columnBox = await boardColumn.boundingBox();
-  const cardBox = await boardCard(boardAnchorId).boundingBox();
-  assert.ok(columnBox && cardBox);
-  const [boardDrop] = await Promise.all([
-    page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/move' && entry.request().method() === 'POST'),
-    page.locator(`.sidebar .nav-row-link[href="/${boardBetween.id}"]`).dragTo(boardColumn, {
-      targetPosition: { x: 50, y: cardBox.y - columnBox.y - 4 },
-    }),
-  ]);
-  assert.ok(boardDrop.ok(), await boardDrop.text());
-  assert.deepEqual(boardDrop.request().postDataJSON().placement, { viewId: boardId, position: 'before', rowId: boardAnchorId,
-    group: { propertyId: status.id, key: groupKey('drop-active') }, subgroup: { propertyId: people.id, key: groupKey('owner') } });
+  const dropBeforeBoardAnchor = async (document: Page) => {
+    await boardCard(boardAnchorId).waitFor();
+    const columnBox = await boardColumn.boundingBox();
+    const cardBox = await boardCard(boardAnchorId).boundingBox();
+    assert.ok(columnBox && cardBox);
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/move' && entry.request().method() === 'POST'),
+      page.locator(`.sidebar .nav-row-link[href="/${document.id}"]`).dragTo(boardColumn, {
+        targetPosition: { x: 50, y: cardBox.y - columnBox.y - 4 },
+      }),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    assert.deepEqual(response.request().postDataJSON().placement, { viewId: boardId, position: 'before', rowId: boardAnchorId,
+      group: { propertyId: status.id, key: groupKey('drop-active') }, subgroup: { propertyId: people.id, key: groupKey('owner') } });
+    return response;
+  };
+  const boardDrop = await dropBeforeBoardAnchor(boardBetween);
   const boardRow = ((await boardDrop.json()) as LibraryMoveResult).rows?.[0];
   assert.equal(boardRow?.pageId, boardBetween.id);
   assert.ok(boardRow);
@@ -550,6 +554,48 @@ try {
   await page.waitForURL((url) => url.pathname === `/${boardInside.id}`);
   await page.getByText(boardInsideBody, { exact: true }).waitFor();
   console.log('Verified board gaps assign both groups and save card order, and direct card drops nest the original document.');
+
+  stage = 'importing a sidebar document into a sorted board preserves its manual drop position';
+  const sortedBoardDocument = await makePage('가장 먼저 정렬될 문서');
+  const sortedNestedDocument = await makePage('정렬된 보드의 카드 아래에 놓을 문서');
+  const sortedNestedBody = '정렬된 보드의 카드 아래로 옮겨도 유지되는 문서 본문';
+  await saveBody(sortedNestedDocument, sortedNestedBody);
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'view.update', id: boardId, patch: { sorts } });
+  await page.goto(boardUrl);
+  await boardCard(boardAnchorId).waitFor();
+  const sortedBeforeDrop = await boardOrder();
+  assert.equal(sortedBeforeDrop.at(-1), boardAnchorId);
+  const sortedBoardDrop = await dropBeforeBoardAnchor(sortedBoardDocument);
+  const sortedBoardRow = ((await sortedBoardDrop.json()) as LibraryMoveResult).rows?.[0];
+  assert.equal(sortedBoardRow?.pageId, sortedBoardDocument.id);
+  assert.ok(sortedBoardRow);
+  await boardCard(sortedBoardRow.rowId).waitFor();
+  await removeSorts.waitFor({ state: 'hidden' });
+  await page.reload();
+  await boardCard(sortedBoardRow.rowId).waitFor();
+  assert.deepEqual(await boardOrder(), [sortedBoardRow.rowId, ...sortedBeforeDrop]);
+  const afterSortedDrop = await request<DbData>(groupedApi);
+  const sortedBoardCells = afterSortedDrop.rows.find(({ id }) => id === sortedBoardRow.rowId)?.cells;
+  assert.equal(sortedBoardCells?.[status.id], 'drop-active');
+  assert.deepEqual(sortedBoardCells?.[people.id], ['owner']);
+  assert.deepEqual(afterSortedDrop.views.find(({ id }) => id === boardId)?.sorts, sorts);
+
+  stage = 'dropping directly onto a sorted board card still nests the document';
+  const sortedInsideDrop = await dragDocumentTo(sortedNestedDocument, boardCard(boardAnchorId));
+  assert.deepEqual(sortedInsideDrop.request().postDataJSON(), {
+    ids: [sortedNestedDocument.id], destination: { kind: 'page', pageId: boardParentPageId },
+    rowDestination: { databaseId: groupedTarget.id, rowId: boardAnchorId },
+  });
+  assert.equal((await readBody(sortedNestedDocument, sortedNestedBody)).parentId, boardParentPageId);
+  const afterSortedNesting = await request<DbData>(groupedApi);
+  assert.equal(afterSortedNesting.rows.length, afterSortedDrop.rows.length);
+  assert.deepEqual(afterSortedNesting.views.find(({ id }) => id === boardId)?.sorts, sorts);
+
+  await request(`${groupedApi}/mutate`, 'POST', { type: 'view.update', id: boardId, patch: { sorts: [] } });
+  await page.reload();
+  await boardCard(sortedBoardRow.rowId).waitFor();
+  assert.deepEqual(await boardOrder(), [boardEarlierId, boardRow.rowId, sortedBoardRow.rowId, boardAnchorId]);
+  console.log('Verified sorted board drops keep the sort, restore the selected gap when cleared, and allow direct card nesting.');
 
   assert.deepEqual(runtimeErrors, []);
 
