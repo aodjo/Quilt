@@ -1,16 +1,18 @@
 import {
   MAX_LIBRARY_MOVE_PAGES,
+  type LibraryDatabasePlacement,
   type LibraryMoveRequest,
   type LibraryMoveResult,
   type LibraryMovedRow,
 } from '../lib/library-move-types';
-import { normalizeDatabase } from '../lib/database';
-import type { DbData, DbRow } from '../lib/database-types';
+import { normalizeDatabase, structureLockedFor } from '../lib/database';
+import type { DbData, DbRow, DbView } from '../lib/database-types';
 import type { User } from '../types';
 import { pageArchiveExistsSql } from './page-archives';
 import { pagePermissionRankQuery } from './permissions';
 import { recordPageEditor } from './page-editors';
 import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
+import { libraryDatabaseLinkedPlacementGuard, planLibraryDatabasePlacement, readLibraryDatabaseLinkedPlacement } from './library-database-placement';
 
 type MoveFault = 'forbidden' | 'notFound' | 'destinationUnavailable' | 'invalidTree' | 'protected' | 'ownership' | 'databaseChanged' | 'databaseCapacity';
 interface MovePlan { fault: MoveFault | null; movedIds: string }
@@ -22,10 +24,22 @@ const isId = (value: unknown): value is string =>
 
 export function parseLibraryMove(value: unknown): LibraryMoveRequest | null {
   if (!isObject(value)) return null;
-  const { ids, destination } = value;
+  const { ids, destination, placement } = value;
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_LIBRARY_MOVE_PAGES || !ids.every(isId) || !isObject(destination))
     return null;
   const uniqueIds = [...new Set(ids)];
+  if (placement !== undefined) {
+    if (destination.kind !== 'database' || !isId(destination.databaseId) || !isObject(placement) ||
+        !isId(placement.viewId) || (placement.linked !== undefined && placement.linked !== true)) return null;
+    const view = { viewId: placement.viewId, ...(placement.linked === true && { linked: true as const }) };
+    const target = { kind: 'database' as const, databaseId: destination.databaseId };
+    const { position, rowId } = placement;
+    if ((position === 'before' || position === 'after') && isId(rowId))
+      return { ids: uniqueIds, destination: target, placement: { ...view, position, rowId } };
+    if ((position === 'first' || position === 'last') && rowId === undefined)
+      return { ids: uniqueIds, destination: target, placement: { ...view, position } };
+    return null;
+  }
   if (destination.kind === 'private') return { ids: uniqueIds, destination: { kind: 'private' } };
   if (destination.kind === 'teamspace' && isId(destination.teamId))
     return { ids: uniqueIds, destination: { kind: 'teamspace', teamId: destination.teamId } };
@@ -345,10 +359,13 @@ function databaseMoveRows(data: DbData, roots: readonly DatabaseMoveSeed[], data
   return { appended, placements };
 }
 
-async function moveIntoDatabase(db: D1Database, parameters: MoveParameters, databaseId: string): Promise<LibraryMoveResult> {
+async function moveIntoDatabase(
+  db: D1Database, parameters: MoveParameters, databaseId: string, gesture?: LibraryDatabasePlacement,
+): Promise<LibraryMoveResult> {
   const [actorId, workspaceId, , , , stamp, authorName] = parameters;
   let originalSelection: string | undefined;
   let originalPlacement: string | undefined;
+  let originalLinkedView: string | undefined;
   for (let attempt = 0; attempt < 8; attempt++) {
     const plan = await db.prepare(`${databaseMoveQuery}
       SELECT plan.*,content.content AS raw FROM database_move_plan plan
@@ -376,12 +393,37 @@ async function moveIntoDatabase(db: D1Database, parameters: MoveParameters, data
     if (!appended.length) return { movedIds: [], rows: placements };
     if (data.rows.length + appended.length > 10000) throw new LibraryMoveError('databaseCapacity');
 
+    let rows = [...data.rows, ...appended];
+    let views = data.views;
+    let linkedGuard = { sql: '', values: [] as Array<string | number> };
+    let linkedOrderWrite: D1PreparedStatement | undefined;
     const token = crypto.randomUUID();
+    const committed = [databaseId, token];
+    if (gesture) {
+      const linked = gesture.linked
+        ? await readLibraryDatabaseLinkedPlacement(db, actorId, workspaceId, databaseId, gesture.viewId) : undefined;
+      if (gesture.linked && !linked) throw new LibraryMoveError('destinationUnavailable');
+      if (!linked && structureLockedFor(data, actorId)) throw new LibraryMoveError('forbidden');
+      const view = linked ? JSON.parse(linked.viewJson) as DbView : views.find(({ id }) => id === gesture.viewId);
+      const positioned = view && planLibraryDatabasePlacement(data, appended, gesture, view);
+      if (!positioned) throw new LibraryMoveError('databaseChanged');
+      rows = positioned.rows;
+      if (linked) {
+        originalLinkedView ??= linked.viewJson;
+        if (linked.viewJson !== originalLinkedView) throw new LibraryMoveError('databaseChanged');
+        linkedGuard = libraryDatabaseLinkedPlacementGuard(actorId, workspaceId, databaseId, gesture.viewId, linked);
+        linkedOrderWrite = db.prepare(`UPDATE linked_database_views SET view_json=?
+          WHERE id=? AND source_id=? AND page_id=? AND view_json=? AND ${didCommit}`)
+          .bind(JSON.stringify(positioned.view), gesture.viewId, databaseId, linked.pageId, linked.viewJson, ...committed);
+      } else {
+        views = views.map((candidate) => candidate.id === gesture.viewId ? positioned.view : candidate);
+      }
+    }
     const movedIds = appended.map(({ pageId }) => pageId!);
     let serialized: string;
     try {
       const next = normalizeDatabase({
-        ...data, title, revision: data.revision + 1, rows: [...data.rows, ...appended],
+        ...data, title, revision: data.revision + 1, rows, views,
       });
       serialized = JSON.stringify({ ...next, _commit: token });
     } catch {
@@ -390,16 +432,19 @@ async function moveIntoDatabase(db: D1Database, parameters: MoveParameters, data
     if (new TextEncoder().encode(serialized).byteLength > 4 * 1024 * 1024)
       throw new LibraryMoveError('databaseCapacity');
 
-    const committed = [databaseId, token];
     const persist = db.prepare(`${databaseMoveQuery}
       UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)
       WHERE page_id=? AND type='database' AND content=? AND EXISTS(SELECT 1 FROM database_move_plan plan
-        WHERE plan.fault IS NULL AND plan.target=? AND plan.roots=? AND plan.selectedGenerations=? AND plan.updates=?)
+        WHERE plan.fault IS NULL AND plan.target=? AND plan.roots=? AND plan.selectedGenerations=? AND plan.updates=?) ${linkedGuard.sql}
       RETURNING page_id`)
-      .bind(...parameters, serialized, stamp, databaseId, plan.raw, plan.target, plan.roots, plan.selectedGenerations, plan.updates);
+      .bind(...parameters, serialized, stamp, databaseId, plan.raw, plan.target, plan.roots, plan.selectedGenerations, plan.updates,
+        ...linkedGuard.values);
     try {
       const [write] = await db.batch<{ page_id: string }>([
         persist,
+        ...(linkedOrderWrite ? [linkedOrderWrite, db.prepare(
+          `SELECT CASE WHEN NOT (${didCommit}) OR changes()=1 THEN 1 ELSE json('library_linked_order_conflict') END`,
+        ).bind(...committed)] : []),
         recordWorkspaceActivity(db, { pageId: databaseId, kind: 'databaseEdited', actorId, authorName,
           createdAt: stamp, requireChange: true }),
         ...moveStatements(db, parameters, { databaseId, token }),
@@ -434,14 +479,14 @@ export async function moveLibraryPages(
   db: D1Database,
   workspaceId: string,
   user: Pick<User, 'id' | 'name' | 'username'>,
-  { ids, destination }: LibraryMoveRequest,
+  { ids, destination, placement }: LibraryMoveRequest,
 ): Promise<LibraryMoveResult> {
   const { actorId, authorName } = workspaceActivityActor(user);
   const target = destination.kind === 'page' ? destination.pageId : destination.kind === 'teamspace' ? destination.teamId
     : destination.kind === 'database' ? destination.databaseId : null;
   const items = JSON.stringify(ids.map((id) => ({ id, activityId: crypto.randomUUID().replaceAll('-', '') })));
   const parameters: MoveParameters = [actorId, workspaceId, destination.kind, target, items, Date.now(), authorName, null];
-  if (destination.kind === 'database') return moveIntoDatabase(db, parameters, destination.databaseId);
+  if (destination.kind === 'database') return moveIntoDatabase(db, parameters, destination.databaseId, placement);
   const plan = db.prepare(`${moveQuery}
     SELECT fault,(SELECT json_group_array(id) FROM (SELECT id FROM root_moves ORDER BY position)) AS movedIds FROM decision`)
     .bind(...parameters);

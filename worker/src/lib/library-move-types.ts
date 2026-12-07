@@ -6,9 +6,16 @@ export type LibraryMoveDestination =
   | { kind: 'page'; pageId: string }
   | { kind: 'database'; databaseId: string };
 
+export type LibraryDatabaseDropPosition =
+  | { position: 'first' | 'last' }
+  | { position: 'before' | 'after'; rowId: string };
+
+export type LibraryDatabasePlacement = LibraryDatabaseDropPosition & { viewId: string; linked?: true };
+
 export interface LibraryMoveRequest {
   ids: string[];
   destination: LibraryMoveDestination;
+  placement?: LibraryDatabasePlacement;
 }
 
 export interface LibraryMovedRow {
