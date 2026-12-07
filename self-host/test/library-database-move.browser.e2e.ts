@@ -4004,6 +4004,14 @@ try {
   await saveInverseEditor(renamedInverse);
   assert.equal((await request<DbData>(inverseTargetApi)).schema.properties.find(({ id }) => id === reciprocalId)?.name, renamedInverse);
 
+  const { pageId: trashedInversePage } = await request<{ pageId: string }>(`${inverseTargetApi}/row/${oldInverseTargetRow}/page`);
+  await request(`${inverseTargetApi}/mutate`, 'POST', { type: 'row.delete', id: oldInverseTargetRow } satisfies DbMutation);
+  const trashedInverse = database.sqlite.prepare('SELECT trash_id AS trashId FROM trash_meta WHERE page_id=?')
+    .get(trashedInversePage);
+  assert.ok(trashedInverse?.trashId);
+  await page.reload();
+  const replacementCell = page.locator(`tr[data-row-id="${inverseSourceRow}"] td[data-property-id="${inversePropertyId}"]`);
+  await replacementCell.locator('.qdb-cell-empty').waitFor();
   await page.locator(`tr[data-row-id="${inverseSourceRow}"]`).getByRole('button', { name: updatedPropertyName, exact: true }).click();
   const [savedReplacement] = await Promise.all([
     page.waitForResponse((entry) => new URL(entry.url()).pathname === `${inverseSourceApi}/mutate` &&
@@ -4011,9 +4019,16 @@ try {
     page.getByRole('dialog', { name: updatedPropertyName, exact: true }).getByRole('option', { name: '새로 연결할 대상', exact: true }).click(),
   ]);
   assert.ok(savedReplacement.ok(), await savedReplacement.text());
+  const restoredInverse = await request<{ page: Page }>(`/api/trash/${trashedInverse.trashId}/restore`, 'POST');
+  assert.equal(restoredInverse.page.id, trashedInversePage);
   const movedInverse = await request<DbData>(inverseTargetApi);
+  assert.equal(movedInverse.rows.find(({ id }) => id === oldInverseTargetRow)?.pageId, trashedInversePage);
   assert.deepEqual(movedInverse.rows.find(({ id }) => id === oldInverseTargetRow)?.cells[reciprocalId] ?? [], []);
   assert.deepEqual(movedInverse.rows.find(({ id }) => id === newInverseTargetRow)?.cells[reciprocalId], [inverseSourceRow]);
+  await page.reload();
+  await replacementCell.getByText('새로 연결할 대상', { exact: true }).waitFor();
+  assert.equal(await replacementCell.getByText('처음 연결한 대상', { exact: true }).count(), 0);
+  console.log('Verified restoring a replaced one-page relation target leaves the old backlink empty and the new link visible.');
 
   await openInverseEditor(updatedPropertyName);
   await inverseSwitch.and(page.locator('button:enabled')).waitFor();
