@@ -38,6 +38,9 @@ interface Props {
   renderCell: (row: DbRow, property: DbProperty) => ReactNode;
   conditionalColor?: DatabaseConditionalColorLookup;
   dropTarget?: TimelineDrop;
+  onDragOver?: DragEventHandler<HTMLDivElement>;
+  onDragLeave?: DragEventHandler<HTMLDivElement>;
+  onDrop?: DragEventHandler<HTMLDivElement>;
   onOpenRow?: (row: DbRow) => void;
   onDropRow: (placementId: string, target: TimelineDrop) => void;
   canDragRow: (placementId: string) => boolean;
@@ -51,6 +54,11 @@ interface Props {
 
 const ROW_TYPE = 'application/x-quilt-timeline-row';
 const COLUMN_TYPE = 'application/x-quilt-timeline-column';
+
+export function timelineRowInsertSide(row: HTMLElement, clientY: number): TimelinePlacement['side'] {
+  const bounds = row.getBoundingClientRect();
+  return clientY < bounds.top + bounds.height / 2 ? 'before' : 'after';
+}
 
 export function TimelineGroupHeader({
   group,
@@ -122,6 +130,9 @@ export function TimelineTable({
   renderCell,
   conditionalColor,
   dropTarget,
+  onDragOver,
+  onDragLeave,
+  onDrop,
   onOpenRow,
   onDropRow,
   canDragRow,
@@ -149,6 +160,9 @@ export function TimelineTable({
       role="region"
       aria-label={t('dbx.timeline.tableColumns')}
       tabIndex={0}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
     >
       <div
         className="qdb-timeline-table-inner"
@@ -261,10 +275,9 @@ export function TimelineTable({
                 }
                 event.preventDefault();
                 event.dataTransfer.dropEffect = 'move';
-                const rect = event.currentTarget.getBoundingClientRect();
                 setTableDrop({
                   placementId,
-                  side: event.clientY < rect.top + rect.height / 2 ? 'before' : 'after',
+                  side: timelineRowInsertSide(event.currentTarget, event.clientY),
                 });
               }}
               onDrop={(event) => {
@@ -273,10 +286,9 @@ export function TimelineTable({
                   return;
                 event.preventDefault();
                 dragPlacement.current = null;
-                const rect = event.currentTarget.getBoundingClientRect();
                 onDropRow(moved, {
                   placementId,
-                  side: event.clientY < rect.top + rect.height / 2 ? 'before' : 'after',
+                  side: timelineRowInsertSide(event.currentTarget, event.clientY),
                 });
                 setTableDrop(undefined);
               }}

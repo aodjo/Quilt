@@ -228,15 +228,17 @@ try {
   assert.equal((await readBody(dragged, draggedText)).parentId, null);
   await page.goto(`${origin}/${target.id}`);
   const rowAt = (id: string) => page.locator(`.qdb-table tr[data-row-id="${id}"]`);
-  const dragDocumentTo = async (document: Page, cell: Locator, position?: 'before' | 'after', x = 36) => {
+  const dragDocumentTo = async (document: Page, cell: Locator, position?: 'before' | 'after' | 'upper-third' | 'lower-third', x = 36) => {
     const source = page.locator(`.sidebar .nav-row-link[href="/${document.id}"]`);
     await cell.waitFor();
     const bounds = await cell.boundingBox();
     assert.ok(bounds);
+    const offsets = {
+      before: 3, after: Math.floor(bounds.height) - 3, 'upper-third': bounds.height / 3, 'lower-third': bounds.height * 2 / 3,
+    };
     const [response] = await Promise.all([
       page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/move' && entry.request().method() === 'POST'),
-      source.dragTo(cell, { targetPosition: { x, y: position === 'before' ? 3 :
-        position === 'after' ? Math.floor(bounds.height) - 3 : bounds.height / 2 } }),
+      source.dragTo(cell, { targetPosition: { x, y: position ? offsets[position] : bounds.height / 2 } }),
     ]);
     assert.ok(response.ok(), await response.text());
     return response;
@@ -626,6 +628,8 @@ try {
   const timelineGroupDoc = await makePage('타임라인 빈 그룹에 놓을 문서');
   const timelineTrackDoc = await makePage('타임라인 빈 트랙에 놓을 문서');
   const timelineBarDoc = await makePage('타임라인 날짜 막대에 놓을 문서');
+  const timelineTableAfterDoc = await makePage('타임라인 왼쪽 표 행 아래쪽에 놓을 문서');
+  const timelineTableBeforeDoc = await makePage('타임라인 왼쪽 표 행 위에 놓을 문서');
   const timelineBarBody = '날짜 막대에 놓아도 원본 문서 본문이 유지됩니다';
   await saveBody(timelineBarDoc, timelineBarBody);
   await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
@@ -685,6 +689,65 @@ try {
   assert.equal(await bar.getAttribute('data-start'), timelineToday);
   assert.equal(await bar.getAttribute('data-end'), timelineToday);
   console.log('Verified timeline imports on tracks and scheduled bars preserve page identity, adopt the group, and leave dates empty.');
+
+  stage = 'importing sidebar documents on timeline table rows without setting dates';
+  const timelineTableRows = page.locator(`.qdb-timeline-table-row[data-row-id][data-group-key='${groupKey('drop-active')}']`);
+  const timelineTableRow = (id: string) => timelineTableRows.and(page.locator(`[data-row-id="${id}"]`));
+  const activeTimelineOrder = () => timelineTableRows.evaluateAll((rows) => rows.map((row) => row.getAttribute('data-row-id')));
+  const tableRowTitle = timelineTableRow(timelineAnchorId).locator('[data-property-id="title"]');
+  const importTimelineTableDoc = async (document: Page, position: 'before' | 'after') => {
+    const response = await dragDocumentTo(document, tableRowTitle, position === 'before' ? 'upper-third' : 'lower-third');
+    assert.deepEqual(response.request().postDataJSON(), {
+      ids: [document.id], destination: { kind: 'database', databaseId: timelineDatabase.id },
+      placement: { viewId: timelineViewId, position, rowId: timelineAnchorId,
+        group: { propertyId: status.id, key: groupKey('drop-active') } },
+    });
+    const result = await response.json() as LibraryMoveResult;
+    const row = result.rows?.[0];
+    assert.ok(row);
+    assert.equal(row.pageId, document.id);
+    await timelineTableRow(row.rowId).waitFor();
+    await timelineTrack(row.rowId).getByText('날짜 없음', { exact: true }).waitFor();
+    assert.equal((await request<Page>(pageApi(document.id))).parentId, timelineDatabase.id);
+    const cells = (await request<DbData>(timelineApi)).rows.find(({ id }) => id === row.rowId)?.cells;
+    assert.equal(cells?.[status.id], 'drop-active');
+    assert.equal(cells?.[timelineStart.id] ?? null, null);
+    assert.equal(cells?.[timelineEnd.id] ?? null, null);
+    return { rowId: row.rowId, receipt: result.rowImportHistory };
+  };
+  const timelineAfter = await importTimelineTableDoc(timelineTableAfterDoc, 'after');
+  const timelineBefore = await importTimelineTableDoc(timelineTableBeforeDoc, 'before');
+  const assertTableImportOrder = async () => {
+    const order = await activeTimelineOrder();
+    const anchor = order.indexOf(timelineAnchorId);
+    assert.ok(anchor >= 1);
+    assert.deepEqual(order.slice(anchor - 1, anchor + 2), [timelineBefore.rowId, timelineAnchorId, timelineAfter.rowId]);
+  };
+  await assertTableImportOrder();
+
+  const timelineUndo = timelineBefore.receipt;
+  assert.ok(timelineUndo);
+  const applyTimelineHistory = async (direction: 'undo' | 'redo', version: number) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/move/row-import-history'
+        && entry.request().postDataJSON()?.direction === direction),
+      page.keyboard.press(direction === 'undo' ? 'ControlOrMeta+z' : 'ControlOrMeta+Shift+z'),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    const result = await response.json() as LibraryMoveResult;
+    assert.deepEqual(result.rowImportHistory, { id: timelineUndo.id, version });
+  };
+  await applyTimelineHistory('undo', 1);
+  await timelineTableRow(timelineBefore.rowId).waitFor({ state: 'detached' });
+  const timelineSource = page.locator(`.sidebar .nav-row-link[href="/${timelineTableBeforeDoc.id}"]`);
+  await timelineSource.waitFor();
+  assert.equal((await request<Page>(pageApi(timelineTableBeforeDoc.id))).parentId, null);
+  await applyTimelineHistory('redo', 2);
+  await timelineSource.waitFor({ state: 'detached' });
+  await page.reload();
+  await timelineTrack(timelineBefore.rowId).getByText('날짜 없음', { exact: true }).waitFor();
+  await assertTableImportOrder();
+  console.log('Verified timeline table row imports preserve placement, status and empty dates across undo, redo and reload.');
 
   stage = 'dropping sidebar documents at grouped list row edges';
   const listDatabase = await makePage('목록에서 문서를 옮길 데이터베이스', { type: 'database' });
