@@ -673,7 +673,11 @@
 }
 .qdb-day > header > span {
   margin-inline-start: auto;
+  min-width: 0;
   padding: 2px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .qdb-day.today > header > span {
   color: #fff;
@@ -683,6 +687,7 @@
 .qdb-day > header button {
   order: -1;
   display: flex;
+  flex: none;
   padding: 2px;
   margin-inline-start: 2px;
   background: transparent;

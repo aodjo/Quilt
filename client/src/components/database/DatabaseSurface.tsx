@@ -702,6 +702,7 @@ export function DatabaseSurface({
     const systemTimeZone = date?.type === 'created_time' || date?.type === 'last_edited_time' ? databaseReaderTimeZone() : undefined;
     const systemClock = systemTimeZone && databaseZoneClock(systemTimeZone);
     const eventTimeFormat = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: systemTimeZone ?? 'UTC' });
+    const firstDayFormat = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' });
     const cardProperties = properties.filter((property) => property.type !== 'title' && property.type !== 'button');
     const weekly = view.calendarDisplayUnit === 'week';
     const monthStart = monthScroll.month;
@@ -969,6 +970,8 @@ export function DatabaseSurface({
                 >
                   {week.days.map((key, index) => {
                     const day = dayByKey.get(key)!;
+                    const dayNumber = day.getDate();
+                    const monthLabel = dayNumber === 1 ? firstDayFormat.format(day) : undefined;
                     const sidebarDrop = !week.occupied[index] && date.type === 'date' ? calendarDocumentDrop.dropProps(date.id, key) : {};
                     return (
                       <div
@@ -990,7 +993,7 @@ export function DatabaseSurface({
                         }}
                       >
                         <header>
-                          <span>{day.getDate()}</span>
+                          <span title={monthLabel}>{monthLabel ?? dayNumber}</span>
                           {!readOnly && date.type === 'date' && onAdd && (
                             <button
                               type="button"

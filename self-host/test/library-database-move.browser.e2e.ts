@@ -2203,6 +2203,34 @@ try {
   await page.clock.setFixedTime(new Date(now));
   console.log('Verified native and linked month calendars extend on wheel, keep unique weeks, and recenter with period controls.');
 
+  stage = 'showing localized month labels on the first calendar day in Month and Week';
+  await page.clock.setFixedTime(new Date('2026-12-02T12:00:00+09:00'));
+  await page.goto(nativeCalendarUrl);
+  const firstOfDecember = weekDate('2026-12-01');
+  const dayLabel = (date: string) => weekDate(date).locator('header > span');
+  const assertFirstDayLabel = async () => {
+    await firstOfDecember.waitFor();
+    assert.equal(await dayLabel('2026-12-01').innerText(), '12월 1일');
+    assert.equal(await dayLabel('2026-12-02').innerText(), '2');
+    await firstOfDecember.hover();
+    const dateAdd = firstOfDecember.getByRole('button', { name: '2026-12-01에 새 항목', exact: true });
+    assert.equal(await dateAdd.evaluate((button) => getComputedStyle(button).pointerEvents), 'auto');
+    const [label, button] = await Promise.all([dayLabel('2026-12-01').boundingBox(), dateAdd.boundingBox()]);
+    assert.ok(label && button);
+    assert.ok(button.x + button.width <= label.x + 0.5, 'Date label must leave room for the add button');
+  };
+  await assertFirstDayLabel();
+  assert.equal(await dayLabel('2027-01-01').innerText(), '1월 1일');
+
+  await setCalendarDisplayUnit('month', 'week');
+  const calendarViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 780, height: calendarViewport.height });
+  await assertFirstDayLabel();
+  await page.setViewportSize(calendarViewport);
+  await setCalendarDisplayUnit('week', 'month');
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified localized month-boundary labels and date-add controls in Month and Week.');
+
   stage = 'restoring the original private subtree from a team database card';
   const privateParent = await makePage('하위 문서의 원래 개인 위치');
   const privateDocument = await makePage('팀 카드로 옮긴 개인 하위 문서', { parentId: privateParent.id });
