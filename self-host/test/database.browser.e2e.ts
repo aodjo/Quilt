@@ -1707,13 +1707,11 @@ try {
   );
   await activate('related');
   const relation = page.getByRole('dialog', { name: '연관 예산', exact: true });
-  await relation.getByRole('option', { name: '디자인', exact: true }).click();
-  assert.equal(
-    await relation
-      .getByRole('option', { name: '디자인', exact: true })
-      .getAttribute('aria-selected'),
-    'true',
-  );
+  const designOption = relation.getByRole('option', { name: '디자인', exact: true });
+  await designOption.click();
+  const selectedRelations = relation.getByRole('group', { name: t('dbx.cell.relationSelected'), exact: true });
+  await selectedRelations.getByRole('button', { name: '디자인', exact: true }).waitFor();
+  assert.equal(await designOption.count(), 0);
   await poll(
     (data) => data.computed?.alpha?.budgetSum === 130,
     'Related row picker did not update rollup',
