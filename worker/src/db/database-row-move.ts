@@ -38,17 +38,20 @@ export class DatabaseRowMoveError extends Error {
 const isMoveId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 
+const isStatusFilterId = (value: unknown): value is string =>
+  isMoveId(value) && value.length <= 120 && value !== 'prototype' && !Object.hasOwn(Object.prototype, value);
+
 function parseRowTransferStatusFilter(raw: unknown): DatabaseRowTransferStatusFilter | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
   const { propertyId, targets } = raw as Record<string, unknown>;
-  if (!isMoveId(propertyId) || !Array.isArray(targets) || !targets.length ||
+  if (!isStatusFilterId(propertyId) || !Array.isArray(targets) || !targets.length ||
     targets.length > MAX_DATABASE_STATUS_FILTER_TARGETS) return;
   const result: DatabaseRowTransferStatusFilter = { propertyId, targets: [] };
   const seen = new Set<string>();
   for (const target of targets) {
     if (!target || typeof target !== 'object' || Array.isArray(target)) return;
     const { type, value } = target as Record<string, unknown>;
-    if (type === 'option' && isMoveId(value)) result.targets.push({ type, value });
+    if (type === 'option' && isStatusFilterId(value)) result.targets.push({ type, value });
     else if (type === 'category' && isDatabaseStatusCategory(value)) result.targets.push({ type, value });
     else return;
     const key = `${type}:${value}`;
