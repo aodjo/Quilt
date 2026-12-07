@@ -5191,6 +5191,83 @@ test('relation previews round-trip in configured order and expose only readable 
   }
 });
 
+test('relation display orders preserve a movable title and hidden fields for authorized editors', async () => {
+  const f = await fixture();
+  try {
+    const target = await f.create('Ordered relation preview');
+    const saveTarget = async (action: DbMutation) => {
+      const response = await f.req('owner', `/api/database/${target.id}/mutate`, 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    for (const [id, type] of [
+      ['score', 'number'], ['memo', 'text'], ['hidden_first', 'text'], ['hidden_second', 'text'], ['file_excluded', 'file'],
+    ] as const) await saveTarget({ type: 'property.add', property: { id, name: id, type } });
+    const stamp = new Date().toISOString();
+    for (const [id, memo] of [['filled', 'Preview note'], ['empty', '']]) {
+      await saveTarget({ type: 'row.add', row: {
+        id, cells: { title: id, score: 0, memo }, createdAt: stamp, updatedAt: stamp,
+      } });
+    }
+    await f.mutate({ type: 'property.add', property: {
+      id: 'related', type: 'relation', name: 'Related', relation: { databaseId: target.id },
+    } });
+    await f.addRow('source');
+    await f.mutate({ type: 'row.update', id: 'source', cells: { related: ['filled'] } });
+    const relation = (data: DbData) => data.schema.properties.find(({ id }) => id === 'related')?.relation;
+    const revise = (displayPropertyIds: string[], displayPropertyOrder?: string[]): DbMutation => ({
+      type: 'property.relationDisplay', id: 'related', databaseId: target.id, displayPropertyIds,
+      ...(displayPropertyOrder !== undefined && { displayPropertyOrder }),
+    });
+    const preview = (data: DbData, key = 'filled') => {
+      const option = data.relationOptions?.related.find(({ id }) => id === key);
+      return [option?.displayValues?.map(({ property, value }) => [property.id, value]), option?.titleIndex];
+    };
+
+    for (const order of [['title', 'title'], ['title', 'missing'], ['title', 'file_excluded']]) {
+      const rejected = await f.req('owner', f.endpoint + '/mutate', 'POST', revise([], order));
+      assert.equal(rejected.status, 400, await rejected.clone().text());
+    }
+    const order = ['score', 'memo', 'title', 'hidden_second', 'hidden_first'];
+    const ordered = await f.mutate(revise(['memo', 'score'], order));
+    assert.deepEqual(relation(ordered), {
+      databaseId: target.id, displayPropertyIds: ['score', 'memo'], displayPropertyOrder: order,
+    });
+    assert.deepEqual(preview(ordered), [[['score', 0], ['memo', 'Preview note']], 2]);
+    assert.deepEqual(preview(ordered, 'empty'), [[['score', 0]], 1]);
+
+    const share = (id: string, name: string, permission: 'view' | 'edit') =>
+      f.req('owner', `/api/pages/${id}/sharing/people`, 'POST', { email: `${name}@example.test`, permission });
+    assert.equal((await share(f.page.id, 'member', 'edit')).status, 200);
+    const moved = ['score', 'title', 'memo', 'hidden_first', 'hidden_second'];
+    const reordered = revise(['memo', 'score'], moved);
+    assert.equal((await f.req('member', f.endpoint + '/mutate', 'POST', reordered)).status, 403);
+    assert.equal(relation(await f.get('member'))?.displayPropertyOrder, undefined);
+    assert.equal((await share(target.id, 'member', 'view')).status, 200);
+    const savedByEditor = await f.mutate(reordered, 'member');
+    assert.deepEqual(relation(savedByEditor)?.displayPropertyOrder, moved);
+    assert.deepEqual(preview(savedByEditor), [[['score', 0], ['memo', 'Preview note']], 1]);
+
+    for (const id of [f.page.id, target.id]) assert.equal((await share(id, 'other', 'view')).status, 200);
+    const reader = await f.get('other');
+    assert.equal(relation(reader)?.displayPropertyOrder, undefined);
+    assert.deepEqual(preview(reader), [[['score', 0], ['memo', 'Preview note']], 1]);
+    const rawPreview = await f.req('other', `/api/pages/${f.page.id}`);
+    assert.equal(rawPreview.status, 200);
+    const { content } = await rawPreview.json() as { content: string };
+    assert.equal(relation(JSON.parse(content) as DbData)?.displayPropertyOrder, undefined);
+
+    const oldClient = await f.mutate(revise(['memo']));
+    assert.deepEqual(relation(oldClient)?.displayPropertyOrder, moved);
+    assert.deepEqual(preview(oldClient), [[['memo', 'Preview note']], undefined]);
+    await f.mutate({ type: 'property.update', id: 'related', patch: { relation: { databaseId: target.id } } });
+    await saveTarget({ type: 'property.delete', id: 'hidden_second' });
+    await saveTarget({ type: 'property.add', property: { id: 'new_hidden', name: 'New hidden', type: 'text' } });
+    assert.deepEqual(relation(await f.get())?.displayPropertyOrder, ['score', 'title', 'memo', 'hidden_first', 'new_hidden']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('authenticated relation previews only return accessible people and nested related rows', async () => {
   const f = await fixture();
   try {
@@ -5323,7 +5400,8 @@ test('duplicate database persists both content modes and remaps self relations a
       { id: 'ready', name: 'Ready', color: 'green' }, { id: 'later', name: 'Later', color: 'gray' },
     ] } });
     await f.mutate({ type: 'property.add', property: {
-      id: 'related', type: 'relation', name: 'Peer', relation: { databaseId: f.page.id, limit: 1, displayPropertyIds: ['state'] },
+      id: 'related', type: 'relation', name: 'Peer',
+      relation: { databaseId: f.page.id, limit: 1, displayPropertyIds: ['state'], displayPropertyOrder: ['state', 'title'] },
     } });
     await f.mutate({ type: 'property.add', property: { id: 'archive_me', type: 'text', name: 'Old property' } });
     await f.mutate({ type: 'database.subItems', enabled: true });
@@ -5384,7 +5462,7 @@ test('duplicate database persists both content modes and remaps self relations a
     assert.deepEqual(full.rows.map(({ id, parentRowId, cells }) => [id, parentRowId, cells]),
       source.rows.map(({ id, parentRowId, cells }) => [id, parentRowId, cells]));
     assert.deepEqual(full.schema.properties.find(({ id }) => id === 'related')?.relation,
-      { databaseId: page.id, limit: 1, displayPropertyIds: ['state'] });
+      { databaseId: page.id, limit: 1, displayPropertyIds: ['state'], displayPropertyOrder: ['state', 'title', 'related'] });
     assert.equal(full.relationOptions?.related.some(({ id, title }) => id === 'child' && title === 'Child'), true);
     assert.equal(visibleRows(full, full.views[0]).map(({ id }) => id).join(','), 'parent');
     assert.ok(full.rows[0].pageId && full.rows[0].pageId !== pageId);

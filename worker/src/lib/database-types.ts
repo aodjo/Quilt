@@ -172,7 +172,7 @@ export interface DbProperty {
   description?: string;
   icon?: string;
   formula?: string;
-  relation?: { databaseId: string; limit?: 1; displayPropertyIds?: string[] };
+  relation?: { databaseId: string; limit?: 1; displayPropertyIds?: string[]; displayPropertyOrder?: string[] };
   rollup?: { relationPropertyId: string; propertyId: string; aggregation: DbRollupAggregation };
   numberFormat?: 'number' | 'percent' | 'currency';
   personNotifications?: 'users' | 'none';
@@ -689,6 +689,8 @@ export interface DbData {
 export interface DbRelationOption {
   id: string;
   title: string;
+  /** Number of rendered display values that precede the title. */
+  titleIndex?: number;
   displayValues?: Array<{
     property: Pick<DbProperty, 'id' | 'name' | 'type' | 'options' | 'numberFormat' | 'rollup'>;
     value: DbValue;
@@ -800,7 +802,7 @@ export type DbMutation =
       placement?: { viewId: string; anchorId: string; side: 'left' | 'right' };
     }
   | { type: 'property.update'; id: string; patch: Partial<DbProperty> }
-  | { type: 'property.relationDisplay'; id: string; databaseId: string; displayPropertyIds: string[] }
+  | { type: 'property.relationDisplay'; id: string; databaseId: string; displayPropertyIds: string[]; displayPropertyOrder?: string[] }
   | { type: 'property.duplicate'; id: string; newId: string; viewId?: string }
   | { type: 'property.option.add'; id: string; option: DbOption }
   | { type: 'property.option.color'; id: string; optionId: string; color: DbOptionColor }

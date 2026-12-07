@@ -815,12 +815,16 @@ function property(
     const displayPropertyIds = relation.displayPropertyIds === undefined
       ? previous?.relation?.databaseId === databaseId ? previous.relation.displayPropertyIds : undefined
       : unique(array(relation.displayPropertyIds, 'relation display properties').map(id), 'relation display properties');
-    if (displayPropertyIds && displayPropertyIds.length > MAX_DATABASE_PROPERTIES)
+    const displayPropertyOrder = relation.displayPropertyOrder === undefined
+      ? previous?.relation?.databaseId === databaseId ? previous.relation.displayPropertyOrder : undefined
+      : unique(array(relation.displayPropertyOrder, 'relation display order').map(id), 'relation display order');
+    if ((displayPropertyIds?.length ?? 0) > MAX_DATABASE_PROPERTIES || (displayPropertyOrder?.length ?? 0) > MAX_DATABASE_PROPERTIES)
       fail('Too many relation display properties');
     result.relation = {
       databaseId,
       ...(relation.limit === 1 && { limit: 1 }),
       ...(displayPropertyIds?.length && { displayPropertyIds }),
+      ...(displayPropertyOrder?.length && { displayPropertyOrder }),
     };
   }
   if (type === 'rollup') {
@@ -1246,6 +1250,13 @@ export function chartSafeDatabaseContent(content: string, publicDatabaseId?: str
   try {
     const raw = object(JSON.parse(content), 'database') as unknown as DbData;
     let projected = projectDatabaseConditionalColors(projectDatabaseTemplates(raw));
+    if (projected.schema.properties.some(({ relation }) => relation?.displayPropertyOrder !== undefined)) {
+      projected = { ...projected, schema: { properties: projected.schema.properties.map((property) => {
+        if (property.relation?.displayPropertyOrder === undefined) return property;
+        const { displayPropertyOrder: _order, ...relation } = property.relation;
+        return { ...property, relation };
+      }) } };
+    }
     if (raw.rowLayoutTabs !== undefined) {
       const enabled = raw.rowLayoutTabs?.enabled === true;
       projected = { ...projected };
@@ -3411,7 +3422,9 @@ export function applyDatabaseMutation(
       if (!old?.relation || old.relation.databaseId !== databaseId)
         throw new DatabaseRelationDisplayConflictError('The relation target changed. Reopen its display settings.');
       const displayPropertyIds = array(action.displayPropertyIds, 'relation display properties');
-      const next = property({ ...old, relation: { ...old.relation, displayPropertyIds } });
+      const next = property({ ...old, relation: { ...old.relation, displayPropertyIds,
+        ...(action.displayPropertyOrder !== undefined && { displayPropertyOrder: action.displayPropertyOrder }),
+      } });
       if (JSON.stringify(next.relation) === JSON.stringify(old.relation)) return data;
       data.schema.properties[data.schema.properties.indexOf(old)] = next;
       break;

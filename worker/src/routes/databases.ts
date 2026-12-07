@@ -603,7 +603,8 @@ async function decorate(
     permission: permission!,
   })), { relatedRows: options, people: authenticated ? peopleIds : undefined });
   return projectDatabaseRelationDisplay(projected, displayRelated, {
-    isPublic: !authenticated, people: displayPeople ? await readPeople() : undefined,
+    isPublic: !authenticated, includeDisplayOrder: authenticated && editor,
+    people: displayPeople ? await readPeople() : undefined,
   });
 }
 async function validateReferences(
@@ -677,6 +678,18 @@ async function validateReferences(
       // Copy plans carry settings already stored on the source. Missing target fields are projected away on read.
       const newDisplay = plannedDatabases ? []
         : prop.relation.displayPropertyIds?.filter((id) => !previousDisplay.includes(id)) ?? [];
+      const previousOrder = changed ? [] : old?.relation?.displayPropertyOrder ?? [];
+      const order = prop.relation.displayPropertyOrder ?? [];
+      const orderChanged = !plannedDatabases && !equal(order, previousOrder);
+      if (orderChanged) {
+        const target = prop.relation.databaseId === page.id ? next :
+          (await resolve(prop)) ?? deny('Related database is not accessible', 403);
+        const eligible = new Set(target.schema.properties.filter((field) =>
+          field.type === 'title' || databaseRelationDisplayPropertyAllowed(field),
+        ).map(({ id }) => id));
+        if (order.some((id) => !previousOrder.includes(id) && !eligible.has(id)))
+          deny('Invalid relation display order property');
+      }
       const changedCells = cells.filter(
         ({ current, previous }) => changed || !equal(previous?.[prop.id], current[prop.id]),
       );
