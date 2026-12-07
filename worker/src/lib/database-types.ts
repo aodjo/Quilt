@@ -467,6 +467,9 @@ export interface DbFormSubmissionPage {
   relatedPages?: Record<string, DbFormReference[]>;
 }
 export const TIMELINE_LOAD_LIMITS = [10, 25, 50, 100, 250] as const;
+export const TIMELINE_SCALES = ['hours', 'day', 'week', 'biweek', 'month', 'quarter', 'year', 'fiveYears'] as const;
+export type DbTimelineScale = (typeof TIMELINE_SCALES)[number];
+export const DEFAULT_TIMELINE_SCALE: DbTimelineScale = 'month';
 export const DATABASE_CHART_TYPES = ['vertical', 'horizontal', 'line', 'donut', 'number'] as const;
 export const DATABASE_CHART_AGGREGATIONS = [
   'count', 'count_values', 'count_unique', 'sum', 'average', 'median', 'min', 'max',
@@ -566,6 +569,7 @@ export interface DbView {
   dateProperty?: string;
   mapBy?: string;
   timelineEndProperty?: string;
+  timelineScale?: DbTimelineScale;
   timelineTableVisible?: boolean;
   timelineColumns?: DbTimelineColumn[];
   timelineLoadLimit?: number;

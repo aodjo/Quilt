@@ -1458,6 +1458,9 @@ function DatabasePanel({
           mutate({ type: 'view.row.parentMove', id: view.id, expectedRevision: data.revision, historyId: crypto.randomUUID(), ...move }) : undefined}
         confirmTableReorderSorts={!!savedView?.sorts.length}
         onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
+        onTimelineScale={canConfigure && !archivedOnly
+          ? (timelineScale) => mutate({ type: 'view.update', id: view.id, patch: { timelineScale } })
+          : undefined}
         onTimelineTableVisibility={
           canConfigure
             ? (visible) =>

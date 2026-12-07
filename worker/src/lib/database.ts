@@ -78,6 +78,7 @@ import {
   MAX_DATABASE_ROW_LAYOUT_TAB_NAME_LENGTH,
   MAX_ROW_PINNED_PROPERTIES,
   TIMELINE_LOAD_LIMITS,
+  TIMELINE_SCALES,
   FEED_LOAD_LIMITS,
   DASHBOARD_WIDGET_LIMIT,
   DASHBOARD_ROW_WIDGET_LIMIT,
@@ -1946,6 +1947,11 @@ function view(
     const propertyId = id(value.mapBy);
     if (properties.some(({ id, type }) => id === propertyId && type === 'place')) result.mapBy = propertyId;
     else if (previous !== 'stored' && previousView?.mapBy !== propertyId) fail('Map views require a place property');
+  }
+  if (value.timelineScale !== undefined) {
+    const scale = TIMELINE_SCALES.find((entry) => entry === value.timelineScale);
+    if (!scale) fail('Invalid timeline scale');
+    result.timelineScale = scale;
   }
   if (value.timelineTableVisible !== undefined) {
     if (typeof value.timelineTableVisible !== 'boolean') fail('Invalid timeline table visibility');

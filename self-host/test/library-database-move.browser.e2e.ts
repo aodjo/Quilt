@@ -11,7 +11,7 @@ import { chromium, type Locator } from 'playwright';
 import { parseContent } from '../../client/src/lib/editor/serialization';
 import { createWorkspace } from '../../worker/src/db/workspaces';
 import { EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
-import type { DbData, DbMutation } from '../../worker/src/lib/database-types';
+import type { DbData, DbMutation, DbTimelineScale } from '../../worker/src/lib/database-types';
 import type { LibraryMoveResult, LibraryNestedMoveHistoryRequest, LibraryNestedMoveHistoryResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
 import type { AppEnv, Page } from '../../worker/src/types';
@@ -633,6 +633,17 @@ try {
   const timelineBarBody = '날짜 막대에 놓아도 원본 문서 본문이 유지됩니다';
   await saveBody(timelineBarDoc, timelineBarBody);
   await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
+  const timelineScale = page.getByRole('combobox', { name: '시간 단위', exact: true });
+  assert.equal(await timelineScale.inputValue(), 'month');
+  const saveTimelineScale = async (path: string, method: 'POST' | 'PATCH', scale: DbTimelineScale) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === path && entry.request().method() === method),
+      timelineScale.selectOption(scale),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    await timelineScale.and(page.locator(':enabled')).waitFor();
+  };
+  await saveTimelineScale(`${timelineApi}/mutate`, 'POST', 'week');
   const timelineChart = page.locator('.qdb-timeline-chart');
   const timelineScroll = page.locator('.qdb-timeline-scroll');
   const chartGeometry = () => timelineScroll.evaluate((element) => ({
@@ -731,6 +742,7 @@ try {
     return scheduled.cells;
   };
 
+  assert.equal(await timelineScale.inputValue(), 'week');
   const beforeTimelineAdvance = await chartGeometry();
   await page.getByRole('button', { name: '다음 기간', exact: true }).click();
   const afterTimelineAdvance = await chartGeometry();
@@ -755,7 +767,7 @@ try {
   await timelineSearch.press('Escape');
   await timelinePicker.waitFor({ state: 'hidden' });
 
-  await page.getByRole('combobox', { name: '시간 단위' }).selectOption('month');
+  await saveTimelineScale(`${timelineApi}/mutate`, 'POST', 'month');
   await page.locator('.qdb-timeline-controls').getByRole('button', { name: '오늘', exact: true }).click();
   await timelineTrigger(2).click();
   const scheduledMonth = await scheduleTimelineRow(timelineGroupDoc, timelineGroupRow.rowId);
@@ -773,7 +785,8 @@ try {
   } });
   await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineRangeView}`);
   await page.locator('.qdb-timeline-scroll').evaluate((element) => { element.style.width = '730px'; });
-  await page.getByRole('combobox', { name: '시간 단위' }).selectOption('day');
+  assert.equal(await timelineScale.inputValue(), 'month');
+  await saveTimelineScale(`${timelineApi}/mutate`, 'POST', 'day');
   await page.locator('.qdb-timeline-controls').getByRole('button', { name: '오늘', exact: true }).click();
   await timelineTrigger(1).click();
   const scheduledDay = await scheduleTimelineRow(timelineBarDoc, timelineBarRow.rowId);
@@ -846,6 +859,32 @@ try {
   await timelineTrack(timelineBefore.rowId).getByText('날짜 없음', { exact: true }).waitFor();
   await assertTableImportOrder();
   console.log('Verified timeline table row imports preserve placement, status and empty dates across undo, redo and reload.');
+
+  stage = 'persisting the timeline zoom independently on native and linked views';
+  await saveTimelineScale(`${timelineApi}/mutate`, 'POST', 'week');
+  assert.equal((await request<DbData>(timelineApi)).views.find(({ id }) => id === timelineViewId)?.timelineScale, 'week');
+  await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineRangeView}`);
+  assert.equal(await timelineScale.inputValue(), 'day');
+  await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
+  assert.equal(await timelineScale.inputValue(), 'week');
+
+  const timelineHost = await makePage('연결된 타임라인의 확대 단계 검증', { type: 'database' });
+  const timelineLinkId = crypto.randomUUID();
+  const timelineLinkApi = `/api/database/linked/${timelineLinkId}`;
+  const timelineLinkUrl = `${origin}/${timelineHost.id}?view=${timelineLinkId}`;
+  await request(`/api/database/${timelineHost.id}/linked-sources`, 'POST', { id: timelineLinkId, sourceId: timelineDatabase.id });
+  const timelineLink = await request<{ data: DbData; viewRevision: string }>(timelineLinkApi);
+  await request(timelineLinkApi, 'PATCH', { viewRevision: timelineLink.viewRevision,
+    view: { ...timelineLink.data.views[0], type: 'timeline', dateProperty: timelineStart.id } });
+  await page.goto(timelineLinkUrl);
+  assert.equal(await timelineScale.inputValue(), 'month');
+  await saveTimelineScale(timelineLinkApi, 'PATCH', 'quarter');
+  assert.equal((await request<{ data: DbData }>(timelineLinkApi)).data.views[0].timelineScale, 'quarter');
+  await page.reload();
+  assert.equal(await timelineScale.inputValue(), 'quarter');
+  await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
+  assert.equal(await timelineScale.inputValue(), 'week');
+  console.log('Verified new timelines start at Month and zoom persists independently for native and linked timelines.');
 
   stage = 'dropping sidebar documents at grouped list row edges';
   const listDatabase = await makePage('목록에서 문서를 옮길 데이터베이스', { type: 'database' });

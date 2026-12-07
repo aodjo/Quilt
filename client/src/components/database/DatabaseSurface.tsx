@@ -44,7 +44,7 @@ import {
   withSubItemAncestors,
   type SubItemOutline,
 } from '../../lib/databaseSubItems';
-import type { DbBulkRowMutation, DbChartSlice, DbDashboardFilter, DbDashboardRow, DbGroupSettings } from '../../../../worker/src/lib/database-types';
+import type { DbBulkRowMutation, DbChartSlice, DbDashboardFilter, DbDashboardRow, DbGroupSettings, DbTimelineScale } from '../../../../worker/src/lib/database-types';
 import type { DashboardViewMutation } from './DashboardWidgetViewSettings';
 import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
@@ -104,6 +104,7 @@ interface Props {
   canMoveRow?: (row: DbRow) => boolean;
   onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
   onTimelineTableVisibility?: (visible: boolean) => void;
+  onTimelineScale?: (scale: DbTimelineScale) => Promise<unknown>;
   onMoveTimelineRow?: (rowId: string, beforeId: string | null) => void;
   onMoveBoardRow?: (rowId: string, beforeId: string | null, cells?: Record<string, DbValue>) => void;
   onReorderTableRow?: ReorderTableRow;
@@ -258,6 +259,7 @@ export function DatabaseSurface({
   canMoveRow,
   onDependencyChange,
   onTimelineTableVisibility,
+  onTimelineScale,
   onMoveTimelineRow,
   onMoveBoardRow,
   onReorderTableRow,
@@ -676,6 +678,7 @@ export function DatabaseSurface({
         onScheduleRow={readOnly ? undefined : onScheduleRow}
         onDependencyChange={readOnly ? undefined : onDependencyChange}
         onTableVisibility={readOnly ? undefined : onTimelineTableVisibility}
+        onScaleChange={onTimelineScale}
         onMoveRow={readOnly ? undefined : onMoveTimelineRow}
         onMoveColumn={readOnly ? undefined : onMoveTimelineColumn}
         onAggregate={readOnly ? undefined : onTimelineAggregate}

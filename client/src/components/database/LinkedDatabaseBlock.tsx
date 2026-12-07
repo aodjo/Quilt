@@ -632,6 +632,7 @@ export function LinkedDatabaseBlock({
             : undefined
         }
         onReorderTableRow={!readOnly && result.canConfigure ? reorderLinkedRow : undefined}
+        onTimelineScale={canConfigure ? (timelineScale) => changeLinkedView({ timelineScale }) : undefined}
         onReparentTableRows={canEditHierarchy && canConfigure ? async (move) => {
           setError('');
           try {

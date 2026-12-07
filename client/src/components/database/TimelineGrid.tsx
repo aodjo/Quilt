@@ -25,6 +25,7 @@ import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-grouping';
 import type { LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
 import { timelineColumns, timelineColumnWidth } from '../../../../worker/src/lib/database-timeline';
+import { DEFAULT_TIMELINE_SCALE, TIMELINE_SCALES, type DbTimelineScale as Scale } from '../../../../worker/src/lib/database-types';
 import { useI18n } from '../../i18n';
 import {
   TimelineGroupHeader,
@@ -50,8 +51,6 @@ const BAR_TOP = 5;
 const BAR_HEIGHT = 27;
 const MIN_BAR_WIDTH = 16;
 const INITIAL_SCHEDULE_WIDTH = 200;
-const SCALES = ['hours', 'day', 'week', 'biweek', 'month', 'quarter', 'year', 'fiveYears'] as const;
-type Scale = (typeof SCALES)[number];
 type EditMode = 'start' | 'end' | 'move';
 type TimelineDocumentDrop = { surface: 'chart'; key: string } | { surface: 'table'; target: TimelinePlacement };
 
@@ -156,6 +155,7 @@ interface Props {
   onUpdate?: (row: DbRow, cells: Record<string, DbValue>) => void;
   onScheduleRow?: (row: DbRow, cells: Record<string, DbValue>) => Promise<unknown>;
   onTableVisibility?: (visible: boolean) => void;
+  onScaleChange?: (scale: Scale) => Promise<unknown>;
   onMoveRow?: (rowId: string, beforeId: string | null) => void;
   onMoveColumn?: (propertyId: string, targetId: string, side: 'before' | 'after') => void;
   onAggregate?: (propertyId: string, operation: DbViewAggregation | '') => void;
@@ -181,6 +181,7 @@ export function TimelineGrid({
   onUpdate,
   onScheduleRow,
   onTableVisibility,
+  onScaleChange,
   onMoveRow,
   onMoveColumn,
   onAggregate,
@@ -188,7 +189,9 @@ export function TimelineGrid({
 }: Props) {
   const { t, locale } = useI18n();
   const [axisAnchor, setAxisAnchor] = useState(() => localCoordinate(new Date()));
-  const [scale, setScale] = useState<Scale>('week');
+  const [scaleOverride, setScaleOverride] = useState<{ viewId: string; value: Scale; saving: boolean }>();
+  const currentScaleOverride = scaleOverride?.viewId === view.id ? scaleOverride : undefined;
+  const scale = currentScaleOverride?.value ?? view.timelineScale ?? DEFAULT_TIMELINE_SCALE;
   const [localTableVisibility, setLocalTableVisibility] = useState<boolean>();
   const [extraRows, setExtraRows] = useState({ limit: 0, extra: 0 });
   const [collapsedGroups, setCollapsedGroups] = useState<{ scope: string; keys: Set<string> }>();
@@ -667,11 +670,18 @@ export function TimelineGrid({
         <select
           aria-label={t('dbx.timeline.scale')}
           value={scale}
-          onChange={(event) =>
-            setScale(SCALES.find((entry) => entry === event.target.value) ?? 'week')
-          }
+          disabled={currentScaleOverride?.saving}
+          onChange={(event) => {
+            const next = TIMELINE_SCALES.find((entry) => entry === event.currentTarget.value);
+            if (!next || next === scale) return;
+            const override = { viewId: view.id, value: next, saving: !!onScaleChange };
+            setScaleOverride(override);
+            if (onScaleChange) void onScaleChange(next).catch(() => {}).finally(() => {
+              setScaleOverride((current) => current === override ? undefined : current);
+            });
+          }}
         >
-          {SCALES.map((entry) => (
+          {TIMELINE_SCALES.map((entry) => (
             <option key={entry} value={entry}>
               {t(`dbx.timeline.scale.${entry}`)}
             </option>
