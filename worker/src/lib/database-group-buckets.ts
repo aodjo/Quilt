@@ -183,12 +183,31 @@ export function databaseGroupToday(now: Date, timeZone?: string): string {
   return dayString(todayInZone(now, timeZone));
 }
 
-function calendarBounds(property: DbProperty, date: Date, mode: CalendarMode): [Date, Date] {
+function groupWeekStart(property: DbProperty, settings?: DbGroupSettings | null) {
+  if (property.type === 'date') return settings?.weekStartsOn ?? 0;
+  return isDateRangeRollup(property) ? 0 : 1;
+}
+
+function calendarGroupDate(day: string) {
+  if (!/^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}$/.test(day)) return undefined;
+  const date = new Date(`${day}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && dayString(date) === day ? date : undefined;
+}
+
+export function legacyDatabaseGroupWeekStart(property: DbProperty, settings: DbGroupSettings): 1 | undefined {
+  if (property.type !== 'date' || settings.mode !== 'week') return undefined;
+  const prefix = 'date:week:';
+  const isMondayBucket = (key: string) =>
+    key.startsWith(prefix) && calendarGroupDate(key.slice(prefix.length))?.getUTCDay() === 1;
+  // Shifting a saved group would change which Sunday rows are hidden or ordered.
+  if (settings.weekStartsOn === 1 || settings.order?.some(isMondayBucket) || settings.hidden?.some(isMondayBucket))
+    return 1;
+}
+
+function calendarBounds(date: Date, mode: CalendarMode, weekStartsOn: number): [Date, Date] {
   const start = new Date(date.getTime());
-  if (mode === 'week') {
-    const weekStartsOn = isDateRangeRollup(property) ? 0 : 1;
+  if (mode === 'week')
     start.setUTCDate(start.getUTCDate() - (start.getUTCDay() - weekStartsOn + 7) % 7);
-  }
   if (mode === 'month') start.setUTCDate(1);
   if (mode === 'year') start.setUTCMonth(0, 1);
   const end = new Date(start.getTime());
@@ -213,14 +232,14 @@ function dateGroup(
   date: Date,
   mode: CalendarMode | 'relative',
   now: Date,
-  zone?: string,
+  settings?: DbGroupSettings | null,
 ): DatabaseGroupMember {
   const calendar = mode === 'relative' ? 'month' : mode;
-  const [unclippedStart, unclippedEnd] = calendarBounds(property, date, calendar);
+  const [unclippedStart, unclippedEnd] = calendarBounds(date, calendar, groupWeekStart(property, settings));
   let start = unclippedStart;
   let end = unclippedEnd;
   if (mode === 'relative') {
-    const today = todayInZone(now, zone);
+    const today = todayInZone(now, settings?.timeZone);
     const days = (date.getTime() - today.getTime()) / oneDayMs;
     const period = relativePeriods.find(({ start, end }) => days >= start && days <= end);
     if (period) return relativeGroup(property, period, today);
@@ -285,7 +304,7 @@ export function databaseTransformedGroupMember(
   } else {
     day = asCalendarDate(raw);
   }
-  return day && dateGroup(property, day, mode, now, settings?.timeZone);
+  return day && dateGroup(property, day, mode, now, settings);
 }
 
 export function databaseFixedTransformedGroups(
@@ -312,7 +331,7 @@ export function databaseTransformedGroupKey(
   key: string,
   property: DbProperty,
   settings?: DbGroupSettings | null,
-): { modes: readonly DbGroupMode[]; fitsRange?: boolean } | undefined {
+): { modes: readonly DbGroupMode[]; fitsRange?: boolean; fitsWeek?: boolean } | undefined {
   if (key === outsideRange.key) return { modes: ['numberRange'], fitsRange: true };
   if (key === otherInitial.key) return { modes: ['initial'] };
   if (key.startsWith(statusCategoryPrefix) && isDatabaseStatusCategory(key.slice(statusCategoryPrefix.length)))
@@ -320,10 +339,16 @@ export function databaseTransformedGroupKey(
   if (relativePeriods.some(({ period }) => key === `relative:${period}`)) return { modes: ['relative'] };
   if (key.startsWith('date:')) {
     const [, mode, day, extra] = key.split(':');
-    if (extra !== undefined || !calendarMode(mode) ||
-        !day || !/^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}$/.test(day)) return undefined;
-    const date = new Date(`${day}T00:00:00Z`);
-    if (!Number.isFinite(date.getTime()) || dayString(calendarBounds(property, date, mode)[0]) !== day) return undefined;
+    if (extra !== undefined || !calendarMode(mode) || !day) return undefined;
+    const date = calendarGroupDate(day);
+    if (!date) return undefined;
+    const weekStartsOn = groupWeekStart(property, settings);
+    if (mode === 'week' && property.type === 'date') {
+      const weekday = date.getUTCDay();
+      if (weekday === 0 || weekday === 1) return { modes: [mode], fitsWeek: weekday === weekStartsOn };
+      return undefined;
+    }
+    if (dayString(calendarBounds(date, mode, weekStartsOn)[0]) !== day) return undefined;
     return { modes: mode === 'month' ? ['month', 'relative'] : [mode] };
   }
   try {

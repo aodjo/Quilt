@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { groupBuckets, groupCellValue } from '../../client/src/lib/databaseGrouping';
+import { parseDatabaseSnapshot } from '../../client/src/lib/databaseSnapshot';
 import {
   applyDatabaseMutation,
   chartSafeDatabaseContent,
@@ -330,8 +331,13 @@ test('date grouping uses calendar boundaries and a configured relative time zone
   assert.equal(databaseGroupToday(now), '2026-10-31');
   assert.equal(databaseGroupToday(now, 'Asia/Seoul'), '2026-11-01');
   assert.deepEqual(group('2026-11-20T23:50:00-05:00/2026-11-21T23:59:00-05:00', 'week'), {
-    key: 'date:week:2026-11-16', value: '2026-11-16',
-    bucket: { kind: 'date', mode: 'week', start: '2026-11-16', end: '2026-11-22' },
+    key: 'date:week:2026-11-15', value: '2026-11-15',
+    bucket: { kind: 'date', mode: 'week', start: '2026-11-15', end: '2026-11-21' },
+  });
+  assert.equal(group('2026-11-22', 'week').key, 'date:week:2026-11-22');
+  assert.deepEqual(group('2027-01-01', 'week'), {
+    key: 'date:week:2026-12-27', value: '2026-12-27',
+    bucket: { kind: 'date', mode: 'week', start: '2026-12-27', end: '2027-01-02' },
   });
   assert.equal(group('2026-02-17', 'month').key, 'date:month:2026-02-01');
   assert.equal(group('2026-02-17T23:50:00-05:00', 'day').key, 'date:day:2026-02-17');
@@ -361,6 +367,58 @@ test('date grouping uses calendar boundaries and a configured relative time zone
     key: 'date:month:2026-10-01', value: '2026-10-01',
     bucket: { kind: 'date', mode: 'month', start: '2026-10-01', end: '2026-10-01' },
   });
+});
+
+test('existing Monday date buckets preserve membership and visibility in native, linked, and frozen views', () => {
+  const date: DbProperty = { id: 'date', name: 'Date', type: 'date' };
+  let data = applyDatabaseMutation(fixture(), { type: 'property.add', property: date });
+  data = applyDatabaseMutation(data, { type: 'row.update', id: 'one', cells: { date: '2026-12-06' } });
+  data = applyDatabaseMutation(data, { type: 'row.update', id: 'two', cells: { date: '2026-12-07' } });
+  const sunday: DbGroupSettings = { propertyId: 'date', mode: 'week', sort: 'asc', hidden: ['date:week:2026-12-06'] };
+  const unchangedLegacy: DbGroupSettings = {
+    propertyId: 'date', mode: 'week', sort: 'manual',
+    order: ['date:week:2026-12-07', 'date:week:2026-11-30'], hidden: ['date:week:2026-12-07'],
+  };
+  const monday: DbGroupSettings = { ...unchangedLegacy, weekStartsOn: 1 };
+  const inactiveLegacy = { ...unchangedLegacy, mode: 'day' as const, order: [], hidden: [] };
+  const newView = { ...data.views[0], groupBy: 'date', groupSettings: sunday };
+  const legacyView = { ...data.views[1], groupBy: 'date', groupSettings: unchangedLegacy };
+  const legacySnapshot = JSON.stringify({ ...data, views: [newView, legacyView] });
+
+  const normalized = normalizeDatabase(JSON.parse(legacySnapshot));
+  assert.deepEqual(normalized.views[0].groupSettings, sunday);
+  assert.deepEqual(normalized.views[1].groupSettings, monday);
+  assert.deepEqual(parseDatabaseSnapshot(legacySnapshot)?.views[1].groupSettings, monday);
+  assert.deepEqual(linkedViewForCurrentSchema(legacyView, data).groupSettings, monday);
+  assert.deepEqual(validateLinkedDatabaseView(legacyView, data).groupSettings, monday);
+  assert.deepEqual(validateLinkedDatabaseView(newView, data).groupSettings, sunday);
+  assert.deepEqual(linkedViewForCurrentSchema({ ...legacyView, groupSettings: inactiveLegacy }, data).groupSettings, inactiveLegacy);
+
+  const changed = applyDatabaseMutation(normalized, {
+    type: 'view.update', id: 'board', patch: { name: 'Renamed board' },
+  });
+  assert.deepEqual(changed.views[1].groupSettings, monday);
+  const mondayGroups = groupBuckets(changed, changed.rows, date, monday, { label: String });
+  assert.deepEqual(mondayGroups.map(({ key, rows }) => [key, rows.map(({ id }) => id)]), [
+    ['date:week:2026-12-07', ['two']], ['date:week:2026-11-30', ['one']], [EMPTY_CHART_GROUP, ['three']],
+  ]);
+
+  // Both views of one published source can use different boundaries.
+  const publication = projectDatabaseGroupSettings({ ...changed, rows: changed.rows.slice(0, 1) }, { includedRowsOnly: true });
+  assert.deepEqual(publication.views[0].groupSettings, sunday);
+  assert.deepEqual(publication.views[1].groupSettings, { ...monday, order: ['date:week:2026-11-30'], hidden: [] });
+  assert.deepEqual(parseDatabaseSnapshot(JSON.stringify(publication))?.views[1].groupSettings, publication.views[1].groupSettings);
+
+  const staleKeys = {
+    ...legacyView, groupSettings: { ...unchangedLegacy, hidden: ['date:week:2026-12-06', 'date:week:2026-12-07'] },
+  };
+  assert.deepEqual(validateLinkedDatabaseView(staleKeys, data).groupSettings, monday);
+  assert.throws(() => validateLinkedDatabaseView({
+    ...newView, groupSettings: { ...sunday, hidden: ['date:week:2026-12-08'] },
+  }, data), /Invalid group key/);
+  assert.equal(databaseGroupMembers(date, '2026-12-06', undefined, undefined, monday)[0].key, 'date:week:2026-11-30');
+  assert.equal(databaseGroupMembers(date, '2026-12-06', undefined, undefined, { propertyId: 'date', mode: 'week' })[0].key,
+    'date:week:2026-12-06');
 });
 
 test('numeric ranges use exclusive max boundaries, clipped ends, and bounded decimal steps', () => {

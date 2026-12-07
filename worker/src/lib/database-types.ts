@@ -554,6 +554,8 @@ export interface DbGroupSettings {
   mode?: DbGroupMode;
   range?: DbGroupRange;
   timeZone?: string;
+  /** Preserves Monday-based bucket identities from older date-week settings. */
+  weekStartsOn?: 1;
   sort?: 'manual' | 'asc' | 'desc';
   order?: string[];
   hidden?: string[];

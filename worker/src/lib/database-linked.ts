@@ -12,6 +12,7 @@ import {
   getGroupProperty,
   isDatabaseGroupRange,
   isDatabaseGroupTimeZone,
+  legacyDatabaseGroupWeekStart,
   migrateDatabaseGroupKeys,
   type GroupAxis,
 } from './database-grouping';
@@ -143,6 +144,9 @@ export function linkedViewForCurrentSchema(view: DbView, data: DbData): DbView {
       delete repaired.range;
     if (repaired.timeZone && (!modes.includes('relative') || !isDatabaseGroupTimeZone(repaired.timeZone)))
       delete repaired.timeZone;
+    const legacyWeekStart = legacyDatabaseGroupWeekStart(property, repaired);
+    if (legacyWeekStart === undefined) delete repaired.weekStartsOn;
+    else repaired.weekStartsOn = legacyWeekStart;
     const valid = (key: string) => databaseGroupKeyStatus(property, key, mode, repaired) === 'valid';
     for (const field of ['order', 'hidden'] as const) {
       const keys = settings[field];

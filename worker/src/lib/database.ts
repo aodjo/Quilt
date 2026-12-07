@@ -126,6 +126,7 @@ import {
   isDatabaseGroupRange,
   isDatabaseGroupTimeZone,
   isDateRangeRollup,
+  legacyDatabaseGroupWeekStart,
   projectDatabaseGroupSettings,
   supportsDatabaseGrouping,
 } from './database-grouping';
@@ -1889,17 +1890,27 @@ function view(
         if (typeof entry.hideEmpty !== 'boolean') fail('Invalid empty group visibility');
         settings.hideEmpty = entry.hideEmpty as boolean;
       }
+      if (property.type === 'date' && settings.mode === 'week' && entry.weekStartsOn !== undefined) {
+        if (entry.weekStartsOn !== 1) fail('Invalid group week start');
+        settings.weekStartsOn = 1;
+      }
       for (const field of ['order', 'hidden'] as const) {
         if (entry[field] === undefined) continue;
         const keys = array(entry[field], 'group keys');
         if (keys.length > 10000) fail('Too many group keys');
         const parsed = unique(keys.map((raw) => text(raw, 'group key', 4 * 1024 * 1024)), 'group keys');
-        settings[field] = migrateDatabaseGroupKeys(property, parsed, field)
-          .filter((key) => {
-            const status = databaseGroupKeyStatus(property, key, multiMode, settings);
-            if (status === 'invalid') return fail('Invalid group key');
-            return status === 'valid';
-          });
+        settings[field] = migrateDatabaseGroupKeys(property, parsed, field);
+      }
+      const legacyWeekStart = legacyDatabaseGroupWeekStart(property, settings);
+      if (legacyWeekStart !== undefined) settings.weekStartsOn = legacyWeekStart;
+      for (const field of ['order', 'hidden'] as const) {
+        const keys = settings[field];
+        if (!keys) continue;
+        settings[field] = keys.filter((key) => {
+          const status = databaseGroupKeyStatus(property, key, multiMode, settings);
+          if (status === 'invalid') return fail('Invalid group key');
+          return status === 'valid';
+        });
       }
       return settings;
     };

@@ -18,6 +18,7 @@ export {
   isDatabaseGroupRange,
   isDatabaseGroupTimeZone,
   isDateRangeRollup,
+  legacyDatabaseGroupWeekStart,
   type DatabaseGroupBucket,
 } from './database-group-buckets';
 
@@ -130,7 +131,8 @@ export function databaseGroupKeyStatus(
   }
   const transformed = databaseTransformedGroupKey(key, property, settings);
   if (!transformed) return 'invalid';
-  return transformed.modes.includes(mode) && transformed.fitsRange !== false ? 'valid' : 'stale';
+  return transformed.modes.includes(mode) && transformed.fitsRange !== false && transformed.fitsWeek !== false
+    ? 'valid' : 'stale';
 }
 
 export function migrateDatabaseGroupKeys(
@@ -233,6 +235,7 @@ export function projectDatabaseGroupSettings(
       const scope = JSON.stringify([
         multiMode, mode, mode === 'numberRange' ? settings.range : undefined,
         mode !== 'exact' ? settings.timeZone : undefined,
+        mode === 'week' ? settings.weekStartsOn : undefined,
       ]);
       let known = byMode.get(scope);
       if (!known) {

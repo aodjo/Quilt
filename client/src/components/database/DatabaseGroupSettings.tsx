@@ -111,6 +111,7 @@ function GroupAxis({
   const changeMode = (nextMode: DbGroupMode) =>
     changeSettings({
       mode: nextMode,
+      weekStartsOn: undefined,
       order: undefined,
       hidden: undefined,
       ...(nextMode === 'numberRange' && { range, sort: settings?.sort ?? 'asc' }),

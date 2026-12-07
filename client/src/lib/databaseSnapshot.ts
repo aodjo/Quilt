@@ -1,7 +1,7 @@
 import { normalizeDatabase } from '../../../worker/src/lib/database';
 import { pruneDependencyLinks } from '../../../worker/src/lib/database-dependencies';
 import { projectDatabaseGroupSettings } from '../../../worker/src/lib/database-grouping';
-import type { DbData } from './api';
+import type { DbData } from '../../../worker/src/lib/database-types';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
