@@ -7,7 +7,7 @@ export interface DatabaseRowMoveSibling {
 
 export type DatabaseRowViewPlacement = Pick<LibraryDatabasePlacement, 'viewId' | 'linked'> & (
   | { rowId: string; position: 'before' | 'after'; titleContains?: string; group?: LibraryDatabaseDropGroup }
-  | { position: 'last' }
+  | { position: 'last'; group?: LibraryDatabaseDropGroup }
 );
 
 export interface DatabaseRowMoveRequest {

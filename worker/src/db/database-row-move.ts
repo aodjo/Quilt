@@ -43,7 +43,7 @@ export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | nul
   if (move.placement) {
     const view = move.placement;
     const { titleContains } = placement as Record<string, unknown>;
-    if (view.subgroup || (view.group && !('rowId' in view)) || sibling !== undefined || insertAtStart !== undefined) return null;
+    if (view.subgroup || sibling !== undefined || insertAtStart !== undefined) return null;
     if (titleContains !== undefined &&
       (view.group || !('rowId' in view) || typeof titleContains !== 'string' || !titleContains.trim() || titleContains.length > 20000)) return null;
     if ('rowId' in view) viewPlacement = { ...view, ...(titleContains !== undefined && { titleContains }) };
