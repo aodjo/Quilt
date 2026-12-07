@@ -60,11 +60,13 @@ function StatusFilterValue({
   property,
   update,
   disabled,
+  groupStatusOptions,
 }: {
   filter: DbFilter;
   property?: DbProperty;
   update: (patch: Partial<DbFilter>) => void;
   disabled?: boolean;
+  groupStatusOptions?: boolean;
 }) {
   const { t } = useI18n();
   const id = useId();
@@ -109,7 +111,8 @@ function StatusFilterValue({
     .filter(({ id }) => optionCategories.get(id) === category).map(({ id }) => optionTarget(id));
   const explicitlySelected = (target: DbStatusFilterTarget) => selectedKeys.has(statusTargetKey(target));
   const checked = (target: DbStatusFilterTarget) => {
-    if (explicitlySelected(target)) return true;
+    const selectedDirectly = explicitlySelected(target);
+    if (!groupStatusOptions || selectedDirectly) return selectedDirectly;
     const category = categoryFor(target);
     if (!category) return false;
     if (target.type === 'option') return explicitlySelected(categoryTarget(category));
@@ -137,6 +140,10 @@ function StatusFilterValue({
     const withoutCategory = () => selected.filter((item) => categoryFor(item) !== category);
     let next = explicitlySelected(target) ? selected.filter((item) => statusTargetKey(item) !== statusTargetKey(target))
       : [...selected, target];
+    if (!groupStatusOptions) {
+      update({ statusTargets: next, value: undefined });
+      return;
+    }
     if (target.type === 'category') {
       next = checked(target) ? withoutCategory() : [...withoutCategory(), target];
     } else if (category) {
@@ -222,7 +229,8 @@ function StatusFilterValue({
             {entries.map(({ target, label }) => {
               const key = statusTargetKey(target);
               const isChecked = checked(target);
-              const partial = target.type === 'category' && !isChecked && membersOf(target.value).some(explicitlySelected);
+              const partial = !!groupStatusOptions && target.type === 'category' &&
+                !isChecked && membersOf(target.value).some(explicitlySelected);
               return (
                 <label key={key}>
                   <input
@@ -244,7 +252,9 @@ function StatusFilterValue({
   );
 }
 
-export function DatabaseFilterValue({ filter, property, update, choices, disabled, inputType, commitOnBlur, computedDate, placeholder, maxLength }: {
+export function DatabaseFilterValue({
+  filter, property, update, choices, disabled, inputType, commitOnBlur, computedDate, placeholder, maxLength, groupStatusOptions,
+}: {
   filter: DbFilter;
   property?: DbProperty;
   update: (patch: Partial<DbFilter>) => void;
@@ -255,13 +265,15 @@ export function DatabaseFilterValue({ filter, property, update, choices, disable
   computedDate?: boolean;
   placeholder?: string;
   maxLength?: number;
+  groupStatusOptions?: boolean;
 }) {
   const { t } = useI18n();
   if (!filterUsesValue(filter.operator)) return null;
   if (isDatabaseDateFilterValue(filter, property, computedDate))
     return <DatabaseDateFilterValue filter={filter} property={property} disabled={disabled} immediate={commitOnBlur} update={update} />;
   if (isStatusEquality(filter.operator) && (property?.type === 'status' || filter.statusTargets !== undefined))
-    return <StatusFilterValue filter={filter} property={property} update={update} disabled={disabled} />;
+    return <StatusFilterValue filter={filter} property={property} update={update} disabled={disabled}
+      groupStatusOptions={groupStatusOptions} />;
   const options = property?.options?.length
     ? property.options.map(({ id, name }) => ({ id, title: name }))
     : choices;
@@ -384,7 +396,7 @@ function FilterRule({
         ))}
       </select>
       <DatabaseFilterValue filter={filter} property={property} choices={choices?.[filter.propertyId]}
-        computedDate={computedDate} update={update} />
+        computedDate={computedDate} update={update} groupStatusOptions />
       <span className="qdb-filter-rule-actions">
         {wrap && (
           <button

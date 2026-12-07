@@ -14,6 +14,7 @@ export function ColumnFilterChip({
   property,
   choices,
   computedDate = false,
+  groupStatusOptions,
   openRequest,
   onChange,
   onRemove,
@@ -22,6 +23,7 @@ export function ColumnFilterChip({
   property: DbProperty;
   choices?: CellChoice[];
   computedDate?: boolean;
+  groupStatusOptions?: boolean;
   openRequest?: string;
   onChange: (filter: DbFilter) => void;
   onRemove: () => void;
@@ -122,6 +124,7 @@ export function ColumnFilterChip({
           </select>
         </div>
         <DatabaseFilterValue filter={filter} property={property} choices={choices} computedDate={computedDate}
+          groupStatusOptions={groupStatusOptions}
           inputType={property.type === 'number' ? 'number' : undefined} maxLength={1000} placeholder={t('dbx.filterValue')}
           update={(patch) => onChange({ ...filter, ...patch })} />
         <button type="button" className="qdb-column-action" onClick={onRemove}>

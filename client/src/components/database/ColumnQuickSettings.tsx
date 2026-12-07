@@ -40,7 +40,7 @@ export function ColumnQuickSettings({ filters, properties, computedDates, choice
           ? choices[property.id] ?? [] : undefined;
         return (
           <ColumnFilterChip key={filter.id} filter={filter} property={property} choices={columnChoices}
-            computedDate={computedDates.has(property.id)} openRequest={openRequest}
+            computedDate={computedDates.has(property.id)} openRequest={openRequest} groupStatusOptions
             onChange={onFilter} onRemove={() => onRemoveFilter(filter.id)} />
         );
       })}
