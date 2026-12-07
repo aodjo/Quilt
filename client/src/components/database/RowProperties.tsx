@@ -314,6 +314,7 @@ type Props = LayoutProps & (
     readOnly?: never;
     propertyCommentPageId?: never;
     choices?: never;
+    onOpenRelatedPage?: never;
     onChange?: never;
     onRunButton?: never;
     onUpload?: never;
@@ -328,6 +329,7 @@ type Props = LayoutProps & (
     readOnly: boolean;
     propertyCommentPageId?: string;
     choices?: Record<string, CellChoice[]>;
+    onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
     onChange: (propertyId: string, value: DbValue) => void;
     onRunButton?: RunDatabaseButton;
     onUpload?: (files: File[]) => Promise<string[]>;
@@ -345,6 +347,7 @@ export function RowProperties({
   readOnly = true,
   propertyCommentPageId,
   choices,
+  onOpenRelatedPage,
   onChange,
   onRunButton,
   onUpload,
@@ -972,6 +975,8 @@ export function RowProperties({
               value={value}
               error={error}
               choices={choices?.[property.id]}
+              onOpenRelatedPage={onOpenRelatedPage}
+              showRelationLinks
               readOnly={readOnly}
               onChange={(next) => {
                 const focused = lastFieldFocus.current;

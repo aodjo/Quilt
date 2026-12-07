@@ -46,6 +46,7 @@ interface RowDetailContentProps {
   publicLink?: boolean;
   commentUser?: api.User;
   snapshotRow?: boolean;
+  materializeOnOpen?: boolean;
   renderLinkedView?: (tab: DbRowLayoutTab) => ReactNode;
   theme: 'light' | 'dark';
   mode: 'side' | 'center';
@@ -70,6 +71,7 @@ interface RowDetailContentProps {
   onOpenPage?: (pageId: string) => void;
   onMove?: () => void;
   onOpenRelatedRow?: (row: DbRow) => void;
+  onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
   onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
   onAddSubItem?: (row: DbRow) => void;
   onSetParent?: (row: DbRow) => void;
@@ -548,6 +550,7 @@ function RowPanel({
   publicLink = false,
   commentUser,
   snapshotRow = false,
+  materializeOnOpen = true,
   published = false,
   publishedBody,
   publicationSlug,
@@ -575,6 +578,7 @@ function RowPanel({
   onOpenPage,
   onMove,
   onOpenRelatedRow,
+  onOpenRelatedPage,
   onDependencyChange,
   onAddSubItem,
   onSetParent,
@@ -606,7 +610,7 @@ function RowPanel({
     error?: string;
   } | null>(null);
   const current = materialized?.key === requestKey ? materialized : null;
-  const bodyPageId = snapshotRow ? row.pageId : current?.pageId;
+  const bodyPageId = useStoredRow || !materializeOnOpen ? row.pageId : current?.pageId;
   const archive = usePageArchive(!published && !publicLink ? bodyPageId : undefined);
   const changeArchive = async (archived: boolean) => {
     if (await flush.current() && active.current) await archive.change(archived);
@@ -746,7 +750,7 @@ function RowPanel({
     };
   }, []);
   useEffect(() => {
-    if (useStoredRow || !databaseId) return;
+    if (useStoredRow || !materializeOnOpen || !databaseId) return;
     let live = true;
     void api
       .databaseRowPage(databaseId, row.id)
@@ -763,7 +767,7 @@ function RowPanel({
     return () => {
       live = false;
     };
-  }, [databaseId, row.id, requestKey, useStoredRow, t]);
+  }, [databaseId, row.id, requestKey, useStoredRow, materializeOnOpen, t]);
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
       if (
@@ -829,14 +833,27 @@ function RowPanel({
           <span>{data.title || t('common.untitled')}</span>
           {!useStoredRow && <button
             type="button"
-            disabled={!current?.pageId || closing}
-            onClick={() => {
-              void flush.current().then((saved) => {
-                if (saved && current?.pageId) {
-                  if (onOpenPage) onOpenPage(current.pageId);
-                  else window.location.href = `${publicLink ? '/l' : ''}/${current.pageId}`;
+            disabled={closing || (!bodyPageId && materializeOnOpen)}
+            onClick={async () => {
+              if (closingRef.current) return;
+              closingRef.current = true;
+              setClosing(true);
+              try {
+                if (!await flush.current() || !active.current) return;
+                const pageId = bodyPageId ?? (databaseId ? (await api.databaseRowPage(databaseId, row.id)).pageId : undefined);
+                if (pageId && active.current) {
+                  if (onOpenPage) onOpenPage(pageId);
+                  else window.location.href = `${publicLink ? '/l' : ''}/${pageId}`;
                 }
-              });
+              } catch (cause) {
+                if (active.current) setMaterialized({
+                  key: requestKey,
+                  error: cause instanceof Error ? cause.message : t('dbx.row.loadFailed'),
+                });
+              } finally {
+                closingRef.current = false;
+                if (active.current) setClosing(false);
+              }
             }}
           >
             <ArrowUpRight size={15} />
@@ -876,6 +893,7 @@ function RowPanel({
                 emptySettingsSlot={pinnedSlot === undefined ? emptySettingsSlot : undefined}
                 readOnly={readOnly}
                 choices={choices}
+                onOpenRelatedPage={onOpenRelatedPage}
                 onChange={onChange}
                 onRunButton={!readOnly ? onRunButton : undefined}
                 onUpload={onUpload}
@@ -920,9 +938,9 @@ function RowPanel({
             ) : current?.error && !snapshotRow ? (
               <div className="qdb-row-error" role="alert">
                 {current.error}
-                <button type="button" onClick={() => setRetry((value) => value + 1)}>
+                {materializeOnOpen && <button type="button" onClick={() => setRetry((value) => value + 1)}>
                   {t('dbx.row.retry')}
-                </button>
+                </button>}
               </div>
             ) : bodyPageId ? (
               <RowBody
@@ -934,7 +952,7 @@ function RowPanel({
                 registerFlush={registerFlush}
                 reportDiscussionAccess={setDiscussionAccess}
               />
-            ) : !snapshotRow && (
+            ) : !snapshotRow && materializeOnOpen && (
               <p className="qdb-row-loading" role="status">
                 {t('common.loading')}
               </p>

@@ -84,6 +84,7 @@ interface Props {
   confirmReorderSorts?: boolean;
   columnActions?: TableColumnActions;
   onOpenRow?: (row: DbRow) => void;
+  onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
@@ -275,6 +276,7 @@ export function TableGrid({
   confirmReorderSorts,
   columnActions,
   onOpenRow,
+  onOpenRelatedPage,
   propertyComments,
   rowDiscussions,
   onUpdate,
@@ -1488,6 +1490,7 @@ export function TableGrid({
                 value={value}
                 error={data.errors?.[row.id]?.[property.id]}
                 choices={choices(property)}
+                onOpenRelatedPage={onOpenRelatedPage}
                 statusDisplay={statusDisplay}
                 readOnly={!editable}
                 subItemCount={title ? subItemCounts?.get(row.id) : undefined}

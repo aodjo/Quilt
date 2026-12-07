@@ -39,6 +39,7 @@ interface DisplayProps {
   choices?: CellChoice[];
   statusDisplay?: 'checkbox';
   interactive?: boolean;
+  onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
 }
 type Direction = 'next' | 'previous' | 'down' | 'up';
 export type ChangeOptionColor = (propertyId: string, optionId: string, color: DbOptionColor) => Promise<unknown>;
@@ -46,6 +47,7 @@ export interface CellEditorProps extends DisplayProps {
   onChange: (value: DbValue) => void;
   onRunButton?: RunDatabaseButton;
   readOnly?: boolean;
+  showRelationLinks?: boolean;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (name: string) => Promise<DbOption>;
   onEditStatusProperty?: () => void;
@@ -168,7 +170,9 @@ function CopyableId({ value }: { value: string }) {
   );
 }
 
-export function CellDisplay({ property, value, error, choices = [], statusDisplay, interactive = true }: DisplayProps) {
+export function CellDisplay({
+  property, value, error, choices = [], statusDisplay, interactive = true, onOpenRelatedPage,
+}: DisplayProps) {
   const { t, locale } = useI18n();
   if (error)
     return (
@@ -225,6 +229,17 @@ export function CellDisplay({ property, value, error, choices = [], statusDispla
       <span className="qdb-cell-chips">
         {listValue(value).map((id) => {
           const choice = choices.find((item) => item.id === id);
+          if (property.type === 'relation' && interactive && choice && onOpenRelatedPage) {
+            return (
+              <button key={id} type="button" className="qdb-cell-chip qdb-color-gray qdb-row-relation-link"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenRelatedPage(property, id);
+                }}>
+                {choice.title || t('common.untitled')}
+              </button>
+            );
+          }
           return (
             <span key={id} className={`qdb-cell-chip qdb-color-${choice?.color ?? 'gray'}`}>
               {choice?.title ||
@@ -1391,7 +1406,8 @@ export function CellEditor(props: CellEditorProps) {
     return (
       <>
         {pageIcon}
-        <CellDisplay property={property} value={value} error={error} choices={choices} statusDisplay={statusDisplay} />
+        <CellDisplay property={property} value={value} error={error} choices={choices} statusDisplay={statusDisplay}
+          onOpenRelatedPage={props.showRelationLinks ? props.onOpenRelatedPage : undefined} />
         {subItemCount}
       </>
     );

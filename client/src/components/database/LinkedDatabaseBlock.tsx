@@ -41,6 +41,7 @@ import { RowDetail } from './RowDetail';
 import { RowHierarchyDialog } from './RowHierarchyDialog';
 import { ViewSettings } from './ViewSettings';
 import { useDatabaseChoices } from './useDatabaseChoices';
+import { useOpenRelatedDatabaseRow } from './useOpenRelatedDatabaseRow';
 import { InlineDashboardCreationContext } from './InlineDashboardCreationContext';
 import { linkedDatabaseViewCopied } from '../../lib/linkedDatabasePages';
 import './linked-database.css';
@@ -131,6 +132,13 @@ export function LinkedDatabaseBlock({
   const registerRowFlush = useCallback((flush: (() => Promise<boolean>) | null) => { flushRow.current = flush; }, []);
   const refresh = useRef<() => Promise<void>>(async () => {});
   const sourceId = result?.sourceId;
+  const openRelatedRow = useOpenRelatedDatabaseRow(result?.data, {
+    sourceId,
+    workspaceId: workspaceId.current,
+    enabled: !!actorId && live,
+    beforeOpen: () => flushRow.current?.() ?? Promise.resolve(true),
+    onError: setError,
+  });
   const sourceEditable = !readOnly && (result?.data.permission === 'edit' || result?.data.permission === 'full');
   const historyKey = actorId && sourceId && live && display !== 'page' && !readOnly
     ? JSON.stringify([workspaceId.current, sourceId, actorId]) : undefined;
@@ -592,6 +600,7 @@ export function LinkedDatabaseBlock({
           void changeLinkedView({ aggregations });
         } : undefined}
         onOpenRow={openRow}
+        onOpenRelatedPage={openRelatedRow}
         onMoveRows={canMove ? openRowMove : undefined}
         canMoveRow={canMoveItem}
         onAdd={canEdit ? addRow : undefined}
@@ -694,6 +703,7 @@ export function LinkedDatabaseBlock({
         onRowPageWidthChange={canEditPeek ? (rowFullWidth) => editSourceProperty({ type: 'row.pageWidth', id: currentRow.id, rowFullWidth }) : undefined}
         onResetRowLayout={canConfigurePeek ? () => editSourceProperty({ type: 'database.rowLayout.reset' }) : undefined}
         onOpenRelatedRow={(entry) => void openRow(entry)}
+        onOpenRelatedPage={openRelatedRow}
         onAddSubItem={canEditHierarchy ? (row) => void addRow({}, 'page', { parentRowId: row.id }) : undefined}
         onSetParent={canEditHierarchy ? (row) => setHierarchyRowId(row.id) : undefined}
         onDependencyChange={canEdit && data.dependencies ? (predecessorId, id, enabled) =>

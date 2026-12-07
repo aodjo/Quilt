@@ -96,6 +96,7 @@ interface Props {
   choices?: Record<string, CellChoice[]>;
   columnActions?: TableColumnActions;
   onOpenRow?: (row: DbRow) => void;
+  onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
   onOpenDashboardRow?: (row: DbRow, view: DbView) => void;
   onSaveDashboard?: (layout: DbDashboardRow[], expected: DbDashboardRow[]) => Promise<unknown>;
   onSaveDashboardFilters?: (filters: DbDashboardFilter[], expected: DbDashboardFilter[]) => Promise<unknown>;
@@ -251,6 +252,7 @@ export function DatabaseSurface({
   choices = {},
   columnActions,
   onOpenRow,
+  onOpenRelatedPage,
   onOpenDashboardRow,
   onSaveDashboard,
   onSaveDashboardFilters,
@@ -1051,6 +1053,7 @@ export function DatabaseSurface({
         confirmReorderSorts={confirmTableReorderSorts}
         columnActions={columnActions}
         onOpenRow={onOpenRow}
+        onOpenRelatedPage={onOpenRelatedPage}
         propertyComments={propertyComments}
         rowDiscussions={rowDiscussions}
         onUpdate={onUpdate}

@@ -166,6 +166,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.qdb-row-relation-link {
+  border: 0;
+  cursor: pointer;
+  text-align: start;
+}
+.qdb-row-relation-link:hover {
+  text-decoration: underline;
+}
+
 .qdb-color-default {
   color: var(--text-primary);
   background: var(--bg-hover);

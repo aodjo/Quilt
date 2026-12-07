@@ -580,6 +580,8 @@ export function Editor({ pageId, preview }: Props) {
             readOnly={readOnly}
             canComment={permission === 'comment' || permission === 'edit' || permission === 'full'}
             registerPendingChanges={registerRowPendingChanges}
+            beforeOpenRelatedPage={async () => await flush() &&
+              (await collaboration.client?.waitForPendingUpdates() ?? true)}
             theme={theme}
           >
             <hr className="page-divider" />

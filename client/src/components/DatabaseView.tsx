@@ -88,6 +88,7 @@ import { DatabaseNewRow } from './database/DatabaseNewRow';
 import { DatabaseToolbar } from './database/DatabaseToolbar';
 import { DatabasePageMenu } from './database/DatabasePageMenu';
 import { usePageViewRecording } from '../hooks/usePageViewRecording';
+import { useOpenRelatedDatabaseRow } from './database/useOpenRelatedDatabaseRow';
 import { DatabaseTemplateEditor } from './database/DatabaseTemplateEditor';
 import { DatabaseTemplateRepeatDialog } from './database/DatabaseTemplateRepeatDialog';
 import { ViewSettings, type DatabaseViewSettingsChanges } from './database/ViewSettings';
@@ -328,6 +329,16 @@ function DatabasePanel({
     active = useRef(true),
     failed = useRef<DbMutation[]>([]);
   const actorId = context.user?.id;
+  const openRelatedRow = useOpenRelatedDatabaseRow(data, {
+    sourceId: pageId,
+    workspaceId,
+    enabled: !!actorId && !publicLink,
+    beforeOpen: async () => {
+      if (beforeOpenRow && !await beforeOpenRow()) return false;
+      return await (flushRow.current?.() ?? true) && !pending.current.length && !failed.current.length;
+    },
+    onError: setRowOpenError,
+  });
   const hasDatabaseSources = !!actorId && !publicLink && !fixedViewId;
   const refreshLinkedViews = useCallback(async (signal?: AbortSignal) => {
     const readId = ++linkedRead.current;
@@ -745,6 +756,7 @@ function DatabasePanel({
     const next = new URLSearchParams(params);
     next.delete('row');
     next.delete('rowMode');
+    next.delete('rowPreview');
     setParams(next, { replace: true });
   };
   const navigateToRow = async (childId: string, navigationId?: string) => {
@@ -781,6 +793,7 @@ function DatabasePanel({
       next.delete('peekPage');
       next.delete('peekMode');
       next.set('row', entry.id);
+      next.delete('rowPreview');
       if (requestedMode && mode !== 'page') next.set('rowMode', mode);
       else next.delete('rowMode');
       setParams(next, { replace: true, ...databaseButtonNavigationOptions(navigationId) });
@@ -1406,6 +1419,7 @@ function DatabasePanel({
         archivedOnly={archivedOnly}
         choices={choices}
         onOpenRow={showRow}
+        onOpenRelatedPage={openRelatedRow}
         onOpenDashboardRow={(row, widgetView) => void showRow(row, rowOpenMode(widgetView))}
         dashboardStartsEditing={newDashboardView === view.id}
         onSaveDashboard={canConfigure && !publicLink && !archivedOnly ? (layout, expected) =>
@@ -1847,6 +1861,7 @@ function DatabasePanel({
           publicLink={publicLink}
           commentUser={publicLink ? publicCommentUser : undefined}
           snapshotRow={readOnlyPublicRow}
+          materializeOnOpen={params.get('rowPreview') !== 'relation'}
           renderLinkedView={publicLink ? (tab) => (
             <PublicRowLayoutView hostId={pageId} tabId={tab.id} rowId={tab.relationPropertyId ? row.id : undefined} />
           ) : undefined}
@@ -1909,6 +1924,7 @@ function DatabasePanel({
             canConfigure && view.type !== 'chart' ? () => mutate({ type: 'database.rowLayout.reset' }) : undefined
           }
           onOpenRelatedRow={showRow}
+          onOpenRelatedPage={openRelatedRow}
           onMove={canMoveItem(row) ? () => openRowMove([row], undefined, true) : undefined}
           onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
           onAddSubItem={canEdit && data.subItemsEnabled ? addSubItem : undefined}

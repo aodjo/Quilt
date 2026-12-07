@@ -20,6 +20,7 @@ import { RowLayoutTabs } from './RowLayoutTabs';
 import { RowCommentScope, RowPageDiscussion } from './RowComments';
 import { SubItemRowLinks } from './SubItemRowLinks';
 import { useDatabaseChoices } from './useDatabaseChoices';
+import { useOpenRelatedDatabaseRow } from './useOpenRelatedDatabaseRow';
 import { useDatabaseRowHistory } from './useDatabaseRowHistory';
 import { DatabaseFormSubmissionProperties } from './DatabaseFormSubmissionProperties';
 import type { DbFormSubmissionPage } from '../../../../worker/src/lib/database-types';
@@ -34,6 +35,7 @@ export function DatabaseRowPageProperties({
   readOnly,
   canComment,
   registerPendingChanges,
+  beforeOpenRelatedPage,
   theme,
   children,
 }: {
@@ -46,6 +48,7 @@ export function DatabaseRowPageProperties({
   readOnly: boolean;
   canComment?: boolean;
   registerPendingChanges?: (hasPendingChanges: () => boolean) => void;
+  beforeOpenRelatedPage?: () => Promise<boolean>;
   theme: 'light' | 'dark';
   children: ReactNode;
 }) {
@@ -65,6 +68,16 @@ export function DatabaseRowPageProperties({
   const queue = useRef(Promise.resolve());
   const pending = useRef(0);
   const currentDatabase = useRef(databaseId);
+  const openRelatedRow = useOpenRelatedDatabaseRow(data, {
+    sourceId: databaseId,
+    workspaceId,
+    enabled: !!actorId && !!databaseId,
+    beforeOpen: async () => {
+      await queue.current;
+      return beforeOpenRelatedPage?.() ?? true;
+    },
+    onError: (message) => setError(message ? { id: pageId, message } : undefined),
+  });
   useLayoutEffect(() => { currentDatabase.current = databaseId; }, [databaseId]);
   useEffect(() => {
     registerPendingChanges?.(() => pending.current > 0);
@@ -217,6 +230,7 @@ export function DatabaseRowPageProperties({
         pinnedSlot={pinnedSlot}
         readOnly={!canEdit}
         choices={choices}
+        onOpenRelatedPage={openRelatedRow}
         onRunButton={canEdit
           ? async (propertyId, expected, requestId, phase) => {
               const result = await mutate({ type: 'row.runButton', id: row.id, propertyId, expected, requestId, phase });
