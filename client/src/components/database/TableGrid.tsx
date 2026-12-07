@@ -970,7 +970,7 @@ export function TableGrid({
     event.preventDefault();
     event.stopPropagation();
     try {
-      writeTableClipboard(event.clipboardData, databaseId ?? snapshotId, rectangle.rows.map(({ row }) => row), rectangle.columns, data, choices);
+      writeTableClipboard(event.clipboardData, databaseId ?? snapshotId, rectangle.rows.map(({ row }) => row), rectangle.columns, data, choices, locale);
       if (cut) clearClipboardCells(rectangle);
     } catch (error) {
       setClipboardError(error instanceof Error && error.message ? error.message : t('dbx.cell.copyFailed'));

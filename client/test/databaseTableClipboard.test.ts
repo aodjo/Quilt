@@ -45,6 +45,24 @@ test('private clipboard round trips numbers, checkboxes, ISO date ranges and int
   assert.match(clip.getData('text/plain'), /^0\tfalse\t\t2026-12-04\/2026-12-11/);
 });
 
+test('copying a date range rollup uses its localized duration and keeps the endpoints for an internal date paste', () => {
+  const rollup: DbProperty = {
+    ...property('duration', 'rollup'),
+    rollup: { relationPropertyId: 'relation', propertyId: 'deadline', aggregation: 'date_range' },
+  };
+  const source = row('source', {});
+  const range = '2026-12-08T08:15:00+09:00/2026-12-08T11:15:00+09:00';
+  const database = { ...data([rollup], [source]), computed: { [source.id]: { [rollup.id]: range } } };
+  const clip = clipboard();
+  writeTableClipboard(clip, 'source-db', [source], [rollup], database, undefined, 'ko');
+  assert.equal(clip.getData('text/plain'), '3시간');
+  assert.match(clip.getData('text/html'), /<td>3시간<\/td>/);
+  const [[copied]] = readTableClipboard(clip)!;
+  const context = { databaseId: 'source-db', data: database, choices: [] };
+  assert.equal(tableClipboardCell(copied, property('notes', 'text'), context), '3시간');
+  assert.equal(tableClipboardCell(copied, property('deadline', 'date'), context), range);
+});
+
 test('recognizes empty typed selections and leaves ordinary scalar text to the caller', () => {
   const properties = [property('notes', 'text')];
   const clip = clipboard();

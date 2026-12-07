@@ -2509,6 +2509,13 @@ try {
   };
   await page.goto(`${origin}/${formulaCalendar.id}?view=${durationData.defaultViewId}`);
   await assertDurationTable();
+  const copiedDurationCell = page.locator(`.qdb-table tr[data-row-id="${timedDurationId}"] td[data-property-id="${rangeRollupId}"]`);
+  await copiedDurationCell.focus();
+  assert.equal(await copiedDurationCell.evaluate((cell) => {
+    const data = new DataTransfer();
+    cell.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data }));
+    return data.getData('text/plain');
+  }), '4시간');
 
   const durationCalendarView = durationData.views.find(({ id }) => id === formulaCalendarViewId);
   assert.ok(durationCalendarView);

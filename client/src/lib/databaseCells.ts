@@ -1,6 +1,16 @@
 import {
   DATABASE_COLORS, type DbView, type DbViewAggregation, type DbProperty, type DbPropertyType, type DbValue,
 } from '../../../worker/src/lib/database-types';
+import { DATABASE_CALENDAR_DAY_MS, databaseDateTimestamp, splitDatabaseDate } from '../../../worker/src/lib/database-date';
+
+export function formatDatabaseRollupDuration(value: DbValue, locale?: string) {
+  const [start, end] = splitDatabaseDate(value);
+  const duration = databaseDateTimestamp(end) - databaseDateTimestamp(start);
+  if (!Number.isFinite(duration) || duration < 0) return '';
+  const [unit, size] = duration >= DATABASE_CALENDAR_DAY_MS ? ['day', DATABASE_CALENDAR_DAY_MS] as const
+    : duration >= 3_600_000 ? ['hour', 3_600_000] as const : ['minute', 60_000] as const;
+  return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'long' }).format(Math.round(duration / size));
+}
 
 export function randomDatabaseOptionColor() {
   return DATABASE_COLORS[Math.floor(Math.random() * DATABASE_COLORS.length)] ?? DATABASE_COLORS[0];

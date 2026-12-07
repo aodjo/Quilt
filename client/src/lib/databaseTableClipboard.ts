@@ -3,6 +3,7 @@ import type {
 } from '../../../worker/src/lib/database-types';
 import { splitDatabaseDate, validDatabaseDate } from '../../../worker/src/lib/database-date';
 import { databasePlace } from '../../../worker/src/lib/database-place';
+import { formatDatabaseRollupDuration } from './databaseCells';
 import { rowValue, valueText } from './databaseView';
 
 export const TABLE_CLIPBOARD_MIME = 'application/x-quilt-database-cells+json';
@@ -173,6 +174,7 @@ export function writeTableClipboard(
   properties: DbProperty[],
   data: DbData,
   choices?: (property: DbProperty) => readonly { id: string; title: string }[],
+  locale?: string,
 ): void {
   const labels = properties.map((property) =>
     new Map(property.options?.map(({ id, name }) => [id, name])),
@@ -203,7 +205,8 @@ export function writeTableClipboard(
       }
       return {
         value: raw,
-        display: valueText(data, property, raw),
+        display: property.type === 'rollup' && property.rollup?.aggregation === 'date_range'
+          ? formatDatabaseRollupDuration(raw, locale) : valueText(data, property, raw),
         labels: optionTypes.has(property.type)
           ? (Array.isArray(raw) ? raw : raw === null ? [] : [raw])
               .map((key) => labels[index].get(String(key)) ?? '')

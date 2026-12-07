@@ -11,7 +11,7 @@ import type {
   DbStatusCategory,
   DbValue,
 } from '../../../../worker/src/lib/database-types';
-import { DATABASE_CALENDAR_DAY_MS, databaseDateTimestamp, splitDatabaseDate } from '../../../../worker/src/lib/database-date';
+import { splitDatabaseDate } from '../../../../worker/src/lib/database-date';
 import { formUploadName } from '../../../../worker/src/lib/database-form-files';
 import { databasePlace } from '../../../../worker/src/lib/database-place';
 import {
@@ -21,6 +21,7 @@ import {
   statusCategoryForOption,
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
+import { formatDatabaseRollupDuration } from '../../lib/databaseCells';
 import { DatabaseButtonCell, type RunDatabaseButton } from './DatabaseButtonCell';
 import { DatabasePlaceInput } from './DatabasePlaceInput';
 import './cell-editor.css';
@@ -108,15 +109,6 @@ function localDate(value: string) {
   result.setHours(0, 0, 0, 0);
   result.setFullYear(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
   return result;
-}
-
-function rollupDuration(value: DbValue, locale: string) {
-  const [start, end] = splitDatabaseDate(value);
-  const duration = databaseDateTimestamp(end) - databaseDateTimestamp(start);
-  if (!Number.isFinite(duration) || duration < 0) return '';
-  const [unit, size] = duration >= DATABASE_CALENDAR_DAY_MS ? ['day', DATABASE_CALENDAR_DAY_MS] as const
-    : duration >= 3_600_000 ? ['hour', 3_600_000] as const : ['minute', 60_000] as const;
-  return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'long' }).format(Math.round(duration / size));
 }
 
 function statusCheckboxLabel(property: DbProperty, value: DbValue | undefined, t: ReturnType<typeof useI18n>['t']) {
@@ -285,7 +277,7 @@ export function CellDisplay({ property, value, error, choices = [], statusDispla
     );
   }
   if (property.type === 'rollup' && property.rollup?.aggregation === 'date_range') {
-    const duration = rollupDuration(value, locale);
+    const duration = formatDatabaseRollupDuration(value, locale);
     return duration ? <span className="qdb-cell-text">{duration}</span> : <span className="qdb-cell-empty" />;
   }
   if (['date', 'created_time', 'last_edited_time'].includes(property.type)) {
