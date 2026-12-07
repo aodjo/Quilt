@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState, useRef, useId, useMemo, type DragEvent, type ReactNode, type RefObject } from 'react';
+import type { DatabasePeekOrder } from './useDatabasePeekOrder';
 import { useSearchParams } from 'react-router-dom';
 import type { DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import { calendarDayAtPoint } from '../../lib/calendarDayHit';
@@ -88,6 +89,7 @@ interface Props {
   publicLink?: boolean;
   commentUser?: User;
   activeRowId?: string | null;
+  peekOrder?: RefObject<DatabasePeekOrder | undefined>;
   data: DbData;
   view: DbView;
   query?: string;
@@ -246,6 +248,7 @@ export function DatabaseSurface({
   publicLink,
   commentUser,
   activeRowId,
+  peekOrder,
   data,
   view,
   query = '',
@@ -493,7 +496,7 @@ export function DatabaseSurface({
       </>
     );
   };
-  const card = (row: DbRow, drag?: DatabaseCardRowDrag) => (
+  const card = (row: DbRow, drag?: DatabaseCardRowDrag, rememberColumn?: () => void) => (
     <article
       className="qdb-card"
       key={row.id}
@@ -503,7 +506,10 @@ export function DatabaseSurface({
       {...drag}
     >
       <div className="qdb-card-heading">
-        <button type="button" disabled={!onOpenRow} onClick={() => onOpenRow?.(row)}>
+        <button type="button" disabled={!onOpenRow} onClick={() => {
+          rememberColumn?.();
+          onOpenRow?.(row);
+        }}>
           {rowTitle(row)}
         </button>
         {actions(row)}
@@ -553,6 +559,7 @@ export function DatabaseSurface({
         data={displayData}
         view={view}
         rows={rows}
+        peekOrder={peekOrder}
         limit={limit}
         readOnly={readOnly}
         renderCard={card}
@@ -616,7 +623,7 @@ export function DatabaseSurface({
         </div>
       );
     };
-    const renderRow = view.type === 'gallery' ? card : listRow;
+    const renderRow = view.type === 'gallery' ? (row: DbRow, drag?: DatabaseCardRowDrag) => card(row, drag) : listRow;
     const listDropError = view.type === 'list' && listDocumentDrop.error &&
       <p role="alert" className="qdb-error">{listDocumentDrop.error}</p>;
     const content = grouping ? (
@@ -1046,6 +1053,7 @@ export function DatabaseSurface({
         data={data}
         view={view}
         rows={rows.slice(0, limit)}
+        peekOrder={peekOrder}
         selectableRows={rows}
         selectionContext={rowContext}
         summaryRows={summaryRows}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
-import type { ReactNode } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import type { DatabasePeekOrder } from './useDatabasePeekOrder';
 import { Archive, ArrowUpRight, ChartNoAxesColumn, FolderInput, X } from 'lucide-react';
 import type {
   DbData,
@@ -71,6 +72,7 @@ interface RowDetailContentProps {
   onResetRowLayout?: () => Promise<unknown>;
   onClose: () => void;
   onOpenPage?: (pageId: string) => void;
+  peekNavigation?: { order: RefObject<DatabasePeekOrder | undefined>; open: (row: DbRow) => void };
   onMove?: () => void;
   onOpenRelatedRow?: (row: DbRow) => void;
   onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
@@ -582,6 +584,7 @@ function RowPanel({
   onResetRowLayout,
   onClose,
   onOpenPage,
+  peekNavigation,
   onMove,
   onOpenRelatedRow,
   onOpenRelatedPage,
@@ -810,6 +813,26 @@ function RowPanel({
     document.addEventListener('keydown', keyboard);
     return () => document.removeEventListener('keydown', keyboard);
   }, [centered, relatedPreview, requestClose]);
+  const navigatePeek = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const key = event.key.toLowerCase();
+    const target = event.target;
+    if (!peekNavigation || (key !== 'j' && key !== 'k') || !event.ctrlKey || event.metaKey || event.altKey ||
+        event.shiftKey !== /^Mac/.test(navigator.platform) || event.defaultPrevented || event.repeat ||
+        event.nativeEvent.isComposing || event.keyCode === 229 || closingRef.current ||
+        !(target instanceof HTMLElement) || !event.currentTarget.contains(target) || target.isContentEditable ||
+        target.closest('input,textarea,select,[role="textbox"]') ||
+        document.querySelector(EDITOR_POPUPS) ||
+        document.querySelector('[aria-modal="true"]:not(.qdb-row-detail),[data-related-row-preview]')) return;
+
+    const order = peekNavigation.order.current;
+    const containing = order?.sections.filter(({ rows }) => rows.some(({ id }) => id === row.id));
+    const section = containing?.find(({ id }) => id === order?.preferredSection?.current) ?? containing?.[0];
+    if (!section) return;
+    const index = section.rows.findIndex(({ id }) => id === row.id);
+    event.preventDefault();
+    const neighbor = section.rows[index + (key === 'j' ? 1 : -1)];
+    if (neighbor) peekNavigation.open(neighbor);
+  };
   return createPortal(
     <div
       ref={overlay}
@@ -827,6 +850,7 @@ function RowPanel({
         aria-label={t('dbx.row.detail')}
         aria-modal={centered}
         aria-busy={closing}
+        onKeyDown={navigatePeek}
         inert={exiting}
         data-theme={theme}
       >

@@ -341,7 +341,7 @@ function AuthenticatedApp({
   // Ctrl+K for search
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+      if (!e.defaultPrevented && (e.ctrlKey || e.metaKey) && e.key === 'k') {
         e.preventDefault();
         closeNavigation(false);
         setTrashPopup(undefined);

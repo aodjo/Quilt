@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type DragEventHandler, type KeyboardEvent, type KeyboardEventHandler, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
+import { useDatabasePeekOrder, type DatabasePeekOrder } from './useDatabasePeekOrder';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, MessageCircle, Minus, Plus } from 'lucide-react';
 import type {
   DbViewAggregation,
@@ -68,6 +69,7 @@ interface Props {
   data: DbData;
   view: DbView;
   rows: DbRow[];
+  peekOrder?: RefObject<DatabasePeekOrder | undefined>;
   selectableRows: DbRow[];
   selectionContext: string;
   summaryRows: DbRow[];
@@ -262,6 +264,7 @@ export function TableGrid({
   data,
   view,
   rows: visible,
+  peekOrder,
   selectableRows,
   selectionContext,
   summaryRows,
@@ -389,6 +392,15 @@ export function TableGrid({
   const placements = grouped
     ? sortedGroups.flatMap((group) => (isCollapsed(group.key) ? [] : group.placements))
     : visible.map((row) => place(row));
+  const preferredSection = useRef<string>(undefined);
+  useDatabasePeekOrder(peekOrder, {
+    preferredSection,
+    sections: grouped
+      ? sortedGroups.filter(({ key }) => !isCollapsed(key)).map(({ key, placements }) => ({
+          id: key, rows: placements.map(({ row }) => row),
+        }))
+      : [{ id: 'table', rows: placements.map(({ row }) => row) }],
+  });
   const canBulkMutate = !!onBulkMutate && !readOnly;
   const selectionCandidates = new Map<string | null, string[]>();
   if (canBulkMutate) {
@@ -1482,6 +1494,7 @@ export function TableGrid({
                   aria-label={t('dbx.openRow', { name })}
                   onClick={(event) => {
                     event.stopPropagation();
+                    preferredSection.current = placement.groupKey;
                     onOpenRow(row);
                   }}
                 >

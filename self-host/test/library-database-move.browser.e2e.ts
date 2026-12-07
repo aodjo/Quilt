@@ -279,6 +279,63 @@ try {
     nodes.map((node) => node.getAttribute('data-row-id'))), linkedOrderAfter);
   console.log('Verified sidebar document drops before and after rows, stored native and linked order, page identity, and preserved child documents.');
 
+  stage = 'keyboard navigation follows the displayed linked and native table orders';
+  const peekPanel = page.locator('.qdb-row-overlay:not([data-related-row-preview]) .qdb-row-detail');
+  const peekHeading = (name: string) => peekPanel.getByRole('heading', { name, exact: true });
+  const peekClose = peekPanel.locator('.qdb-row-header > button').first();
+  const peekShortcut = await page.evaluate(() => /^Mac/.test(navigator.platform) ? 'Control+Shift+' : 'Control+');
+  const linkedHostUrl = page.url();
+  await rowAt(linkedOrderAfter[0]).locator('.qdb-open-row').click();
+  await peekHeading(source.title).waitFor();
+  await page.keyboard.press(`${peekShortcut}J`);
+  await peekHeading(linkedDocument.title).waitFor();
+  assert.equal(page.url(), linkedHostUrl);
+  assert.equal(await page.locator('.qdb-row-overlay').getAttribute('data-mode'), 'side');
+
+  await peekHeading(linkedDocument.title).click();
+  const editingTitle = peekPanel.locator('textarea.qdb-row-title');
+  await editingTitle.waitFor();
+  await editingTitle.press(`${peekShortcut}J`);
+  assert.equal(await editingTitle.inputValue(), linkedDocument.title);
+  await editingTitle.press('Escape');
+  await peekClose.focus();
+  await page.evaluate(() => Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' }));
+  await page.keyboard.press('Control+K');
+  await peekHeading(source.title).waitFor();
+  assert.equal(page.url(), linkedHostUrl);
+  assert.equal(await page.getByRole('dialog').count(), 1);
+  await page.keyboard.press('Control+K');
+  assert.equal(await peekHeading(source.title).count(), 1);
+  await peekClose.click();
+  await peekPanel.waitFor({ state: 'hidden' });
+
+  const unfilteredLink = await request<{ viewRevision: string; data: DbData }>(linkApi);
+  const unfilteredLinkView = unfilteredLink.data.views[0];
+  const filteredLinkedView = await request<{ viewRevision: string }>(linkApi, 'PATCH', {
+    viewRevision: unfilteredLink.viewRevision,
+    view: { ...unfilteredLinkView, filters: [{ id: 'keyboard-filter', propertyId: titleProperty.id, operator: 'contains', value: '옮길' }] },
+  });
+  await page.reload();
+  await rowAt(linkedOrderAfter[0]).locator('.qdb-open-row').click();
+  await peekHeading(source.title).waitFor();
+  assert.equal(await rowAt(linkedInserted.rowId).count(), 0);
+  await page.keyboard.press(`${peekShortcut}J`);
+  await peekHeading(dragged.title).waitFor();
+  await request(linkApi, 'PATCH', { viewRevision: filteredLinkedView.viewRevision, view: unfilteredLinkView });
+
+  await page.goto(`${origin}/${target.id}?view=${nativeViewId}&row=${nativeOrderAfter[0]}&rowMode=center`);
+  await peekHeading(directSource.title).waitFor();
+  await page.keyboard.press(`${peekShortcut}J`);
+  await peekHeading(dragged.title).waitFor();
+  const movedPeekUrl = new URL(page.url());
+  assert.equal(movedPeekUrl.pathname, `/${target.id}`);
+  assert.equal(movedPeekUrl.searchParams.get('view'), nativeViewId);
+  assert.equal(movedPeekUrl.searchParams.get('row'), nativeOrderAfter[1]);
+  assert.equal(movedPeekUrl.searchParams.get('rowMode'), 'center');
+  await page.keyboard.press(`${peekShortcut}K`);
+  await peekHeading(directSource.title).waitFor();
+  console.log('Verified previous and next table rows in native and linked peeks, original view context, and no navigation during title editing.');
+
   stage = 'importing a sidebar document before confirming sort removal';
   const sortedDocument = await makePage('정렬된 표에 떨어뜨릴 문서');
   const tableNestedDocuments = await Promise.all([
@@ -1991,6 +2048,49 @@ try {
   await boardCard(sortedBoardRow.rowId).waitFor();
   assert.deepEqual(await boardOrder(), [boardEarlierId, boardRow.rowId, sortedBoardRow.rowId, boardAnchorId]);
   console.log('Verified sorted board drops keep the sort, restore the selected gap when cleared, and allow direct card nesting.');
+
+  stage = 'board peek keyboard navigation stays in the opened column';
+  await boardCard(sortedBoardRow.rowId).getByRole('button', { name: sortedBoardDocument.title, exact: true }).click();
+  await peekHeading(sortedBoardDocument.title).waitFor();
+  await peekPanel.locator('[data-page-action-menu-trigger]').click();
+  const peekActionMenu = peekPanel.locator('[data-page-action-menu]:popover-open');
+  await peekActionMenu.waitFor();
+  await page.keyboard.press(`${peekShortcut}J`);
+  assert.equal(new URL(page.url()).searchParams.get('row'), sortedBoardRow.rowId);
+  await page.keyboard.press('Escape');
+  await peekActionMenu.waitFor({ state: 'hidden' });
+  await page.keyboard.press(`${peekShortcut}J`);
+  await peekHeading('진행 중 원래 행').waitFor();
+  await page.keyboard.press(`${peekShortcut}J`);
+  assert.equal(new URL(page.url()).searchParams.get('row'), boardAnchorId);
+  await page.keyboard.press(`${peekShortcut}K`);
+  await peekHeading(sortedBoardDocument.title).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('view'), boardId);
+  await peekClose.click();
+  await peekPanel.waitFor({ state: 'hidden' });
+  console.log('Verified board peek shortcuts preserve the board and stop at the end of the active column.');
+
+  stage = 'grouped table peek stays within the clicked group';
+  await page.goto(`${origin}/${groupedTarget.id}?view=${groupedViewId}`);
+  const ownedPeekRows = page.locator(`tbody[data-group-key='${groupKey('owner')}'] tr[data-row-id]`);
+  await ownedPeekRows.first().waitFor();
+  const groupedPeekRows = await ownedPeekRows.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-row-id')));
+  const shownGroupedRows = await page.locator('.qdb-table tr[data-row-id]').evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute('data-row-id')));
+  assert.ok(groupedPeekRows.length > 1 && shownGroupedRows.length > groupedPeekRows.length);
+  const priorGroup = shownGroupedRows.indexOf(groupedPeekRows[0]) > 0;
+  const edgeRow = priorGroup ? groupedPeekRows[0] : groupedPeekRows.at(-1);
+  const innerRow = priorGroup ? groupedPeekRows[1] : groupedPeekRows.at(-2);
+  assert.ok(edgeRow && innerRow);
+  await rowAt(edgeRow).locator('.qdb-open-row').click();
+  await peekPanel.waitFor();
+  await page.keyboard.press(`${peekShortcut}${priorGroup ? 'K' : 'J'}`);
+  assert.equal(new URL(page.url()).searchParams.get('row'), edgeRow);
+  await page.keyboard.press(`${peekShortcut}${priorGroup ? 'J' : 'K'}`);
+  await page.waitForURL((url) => url.searchParams.get('row') === innerRow);
+  await peekClose.click();
+  await peekPanel.waitFor({ state: 'hidden' });
+  console.log('Verified the grouped table peek ignores an adjacent row in another visible group.');
 
   stage = 'opening the original child document from a full-page database row';
   const fullRowPage = await request<Page>(pageApi(boardParentPageId));

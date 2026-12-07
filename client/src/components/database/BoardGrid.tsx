@@ -1,4 +1,4 @@
-import { useEffect, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode, type RefObject } from 'react';
 import { Grip, Plus } from 'lucide-react';
 import type {
   DbData,
@@ -21,6 +21,7 @@ import {
 } from '../../lib/databaseGrouping';
 import { valueText } from '../../lib/databaseView';
 import { useSidebarDocumentImport, type SidebarDocumentPlacement, type SidebarDocumentTarget } from './useSidebarDocumentImport';
+import { useDatabasePeekOrder, type DatabasePeekOrder } from './useDatabasePeekOrder';
 import './database-board.css';
 
 type Axis = 'group' | 'subgroup';
@@ -36,9 +37,10 @@ interface Props {
   data: DbData;
   view: DbView;
   rows: DbRow[];
+  peekOrder?: RefObject<DatabasePeekOrder | undefined>;
   limit: number;
   readOnly: boolean;
-  renderCard: (row: DbRow, drag?: BoardCardDrag) => ReactNode;
+  renderCard: (row: DbRow, drag?: BoardCardDrag, rememberColumn?: () => void) => ReactNode;
   onLoadMore: () => void;
   onAdd?: (cells: Record<string, DbValue>, mode: 'page') => Promise<DbRow | undefined>;
   onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
@@ -74,6 +76,10 @@ function scopedSettings(
   return property?.id === settings?.propertyId ? (settings ?? undefined) : undefined;
 }
 
+function boardCellKey(group: Bucket, lane?: Bucket) {
+  return JSON.stringify([group.key, lane?.key]);
+}
+
 function visibleBuckets(buckets: Bucket[], settings?: DbGroupSettings) {
   const hidden = new Set(settings?.hidden);
   return buckets.filter(
@@ -87,6 +93,7 @@ export function BoardGrid({
   data,
   view,
   rows,
+  peekOrder,
   limit,
   readOnly,
   renderCard,
@@ -129,6 +136,21 @@ export function BoardGrid({
       }))
     : [];
   const lanes = visibleBuckets(allLanes, laneSettings);
+  const shownGroups = groups.slice(0, limit);
+  const shownLanes = lanes.slice(0, limit).map((lane) => {
+    const rowIds = new Set(lane.rows.map(({ id }) => id));
+    const cells = shownGroups.map((group) => ({ group, members: group.rows.filter(({ id }) => rowIds.has(id)) }));
+    return { lane, rowCount: rowIds.size, cells };
+  });
+  const preferredSection = useRef<string>(undefined);
+  useDatabasePeekOrder(peekOrder, {
+    preferredSection,
+    sections: laneProperty
+      ? shownLanes.flatMap(({ lane, cells }) => cells.map(({ group, members }) => ({
+          id: boardCellKey(group, lane), rows: members.slice(0, limit),
+        })))
+      : shownGroups.map((group) => ({ id: boardCellKey(group), rows: group.rows.slice(0, limit) })),
+  });
   const structureEditable = !readOnly && !!onChangeGroups;
   const rowsMovable = !readOnly && !!onMoveRow && !view.sorts.length;
   const cardsDraggable = !readOnly && (rowsMovable || (!!onUpdateCells && !!groupProperty));
@@ -338,9 +360,8 @@ export function BoardGrid({
     return true;
   };
 
-  const cell = (group: Bucket, lane?: Bucket, laneRows?: Set<string>, showGroupHandle = true) => {
-    const members = laneRows ? group.rows.filter(({ id }) => laneRows.has(id)) : group.rows;
-    const key = JSON.stringify([group.key, lane?.key]);
+  const cell = (group: Bucket, members: DbRow[], lane?: Bucket, showGroupHandle = true) => {
+    const key = boardCellKey(group, lane);
     const activeDrop = documentDrop?.section === key ? documentDrop : undefined;
     const initialCells = !readOnly && onAdd ? groupValues(group, lane) : undefined;
     return (
@@ -409,7 +430,9 @@ export function BoardGrid({
         </header>
         {members.slice(0, limit).map((row) => {
           const drag = cardDrag(row, group, lane);
-          return renderCard(row, activeDrop?.rowId === row.id ? { ...drag, 'data-board-document-drop': activeDrop.side } : drag);
+          return renderCard(row, activeDrop?.rowId === row.id ? { ...drag, 'data-board-document-drop': activeDrop.side } : drag, () => {
+            preferredSection.current = key;
+          });
         })}
       </section>
     );
@@ -417,15 +440,13 @@ export function BoardGrid({
 
   if (!groups.length || (laneProperty && !lanes.length))
     return <p className="qdb-empty">{t('dbx.noRows')}</p>;
-  const shownGroups = groups.slice(0, limit);
   const more = Math.max(groups.length, lanes.length, rows.length) - limit;
   return (
     <>
       {sidebarImport.error && <p role="alert" className="qdb-table-fill-error">{sidebarImport.error}</p>}
       {laneProperty ? (
         <div className="qdb-board qdb-board-with-subgroups">
-          {lanes.slice(0, limit).map((lane, index) => {
-            const laneRows = new Set(lane.rows.map(({ id }) => id));
+          {shownLanes.map(({ lane, rowCount, cells }, index) => {
             return (
               <section
                 key={lane.key}
@@ -461,17 +482,17 @@ export function BoardGrid({
                 <header>
                   {groupDragHandle('subgroup', lane)}
                   <span>{lane.label}</span>
-                  <small>{laneRows.size}</small>
+                  <small>{rowCount}</small>
                 </header>
                 <div className="qdb-board-swimlane-columns">
-                  {shownGroups.map((group) => cell(group, lane, laneRows, index === 0))}
+                  {cells.map(({ group, members }) => cell(group, members, lane, index === 0))}
                 </div>
               </section>
             );
           })}
         </div>
       ) : (
-        <div className="qdb-board">{shownGroups.map((group) => cell(group))}</div>
+        <div className="qdb-board">{shownGroups.map((group) => cell(group, group.rows))}</div>
       )}
       {more > 0 && (
         <button type="button" className="qdb-load-more" onClick={onLoadMore}>

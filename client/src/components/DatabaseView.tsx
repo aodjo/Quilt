@@ -1,5 +1,6 @@
 import { PageIconMark } from './PageIconMark';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { DatabasePeekOrder } from './database/useDatabasePeekOrder';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
@@ -317,6 +318,7 @@ function DatabasePanel({
   const [discussion, setDiscussion] = useState<{ rowId: string; propertyId?: string; childId: string; viewId: string }>();
   const openingDiscussion = useRef<symbol | undefined>(undefined);
   const navigatingRow = useRef(false);
+  const peekOrder = useRef<DatabasePeekOrder>(undefined);
   const flushRow = useRef<(() => Promise<boolean>) | null>(null);
   const registerRowFlush = useCallback((flush: (() => Promise<boolean>) | null) => {
     flushRow.current = flush;
@@ -1463,6 +1465,7 @@ function DatabasePanel({
         publicLink={publicLink}
         commentUser={publicCommentUser}
         activeRowId={rowId}
+        peekOrder={peekOrder}
         data={displayData}
         view={archivedOnly ? { ...view, type: view.type === 'form' || view.type === 'dashboard' ? 'table' : view.type,
           filters: [], subItemsFilter: 'all', chartSlices: undefined } : view}
@@ -1981,6 +1984,9 @@ function DatabasePanel({
           onResetRowLayout={
             canConfigure && view.type !== 'chart' ? () => mutate({ type: 'database.rowLayout.reset' }) : undefined
           }
+          peekNavigation={relatedPreview || params.get('rowPreview') === 'relation' ? undefined : {
+            order: peekOrder, open: (entry) => void showRow(entry, openMode === 'center' ? 'center' : 'side'),
+          }}
           onOpenRelatedRow={showRow}
           onOpenRelatedPage={openRelatedRow}
           onUpdateRelationDisplay={canConfigure && view.type !== 'chart'

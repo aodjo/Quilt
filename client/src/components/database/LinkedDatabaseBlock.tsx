@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import type { DatabasePeekOrder } from './useDatabasePeekOrder';
 import { ArrowUpRight, Pin, PinOff, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
@@ -128,6 +129,7 @@ export function LinkedDatabaseBlock({
   const [peek, setPeek] = useState<{ sourceId: string; row: DbRow; mode: 'side' | 'center'; expectedRevision?: number }>();
   const flushRow = useRef<(() => Promise<boolean>) | null>(null);
   const openingRow = useRef(false);
+  const peekOrder = useRef<DatabasePeekOrder>(undefined);
   const mounted = useRef(false);
   const registerRowFlush = useCallback((flush: (() => Promise<boolean>) | null) => { flushRow.current = flush; }, []);
   const refresh = useRef<() => Promise<void>>(async () => {});
@@ -584,6 +586,7 @@ export function LinkedDatabaseBlock({
           linked: true, beforeMove: async () => !history.busy && (await (flushRow.current?.() ?? true)),
         } : undefined}
         activeRowId={currentRow?.id}
+        peekOrder={peekOrder}
         data={data}
         view={selectedView}
         query={query}
@@ -716,6 +719,7 @@ export function LinkedDatabaseBlock({
         onRowPageOptionsChange={canConfigurePeek ? (patch) => editSourceProperty({ type: 'database.rowPage.options', patch }) : undefined}
         onRowPageWidthChange={canEditPeek ? (rowFullWidth) => editSourceProperty({ type: 'row.pageWidth', id: currentRow.id, rowFullWidth }) : undefined}
         onResetRowLayout={canConfigurePeek ? () => editSourceProperty({ type: 'database.rowLayout.reset' }) : undefined}
+        peekNavigation={{ order: peekOrder, open: (entry) => void openRow(entry, undefined, peek.mode) }}
         onOpenRelatedRow={(entry) => void openRow(entry)}
         onOpenRelatedPage={openRelatedRow}
         onUpdateRelationDisplay={canConfigurePeek ? (id, databaseId, configuration) =>
