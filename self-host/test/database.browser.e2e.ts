@@ -3510,7 +3510,22 @@ try {
   await assertWorkflowRows(['wf-move-row', 'wf-review-row']);
 
   await openWorkflowFilters();
-  await updateWorkflowTargets([[reviewFilterKey, false], [progressFilterKey, true], [pendingFilterKey, true]]);
+  await statusFilterTrigger.click();
+  await statusFilterPopover.waitFor();
+  const progressCheckbox = statusTargetCheckbox(progressFilterKey);
+  const developCheckbox = statusTargetCheckbox('option:wf-develop');
+  assert.equal(await progressCheckbox.evaluate((input: HTMLInputElement) => input.indeterminate), true);
+  await statusTargetCheckbox(pendingFilterKey).check();
+  await progressCheckbox.check();
+  assert.equal(await developCheckbox.isChecked(), true);
+  await developCheckbox.uncheck();
+  assert.equal(await progressCheckbox.evaluate((input: HTMLInputElement) => input.indeterminate), true);
+  assert.equal(await statusTargetCheckbox(reviewFilterKey).isChecked(), true);
+  assert.equal(await statusTargetCheckbox(pendingFilterKey).isChecked(), true);
+  await developCheckbox.check();
+  assert.equal(await progressCheckbox.isChecked(), true);
+  await statusFilterTrigger.click();
+  await statusFilterPopover.waitFor({ state: 'hidden' });
   await saveWorkflowFilter('equals', [progressTarget, pendingTarget]);
   await assertWorkflowRows([...progressRows, 'wf-pending-row']);
 
