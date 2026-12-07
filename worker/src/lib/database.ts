@@ -1943,6 +1943,10 @@ function view(
       fail('Calendar and timeline require a date property');
     result[key] = propertyId;
   }
+  if (result.type === 'calendar' && value.calendarShowWeekends !== undefined) {
+    if (typeof value.calendarShowWeekends !== 'boolean') fail('Invalid calendar weekend visibility');
+    result.calendarShowWeekends = value.calendarShowWeekends as boolean;
+  }
   if (result.type === 'map' && value.mapBy !== undefined && value.mapBy !== '') {
     const propertyId = id(value.mapBy);
     if (properties.some(({ id, type }) => id === propertyId && type === 'place')) result.mapBy = propertyId;

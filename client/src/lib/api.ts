@@ -1271,7 +1271,7 @@ export function createDatabaseBlock(
 }
 
 export function updateLinkedDatabaseView(id: string, view: DbView, viewRevision: string) {
-  return request<{ success: boolean }>(`${BASE}/database/linked/${encodeURIComponent(id)}`, {
+  return request<{ success: boolean; viewRevision: string }>(`${BASE}/database/linked/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ view, viewRevision }),

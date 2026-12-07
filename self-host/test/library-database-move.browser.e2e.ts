@@ -1397,6 +1397,85 @@ try {
   }
   console.log('Verified full-page rows retain their original body, open moved children, and keep private child links off anonymous live links.');
 
+  stage = 'persisting calendar weekend visibility independently in native and linked views';
+  const nativeCalendarUrl = `${origin}/${calendarDatabase.id}?view=${calendarViewId}`;
+  const linkedCalendarUrl = `${origin}/${linkHost.id}?view=${calendarLinkId}`;
+  const calendarGrid = page.locator('.qdb-calendar-grid');
+  const calendarWeekHeader = page.locator('.qdb-calendar-week');
+  const calendarDays = (withinMonth = false) =>
+    calendarGrid.locator(`.qdb-day${withinMonth ? ':not(.muted)' : ''}`).evaluateAll((cells) =>
+      cells.map((cell) => (cell as HTMLElement).dataset.calendarDate!));
+  const weekday = (day: string) => new Date(`${day}T12:00:00`).getDay();
+  const isWeekend = (day: string) => weekday(day) === 0 || weekday(day) === 6;
+  const assertCalendarColumns = async (showWeekends: boolean) => {
+    await page.locator(`.qdb-calendar[data-show-weekends="${showWeekends}"] .qdb-calendar-grid`).waitFor();
+    const columns = showWeekends ? 7 : 5;
+    assert.equal(await calendarWeekHeader.locator('span').count(), columns);
+    assert.equal(await calendarGrid.evaluate((grid) => getComputedStyle(grid).gridTemplateColumns.split(' ').length), columns);
+    const days = await calendarDays();
+    assert.equal(days.length, columns * 6);
+    assert.equal(days.some(isWeekend), showWeekends);
+    return days;
+  };
+  const openCalendarLayout = async () => {
+    await page.getByRole('button', { name: '보기 설정', exact: true }).click();
+    const settings = page.locator('dialog[data-view-settings-panel]');
+    await settings.locator('[data-view-settings-section="layout"]').click();
+    return settings;
+  };
+  await page.goto(nativeCalendarUrl);
+  const allMonthDays = await assertCalendarColumns(true);
+  const monthDays = await calendarDays(true);
+  const fridayIndex = monthDays.findIndex((date, index) => weekday(date) === 5 && index + 3 < monthDays.length);
+  assert.ok(fridayIndex >= 0);
+  const [friday, saturday, sunday, monday] = monthDays.slice(fridayIndex, fridayIndex + 4);
+  const weekendEvent = 'calendar-weekend-only';
+  const weekendRange = 'calendar-weekend-range';
+  for (const [id, date] of [[weekendEvent, saturday], [weekendRange, `${friday}/${monday}`]]) {
+    await request(`${calendarApi}/mutate`, 'POST', {
+      type: 'row.add', row: { id, cells: { title: id, [activeDateId]: date }, createdAt: now, updatedAt: now,
+      },
+    });
+  }
+  await page.reload();
+  const eventAt = (date: string, row: string) => calendarGrid.locator(`[data-calendar-date="${date}"] [data-row-id="${row}"]`);
+  await eventAt(saturday, weekendEvent).waitFor();
+  await eventAt(sunday, weekendRange).waitFor();
+  const calendarRowsBeforeToggles = (await request<DbData>(calendarApi)).rows;
+
+  const calendarLayout = await openCalendarLayout();
+  const nativeWeekends = calendarLayout.getByRole('switch', { name: '주말 표시', exact: true });
+  assert.equal(await nativeWeekends.getAttribute('aria-checked'), 'true');
+  const nativeDraftDate = calendarLayout.getByRole('combobox', { name: '날짜 속성', exact: true });
+  await nativeDraftDate.selectOption(previousDateId);
+  await nativeWeekends.click();
+  assert.deepEqual(await assertCalendarColumns(false), allMonthDays.filter((date) => !isWeekend(date)));
+  assert.equal(await nativeDraftDate.inputValue(), previousDateId);
+  assert.deepEqual((await request<DbData>(calendarApi)).views.find(({ id }) => id === calendarViewId)?.dateProperty, activeDateId);
+  assert.equal(await calendarGrid.locator(`[data-row-id="${weekendEvent}"]`).count(), 0);
+  await eventAt(friday, weekendRange).waitFor();
+  await eventAt(monday, weekendRange).waitFor();
+  await page.reload();
+  await assertCalendarColumns(false);
+
+  await page.goto(linkedCalendarUrl);
+  await assertCalendarColumns(true);
+  const linkedCalendarLayout = await openCalendarLayout();
+  const linkedWeekends = linkedCalendarLayout.getByRole('switch', { name: '주말 표시', exact: true });
+  assert.equal(await linkedWeekends.getAttribute('aria-checked'), 'true');
+  await linkedWeekends.click();
+  await assertCalendarColumns(false);
+  assert.equal((await request<{ data: DbData }>(calendarLinkApi)).data.views[0].calendarShowWeekends, false);
+  await linkedWeekends.click();
+  await assertCalendarColumns(true);
+  await eventAt(saturday, weekendEvent).waitFor();
+  await page.reload();
+  await assertCalendarColumns(true);
+  await page.goto(nativeCalendarUrl);
+  await assertCalendarColumns(false);
+  assert.deepEqual((await request<DbData>(calendarApi)).rows, calendarRowsBeforeToggles);
+  console.log('Verified native and linked weekend switches persist immediately and independently without saving drafts or changing event dates.');
+
   stage = 'restoring the original private subtree from a team database card';
   const privateParent = await makePage('하위 문서의 원래 개인 위치');
   const privateDocument = await makePage('팀 카드로 옮긴 개인 하위 문서', { parentId: privateParent.id });

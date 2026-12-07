@@ -1484,6 +1484,7 @@
   "dbx.openMode.center": "중앙 미리보기",
   "dbx.openMode.page": "전체 페이지",
   "dbx.groupBy": "그룹화 기준",
+  "dbx.calendar.showWeekends": "주말 표시",
   "dbx.dateProperty": "날짜 속성",
   "dbx.automatic": "자동",
   "dbx.match": "필터 조건",

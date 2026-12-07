@@ -568,6 +568,7 @@ export interface DbView {
   subGroupSettings?: DbGroupSettings | null;
   dateProperty?: string;
   mapBy?: string;
+  calendarShowWeekends?: boolean;
   timelineEndProperty?: string;
   timelineScale?: DbTimelineScale;
   timelineTableVisible?: boolean;

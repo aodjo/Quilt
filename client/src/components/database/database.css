@@ -609,6 +609,9 @@
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
 }
+.qdb-calendar[data-show-weekends='false'] :is(.qdb-calendar-week, .qdb-calendar-grid) {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
 .qdb-calendar-week span {
   padding: 6px;
   text-align: right;

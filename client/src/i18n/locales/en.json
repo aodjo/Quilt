@@ -1484,6 +1484,7 @@
   "dbx.openMode.center": "Center preview",
   "dbx.openMode.page": "Full page",
   "dbx.groupBy": "Group by",
+  "dbx.calendar.showWeekends": "Show weekends",
   "dbx.dateProperty": "Date property",
   "dbx.automatic": "Automatic",
   "dbx.match": "Filter matching",

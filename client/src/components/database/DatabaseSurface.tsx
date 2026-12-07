@@ -693,6 +693,8 @@ export function DatabaseSurface({
       { length: 42 },
       (_, index) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + index),
     );
+    const showWeekends = view.calendarShowWeekends !== false;
+    const visibleDays = showWeekends ? days : days.filter((day) => day.getDay() !== 0 && day.getDay() !== 6);
     const dated = rows.map((row) => {
       const [start, end] = splitDatabaseDate(date ? rowValue(data, row, date) : null);
       return { row, start: start.slice(0, 10), end: (end || start).slice(0, 10) };
@@ -757,7 +759,7 @@ export function DatabaseSurface({
       );
     };
     return (
-      <div className="qdb-calendar">
+      <div className="qdb-calendar" data-show-weekends={showWeekends}>
         <header>
           <strong>
             {new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(month)}
@@ -796,14 +798,14 @@ export function DatabaseSurface({
         ) : (
           <>
             <div className="qdb-calendar-week">
-              {days.slice(0, 7).map((day) => (
+              {visibleDays.slice(0, showWeekends ? 7 : 5).map((day) => (
                 <span key={dayKey(day)}>
                   {new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(day)}
                 </span>
               ))}
             </div>
             <div className="qdb-calendar-grid">
-              {days.map((day) => {
+              {visibleDays.map((day) => {
                 const key = dayKey(day);
                 const scheduled = dated.filter(({ start, end }) => start <= key && key <= end);
                 const sidebarDrop = !scheduled.length && date.type === 'date' ? calendarDocumentDrop.dropProps(date.id, key) : {};

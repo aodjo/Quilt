@@ -70,6 +70,7 @@ export function ViewSettings({
   onManageSources,
   databaseLock,
   onConditionalColorsChange,
+  onCalendarWeekendsChange,
   onSave,
   onDelete,
   onClose,
@@ -93,6 +94,7 @@ export function ViewSettings({
   onManageSources?: () => void;
   databaseLock?: ViewSettingsLock<Promise<unknown>>;
   onConditionalColorsChange?: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => Promise<DbConditionalColorRule[]>;
+  onCalendarWeekendsChange?: (showWeekends: boolean) => Promise<void>;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
@@ -153,6 +155,24 @@ export function ViewSettings({
     );
   });
   const patch = (fields: Partial<DbView>) => setDraft((current) => ({ ...current, ...fields }));
+  const toggleCalendarWeekends = async () => {
+    const calendarShowWeekends = draft.calendarShowWeekends === false;
+    if (creating || view.type !== 'calendar' || !onCalendarWeekendsChange) {
+      patch({ calendarShowWeekends });
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await onCalendarWeekendsChange(calendarShowWeekends);
+      patch({ calendarShowWeekends });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const changeConditionalColors = async (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => {
     if (busy) return;
     if (!immediateColors || !onConditionalColorsChange) {
@@ -534,6 +554,14 @@ export function ViewSettings({
                   ))}
                 </select>
               </label>
+            )}
+            {draft.type === 'calendar' && (
+              <button type="button" className="qdb-column-action" role="switch"
+                aria-checked={draft.calendarShowWeekends !== false} disabled={readOnly || busy}
+                onClick={() => void toggleCalendarWeekends()}>
+                {t('dbx.calendar.showWeekends')}
+                <span className="qdb-column-switch" aria-hidden="true" />
+              </button>
             )}
             {draft.type === 'timeline' && (
               <>
