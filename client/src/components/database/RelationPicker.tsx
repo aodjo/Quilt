@@ -1,29 +1,36 @@
 import { useId, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
-import { FileText, Search, X } from 'lucide-react';
+import type { KeyboardEvent, ReactNode } from 'react';
+import { FileText, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { normalizeSearch } from '../../lib/searchText';
 import type { CellChoice } from './CellValue';
+import { RelationDisplaySettings, type RelationSettings } from './RelationDisplaySettings';
 import './relation-picker.css';
 
 interface RelationPickerProps {
-  limit?: 1;
+  relation?: RelationSettings;
   value: string[];
   choices?: CellChoice[];
   onChange: (ids: string[]) => void;
   onClose: (restoreFocus: boolean) => void;
   onOpen?: (id: string) => void;
+  onUpdateDisplay?: (databaseId: string, displayPropertyIds: string[]) => Promise<unknown>;
+  renderDisplayValues: (choice: CellChoice) => ReactNode;
 }
 
-export function RelationPicker({ limit, value, choices = [], onChange, onClose, onOpen }: RelationPickerProps) {
+export function RelationPicker({
+  relation, value, choices = [], onChange, onClose, onOpen, onUpdateDisplay, renderDisplayValues,
+}: RelationPickerProps) {
   const { t } = useI18n();
   const id = useId();
   const search = useRef<HTMLInputElement>(null);
   const optionList = useRef<HTMLDivElement>(null);
+  const displayTrigger = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState(value);
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string>();
-  const single = limit === 1;
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const single = relation?.limit === 1;
   // A limit change preserves prior links. The first link occupies the one-page picker slot.
   const linked = single ? selected.slice(0, 1) : selected;
   const choicesById = new Map(choices.map((choice) => [choice.id, choice]));
@@ -65,8 +72,10 @@ export function RelationPicker({ limit, value, choices = [], onChange, onClose, 
       className="qdb-relation-picker"
       onKeyDown={(event) => {
         if (event.key !== 'Tab' || event.defaultPrevented) return;
-        const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[data-relation-focus]'));
-        const focused = controls.indexOf(event.target as HTMLElement);
+        const target = event.target as HTMLElement;
+        const scope = target.closest('.qdb-relation-display-settings') ?? event.currentTarget;
+        const controls = Array.from(scope.querySelectorAll<HTMLElement>('[data-relation-focus]:not(:disabled)'));
+        const focused = controls.indexOf(target);
         const next = controls[focused + (event.shiftKey ? -1 : 1)];
         if (focused === -1 || !next) return;
         event.preventDefault();
@@ -98,7 +107,7 @@ export function RelationPicker({ limit, value, choices = [], onChange, onClose, 
             {linked.map((rowId) => {
               const choice = choicesById.get(rowId);
               const title = choice?.title ?? t('dbx.cell.unavailableRelation');
-              const label = <><FileText size={15} aria-hidden="true" /><span>{title}</span></>;
+              const label = <><FileText size={15} aria-hidden="true" /><span>{title}</span>{choice && renderDisplayValues(choice)}</>;
               const open = onOpen && choice ? () => { onClose(false); onOpen(rowId); } : undefined;
               return (
                 <div key={rowId} className="qdb-cell-option-row qdb-relation-selected-row">
@@ -126,8 +135,16 @@ export function RelationPicker({ limit, value, choices = [], onChange, onClose, 
             })}
           </div>
         )}
-        <div id={`${id}-options`} className="qdb-cell-status-heading">
-          {t(single && linked.length ? 'dbx.cell.relationReplace' : 'dbx.cell.relationAvailable')}
+        <div className="qdb-cell-status-heading qdb-relation-available-heading">
+          <span id={`${id}-options`}>{t(single && linked.length ? 'dbx.cell.relationReplace' : 'dbx.cell.relationAvailable')}</span>
+          {relation && onUpdateDisplay && (
+            <button ref={displayTrigger} type="button" data-relation-focus className="qdb-relation-unlink"
+              aria-label={t('dbx.cell.relationDisplayProperties')} title={t('dbx.cell.relationDisplayProperties')}
+              aria-haspopup="dialog" aria-expanded={displayOpen}
+              onClick={() => setDisplayOpen((open) => !open)}>
+              <SlidersHorizontal size={15} aria-hidden="true" />
+            </button>
+          )}
         </div>
         <div ref={optionList} id={`${id}-available`} role="listbox" aria-labelledby={`${id}-options`}>
           {available.map((choice, index) => (
@@ -144,11 +161,16 @@ export function RelationPicker({ limit, value, choices = [], onChange, onClose, 
             >
               <FileText size={15} aria-hidden="true" />
               <span>{choice.title}</span>
+              {renderDisplayValues(choice)}
             </button>
           ))}
         </div>
         {available.length === 0 && <div className="qdb-cell-status-heading">{t('dbx.cell.noChoices')}</div>}
       </div>
+      {displayOpen && relation && onUpdateDisplay && (
+        <RelationDisplaySettings key={relation.databaseId} anchor={displayTrigger} relation={relation}
+          onChange={onUpdateDisplay} onClose={() => setDisplayOpen(false)} />
+      )}
     </div>
   );
 }

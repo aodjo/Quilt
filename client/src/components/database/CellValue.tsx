@@ -8,6 +8,7 @@ import type {
   DbOption,
   DbOptionColor,
   DbProperty,
+  DbRelationOption,
   DbStatusCategory,
   DbValue,
 } from '../../../../worker/src/lib/database-types';
@@ -27,9 +28,7 @@ import { DatabasePlaceInput } from './DatabasePlaceInput';
 import { RelationPicker } from './RelationPicker';
 import './cell-editor.css';
 
-export interface CellChoice {
-  id: string;
-  title: string;
+export interface CellChoice extends DbRelationOption {
   color?: DbOptionColor;
 }
 type PickerChoice = CellChoice & { statusCategory?: DbStatusCategory };
@@ -44,6 +43,7 @@ interface DisplayProps {
 }
 type Direction = 'next' | 'previous' | 'down' | 'up';
 export type ChangeOptionColor = (propertyId: string, optionId: string, color: DbOptionColor) => Promise<unknown>;
+export type UpdateRelationDisplay = (propertyId: string, databaseId: string, displayPropertyIds: string[]) => Promise<unknown>;
 export interface CellEditorProps extends DisplayProps {
   onChange: (value: DbValue) => void;
   onRunButton?: RunDatabaseButton;
@@ -53,6 +53,7 @@ export interface CellEditorProps extends DisplayProps {
   onCreateOption?: (name: string) => Promise<DbOption>;
   onEditStatusProperty?: () => void;
   onChangeOptionColor?: ChangeOptionColor;
+  onUpdateRelationDisplay?: UpdateRelationDisplay;
   editing?: boolean;
   initialInput?: string;
   pageIcon?: string;
@@ -171,6 +172,19 @@ function CopyableId({ value }: { value: string }) {
   );
 }
 
+function RelationDisplayValues({ values }: { values: DbRelationOption['displayValues'] }) {
+  if (!values?.length) return null;
+  return (
+    <span className="qdb-relation-display-values">
+      {values.map(({ property, value }) => (
+        <span key={property.id} className="qdb-relation-display-value" title={property.name}>
+          <CellDisplay property={property} value={value} interactive={false} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function CellDisplay({
   property, value, error, choices = [], statusDisplay, interactive = true, onOpenRelatedPage,
 }: DisplayProps) {
@@ -225,30 +239,37 @@ export function CellDisplay({
         })}
       </span>
     );
-  if (['relation', 'person', 'created_by', 'last_edited_by'].includes(property.type))
+  if (property.type === 'relation')
     return (
       <span className="qdb-cell-chips">
         {listValue(value).map((id) => {
           const choice = choices.find((item) => item.id === id);
-          if (property.type === 'relation' && interactive && choice && onOpenRelatedPage) {
-            return (
-              <button key={id} type="button" className="qdb-cell-chip qdb-color-gray qdb-row-relation-link"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onOpenRelatedPage(property, id);
-                }}>
-                {choice.title || t('common.untitled')}
-              </button>
-            );
-          }
+          const title = choice ? choice.title || t('common.untitled') : t('dbx.cell.unavailableRelation');
+          return (
+            <span key={id} className="qdb-relation-value">
+              {interactive && choice && onOpenRelatedPage ? (
+                <button type="button" className="qdb-cell-chip qdb-color-gray qdb-row-relation-link"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenRelatedPage(property, id);
+                  }}>
+                  {title}
+                </button>
+              ) : <span className={`qdb-cell-chip qdb-color-${choice?.color ?? 'gray'}`}>{title}</span>}
+              <RelationDisplayValues values={choice?.displayValues} />
+            </span>
+          );
+        })}
+      </span>
+    );
+  if (['person', 'created_by', 'last_edited_by'].includes(property.type))
+    return (
+      <span className="qdb-cell-chips">
+        {listValue(value).map((id) => {
+          const choice = choices.find((item) => item.id === id);
           return (
             <span key={id} className={`qdb-cell-chip qdb-color-${choice?.color ?? 'gray'}`}>
-              {choice?.title ||
-                t(
-                  property.type === 'relation'
-                    ? 'dbx.cell.unavailableRelation'
-                    : 'dbx.cell.unknownPerson',
-                )}
+              {choice?.title || t('dbx.cell.unknownPerson')}
             </span>
           );
         })}
@@ -1324,6 +1345,7 @@ export function CellEditor(props: CellEditorProps) {
     statusDisplay,
     readOnly = false,
     onChange,
+    onUpdateRelationDisplay,
     editing,
     onEditingChange,
     onNavigate,
@@ -1568,12 +1590,14 @@ export function CellEditor(props: CellEditorProps) {
             <DatabasePlaceInput value={value} autoFocus onChange={(next) => { onChange(next); finish(true); }} />
           ) : property.type === 'relation' ? (
             <RelationPicker
-              limit={property.relation?.limit}
+              relation={property.relation}
               value={listValue(value)}
               choices={props.choices}
               onChange={onChange}
               onClose={finish}
               onOpen={props.onOpenRelatedPage && ((id) => props.onOpenRelatedPage?.(property, id))}
+              onUpdateDisplay={onUpdateRelationDisplay && ((databaseId, ids) => onUpdateRelationDisplay(property.id, databaseId, ids))}
+              renderDisplayValues={(choice) => <RelationDisplayValues values={choice.displayValues} />}
             />
           ) : (
             <ChoiceEditor {...props} onEditStatusProperty={editStatusProperty} finish={finish} />

@@ -22,7 +22,7 @@ import { canCommentOnProperty } from '../../../../worker/src/lib/database-proper
 import { useI18n } from '../../i18n';
 import { canDuplicateDatabaseProperty, propertyTypeIcon } from '../../lib/databaseCells';
 import { rowValue } from '../../lib/databaseView';
-import { CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
+import { CellEditor, type CellChoice, type ChangeOptionColor, type UpdateRelationDisplay } from './CellValue';
 import type { RunDatabaseButton } from './DatabaseButtonCell';
 import { useRowPropertySectionCollapse } from './useRowPropertySectionCollapse';
 import { COMMENT_LOCATION_EVENT, type CommentLocationDetail } from './commentLocation';
@@ -315,6 +315,7 @@ type Props = LayoutProps & (
     propertyCommentPageId?: never;
     choices?: never;
     onOpenRelatedPage?: never;
+    onUpdateRelationDisplay?: never;
     onChange?: never;
     onRunButton?: never;
     onUpload?: never;
@@ -330,6 +331,7 @@ type Props = LayoutProps & (
     propertyCommentPageId?: string;
     choices?: Record<string, CellChoice[]>;
     onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
+    onUpdateRelationDisplay?: UpdateRelationDisplay;
     onChange: (propertyId: string, value: DbValue) => void;
     onRunButton?: RunDatabaseButton;
     onUpload?: (files: File[]) => Promise<string[]>;
@@ -348,6 +350,7 @@ export function RowProperties({
   propertyCommentPageId,
   choices,
   onOpenRelatedPage,
+  onUpdateRelationDisplay,
   onChange,
   onRunButton,
   onUpload,
@@ -976,6 +979,7 @@ export function RowProperties({
               error={error}
               choices={choices?.[property.id]}
               onOpenRelatedPage={onOpenRelatedPage}
+              onUpdateRelationDisplay={onUpdateRelationDisplay}
               showRelationLinks
               readOnly={readOnly}
               onChange={(next) => {

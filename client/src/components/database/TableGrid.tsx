@@ -27,7 +27,7 @@ import {
 } from '../../lib/databaseGrouping';
 import type { SubItemEntry, SubItemOutline } from '../../lib/databaseSubItems';
 import { allowedCellAggregations, formatDatabaseRollupDuration } from '../../lib/databaseCells';
-import { CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
+import { CellEditor, type CellChoice, type ChangeOptionColor, type UpdateRelationDisplay } from './CellValue';
 import type { RunDatabaseRowButton } from './DatabaseButtonCell';
 import { useI18n } from '../../i18n';
 import { TableColumnMenu, type TableColumnActions } from './TableColumnMenu';
@@ -85,6 +85,7 @@ interface Props {
   columnActions?: TableColumnActions;
   onOpenRow?: (row: DbRow) => void;
   onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
+  onUpdateRelationDisplay?: UpdateRelationDisplay;
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
@@ -277,6 +278,7 @@ export function TableGrid({
   columnActions,
   onOpenRow,
   onOpenRelatedPage,
+  onUpdateRelationDisplay,
   propertyComments,
   rowDiscussions,
   onUpdate,
@@ -1491,6 +1493,7 @@ export function TableGrid({
                 error={data.errors?.[row.id]?.[property.id]}
                 choices={choices(property)}
                 onOpenRelatedPage={onOpenRelatedPage}
+                onUpdateRelationDisplay={onUpdateRelationDisplay}
                 statusDisplay={statusDisplay}
                 readOnly={!editable}
                 subItemCount={title ? subItemCounts?.get(row.id) : undefined}

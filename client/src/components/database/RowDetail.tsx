@@ -29,7 +29,7 @@ import { ReadOnlyBlocks } from '../PublishedPage';
 import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
 import { PageArchiveBanner } from '../PageArchiveBanner';
 import { PageAnalyticsDialog } from '../PageAnalytics';
-import type { CellChoice, ChangeOptionColor } from './CellValue';
+import type { CellChoice, ChangeOptionColor, UpdateRelationDisplay } from './CellValue';
 import { RowChildPageLinks } from './RowChildPageLinks';
 import { RowLayoutTabs } from './RowLayoutTabs';
 import { RowCommentScope, RowPageDiscussion } from './RowComments';
@@ -74,6 +74,7 @@ interface RowDetailContentProps {
   onMove?: () => void;
   onOpenRelatedRow?: (row: DbRow) => void;
   onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
+  onUpdateRelationDisplay?: UpdateRelationDisplay;
   onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
   onAddSubItem?: (row: DbRow) => void;
   onSetParent?: (row: DbRow) => void;
@@ -583,6 +584,7 @@ function RowPanel({
   onMove,
   onOpenRelatedRow,
   onOpenRelatedPage,
+  onUpdateRelationDisplay,
   onDependencyChange,
   onAddSubItem,
   onSetParent,
@@ -901,6 +903,7 @@ function RowPanel({
                 readOnly={readOnly}
                 choices={choices}
                 onOpenRelatedPage={onOpenRelatedPage}
+                onUpdateRelationDisplay={onUpdateRelationDisplay}
                 onChange={onChange}
                 onRunButton={!readOnly ? onRunButton : undefined}
                 onUpload={onUpload}

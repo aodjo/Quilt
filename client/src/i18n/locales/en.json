@@ -1732,6 +1732,7 @@
   "dbx.cell.relationReplace": "Change selection",
   "dbx.cell.relationAvailable": "Select pages",
   "dbx.cell.relationUnlink": "Unlink {name}",
+  "dbx.cell.relationDisplayProperties": "Choose properties to display.",
   "dbx.cell.unknownPerson": "Person",
   "dbx.cell.invalidNumber": "Enter a valid number.",
   "dbx.cell.searchChoices": "Search choices",

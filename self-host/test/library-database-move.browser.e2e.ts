@@ -3166,6 +3166,71 @@ try {
   assert.deepEqual(await readRelations(), [betaRelation.id]);
   console.log('Verified limits, search, unlinking, replacement and original page previews across native and linked relation pickers.');
 
+  stage = 'choosing target property values to display in a relation';
+  const previewStatus = { id: 'relation-display-status', name: '배포 상태', type: 'status', options: [
+    { id: 'queued', name: '배포 대기', color: 'gray', statusCategory: 'todo' },
+    { id: 'released', name: '배포 완료', color: 'green', statusCategory: 'complete' },
+  ] };
+  const previewNote = { id: 'relation-display-note', name: '대상 메모', type: 'text' };
+  for (const property of [previewStatus, previewNote]) {
+    await request(`${relationPickerTargetApi}/mutate`, 'POST', { type: 'property.add', property });
+  }
+  await request(`${relationPickerTargetApi}/mutate`, 'POST', { type: 'row.update', id: alphaRelation.id,
+    cells: { [previewStatus.id]: 'queued' } });
+  await request(`${relationPickerTargetApi}/mutate`, 'POST', { type: 'row.update', id: betaRelation.id,
+    cells: { [previewStatus.id]: 'released', [previewNote.id]: '표시하지 않을 메모 값' } });
+  const displayProperties = relationDialog.locator('.qdb-relation-available-heading')
+    .getByRole('button', { name: '표시할 속성을 선택하세요.', exact: true });
+  const displayStatus = relationDialog.getByRole('checkbox', { name: previewStatus.name, exact: true });
+  const relationDisplayCell = relationPickerRow.locator(`td[data-property-id="${relationPickerProperty.id}"]`);
+  const saveDisplayStatus = async (checked: boolean) => {
+    const [saved] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${relationPickerApi}/mutate` &&
+        entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'property.relationDisplay'),
+      displayStatus.setChecked(checked),
+    ]);
+    assert.ok(saved.ok(), await saved.text());
+    assert.deepEqual(saved.request().postDataJSON(), {
+      type: 'property.relationDisplay', id: relationPickerProperty.id, databaseId: relationPickerTarget.id,
+      displayPropertyIds: checked ? [previewStatus.id] : [],
+    });
+    assert.deepEqual((await readRelationSettings())?.displayPropertyIds, checked ? [previewStatus.id] : undefined);
+  };
+  await page.reload();
+  await openRelationCell();
+  await displayProperties.click();
+  const targetTitle = (await request<DbData>(relationPickerTargetApi)).schema.properties.find(({ type }) => type === 'title');
+  assert.ok(targetTitle);
+  const displayTitle = relationDialog.getByRole('checkbox', { name: targetTitle.name, exact: true });
+  assert.equal(await displayTitle.isChecked(), true);
+  assert.equal(await displayTitle.isDisabled(), true);
+  assert.equal(await displayStatus.isChecked(), false);
+  await relationDialog.getByRole('checkbox', { name: previewNote.name, exact: true }).waitFor();
+  await saveDisplayStatus(true);
+  assert.equal(await displayProperties.getAttribute('aria-expanded'), 'true');
+  await linkedRelations.getByText('배포 완료', { exact: true }).waitFor();
+  await relationDialog.getByRole('option').filter({ hasText: alphaRelation.title }).getByText('배포 대기', { exact: true }).waitFor();
+  assert.equal(await relationDialog.getByText('표시하지 않을 메모 값', { exact: true }).count(), 0);
+  await relationDialog.getByRole('dialog', { name: '표시할 속성을 선택하세요.', exact: true }).press('Escape');
+  await relationSearch.waitFor();
+  await page.reload();
+  await relationDisplayCell.locator('.qdb-color-green').filter({ hasText: '배포 완료' }).waitFor();
+  assert.equal(await relationDisplayCell.getByText('표시하지 않을 메모 값', { exact: true }).count(), 0);
+
+  stage = 'clearing the same relation display setting from linked row detail';
+  await page.goto(`${origin}/${linkHost.id}?view=${relationPickerLink}`);
+  await relationDisplayCell.getByText('배포 완료', { exact: true }).waitFor();
+  await openRelationDetail();
+  await linkedRelations.getByText('배포 완료', { exact: true }).waitFor();
+  await displayProperties.click();
+  assert.equal(await displayStatus.isChecked(), true);
+  await saveDisplayStatus(false);
+  await page.goto(`${origin}/${relationPickerSource.id}`);
+  await relationDisplayCell.getByText(betaRelation.title, { exact: true }).waitFor();
+  assert.equal(await relationDisplayCell.getByText('배포 완료', { exact: true }).count(), 0);
+  assert.deepEqual(await readRelations(), [betaRelation.id]);
+  console.log('Verified relation display properties persist, update selected and available page labels, and can be cleared from a linked row.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');

@@ -58,7 +58,7 @@ import {
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import { useDatabaseDayClock } from '../../hooks/useDatabaseDayClock';
-import { CellDisplay, CellEditor, type CellChoice, type ChangeOptionColor } from './CellValue';
+import { CellDisplay, CellEditor, type CellChoice, type ChangeOptionColor, type UpdateRelationDisplay } from './CellValue';
 import type { RunDatabaseRowButton } from './DatabaseButtonCell';
 import { useI18n } from '../../i18n';
 import './database.css';
@@ -97,6 +97,7 @@ interface Props {
   columnActions?: TableColumnActions;
   onOpenRow?: (row: DbRow) => void;
   onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
+  onUpdateRelationDisplay?: UpdateRelationDisplay;
   onOpenDashboardRow?: (row: DbRow, view: DbView) => void;
   onSaveDashboard?: (layout: DbDashboardRow[], expected: DbDashboardRow[]) => Promise<unknown>;
   onSaveDashboardFilters?: (filters: DbDashboardFilter[], expected: DbDashboardFilter[]) => Promise<unknown>;
@@ -253,6 +254,7 @@ export function DatabaseSurface({
   columnActions,
   onOpenRow,
   onOpenRelatedPage,
+  onUpdateRelationDisplay,
   onOpenDashboardRow,
   onSaveDashboard,
   onSaveDashboardFilters,
@@ -411,6 +413,7 @@ export function DatabaseSurface({
       onCreateOption={onCreateOption ? (name) => onCreateOption(property, name) : undefined}
       onEditStatusProperty={onProperty && property.type === 'status' ? () => onProperty(property) : undefined}
       onChangeOptionColor={onChangeOptionColor}
+      onUpdateRelationDisplay={onUpdateRelationDisplay}
     />
   );
   const actions = (row: DbRow, showDiscussion = true, tableHandle = false, dragHandle?: TableRowDragHandle) => {
@@ -1054,6 +1057,7 @@ export function DatabaseSurface({
         columnActions={columnActions}
         onOpenRow={onOpenRow}
         onOpenRelatedPage={onOpenRelatedPage}
+        onUpdateRelationDisplay={onUpdateRelationDisplay}
         propertyComments={propertyComments}
         rowDiscussions={rowDiscussions}
         onUpdate={onUpdate}
