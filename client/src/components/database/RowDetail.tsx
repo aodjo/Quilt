@@ -47,6 +47,8 @@ interface RowDetailContentProps {
   commentUser?: api.User;
   snapshotRow?: boolean;
   materializeOnOpen?: boolean;
+  relatedPreview?: boolean;
+  errorMessage?: string;
   renderLinkedView?: (tab: DbRowLayoutTab) => ReactNode;
   theme: 'light' | 'dark';
   mode: 'side' | 'center';
@@ -551,6 +553,8 @@ function RowPanel({
   commentUser,
   snapshotRow = false,
   materializeOnOpen = true,
+  relatedPreview = false,
+  errorMessage,
   published = false,
   publishedBody,
   publicationSlug,
@@ -774,7 +778,8 @@ function RowPanel({
         event.defaultPrevented ||
         event.isComposing ||
         event.keyCode === 229 ||
-        document.querySelector(EDITOR_POPUPS)
+        document.querySelector(EDITOR_POPUPS) ||
+        (!relatedPreview && document.querySelector('[data-related-row-preview]'))
       )
         return;
       if (event.key === 'Escape') {
@@ -800,11 +805,12 @@ function RowPanel({
     };
     document.addEventListener('keydown', keyboard);
     return () => document.removeEventListener('keydown', keyboard);
-  }, [centered, requestClose]);
+  }, [centered, relatedPreview, requestClose]);
   return createPortal(
     <div
       ref={overlay}
       className="qdb-row-overlay"
+      data-related-row-preview={relatedPreview || undefined}
       data-mode={mode}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) void requestClose();
@@ -864,6 +870,7 @@ function RowPanel({
         {analyticsPageId && showAnalytics && <PageAnalyticsDialog pageId={analyticsPageId}
           canReadAnalytics={canReadAnalytics} theme={theme} onClose={() => setShowAnalytics(false)} />}
         <div className="qdb-row-scroll">
+          {errorMessage && <p className="qdb-row-error" role="alert">{errorMessage}</p>}
           {bodyPageId && <PageArchiveBanner status={archive} pageId={bodyPageId} onUnarchive={() => void changeArchive(false)} />}
           <div className="qdb-row-heading">
             {titleProperty ? (
@@ -967,4 +974,45 @@ function RowPanel({
 
 export function RowDetail(props: RowDetailProps) {
   return <RowPanel key={`${props.databaseId}:${props.row.id}`} {...props} />;
+}
+
+export function RelatedRowPeekStatus({ message, unavailable, onClose }: {
+  message: string;
+  unavailable: boolean;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const { theme } = useAppContext();
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const previous = document.activeElement;
+    closeButton.current?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+          document.querySelector(EDITOR_POPUPS)) return;
+      event.preventDefault();
+      onClose();
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [onClose]);
+  return createPortal(
+    <div className="qdb-row-overlay" data-related-row-preview="" data-mode="side">
+      <aside className="qdb-row-detail" role="dialog" aria-label={t('dbx.row.detail')} data-theme={theme}>
+        <header className="qdb-row-header">
+          <button ref={closeButton} type="button" aria-label={t('dbx.row.close')} onClick={onClose}>
+            <X size={18} />
+          </button>
+        </header>
+        <p className={unavailable ? 'qdb-row-error' : 'qdb-row-loading'}
+          role={unavailable ? 'alert' : 'status'}>{message}</p>
+      </aside>
+    </div>,
+    document.body,
+  );
 }

@@ -2892,36 +2892,66 @@ try {
   relationViewer.on('pageerror', (error) => runtimeErrors.push(error.message));
   const relationSourcePath = `/${relationPreviewSource.id}?row=${relationPreviewSourceRowId}&rowMode=side`;
   const linkedTitle = relationViewer.getByRole('button', { name: relationPreviewTitle, exact: true });
-  await relationViewer.goto(`${origin}${relationSourcePath}`);
-  await linkedTitle.click();
-  await relationViewer.waitForURL((url) => url.pathname === `/${relationPreviewTarget.id}` &&
-    url.searchParams.get('row') === relationPreviewTargetRowId && url.searchParams.get('rowMode') === 'side');
-  const relationPreview = relationViewer.locator('.qdb-row-overlay[data-mode="side"] .qdb-row-detail');
-  await relationPreview.getByText(relationPreviewTitle, { exact: true }).waitFor();
-  const beforeRelationPreview = await request<DbData>(relationPreviewTargetApi);
-  assert.equal(beforeRelationPreview.rows[0].pageId, undefined);
-  const relationPreviewUrl = relationViewer.url();
+  const relationPreview = relationViewer.locator('[data-related-row-preview][data-mode="side"] .qdb-row-detail');
+  const sourcePeek = relationViewer.locator('.qdb-row-overlay:not([data-related-row-preview]) .qdb-row-detail');
+  const expectRelationPreview = async (sourcePath: string, sourceSearch: string, sourceRow?: string) => {
+    await relationViewer.waitForURL((url) => url.pathname === sourcePath &&
+      url.searchParams.get('relatedDatabase') === relationPreviewTarget.id &&
+      url.searchParams.get('relatedRow') === relationPreviewTargetRowId);
+    const location = new URL(relationViewer.url());
+    const params = new URLSearchParams(location.search);
+    params.delete('relatedDatabase');
+    params.delete('relatedRow');
+    assert.equal(params.toString(), sourceSearch);
+    if (sourceRow) assert.equal(location.searchParams.get('row'), sourceRow);
+    await relationPreview.getByText(relationPreviewTitle, { exact: true }).waitFor();
+    assert.equal((await request<DbData>(relationPreviewTargetApi)).rows[0].pageId, undefined);
+  };
   const closeRelationPreview = relationPreview.getByRole('button', { name: '닫기', exact: true });
+  await relationViewer.goto(`${origin}${relationSourcePath}`);
+  await sourcePeek.evaluate((panel) => { panel.setAttribute('data-source-preview-instance', 'native'); });
+  await linkedTitle.click();
+  await expectRelationPreview(`/${relationPreviewSource.id}`, relationSourcePath.split('?')[1]!, relationPreviewSourceRowId);
+  const relationPreviewUrl = relationViewer.url();
+  await sourcePeek.locator('[data-property-id="preview-relation"]').waitFor();
+  assert.equal(await sourcePeek.getAttribute('data-source-preview-instance'), 'native');
+  await relationViewer.keyboard.press('Escape');
+  await relationViewer.waitForURL(`${origin}${relationSourcePath}`);
+  await relationPreview.waitFor({ state: 'hidden' });
+  assert.equal(await sourcePeek.getAttribute('data-source-preview-instance'), 'native');
+
+  await relationViewer.goto(relationPreviewUrl);
+  await relationPreview.getByText(relationPreviewTitle, { exact: true }).waitFor();
   await closeRelationPreview.click();
   await relationViewer.waitForURL(`${origin}${relationSourcePath}`);
   await linkedTitle.waitFor();
-
-  await relationViewer.goto(relationPreviewUrl);
-  await closeRelationPreview.click();
-  await relationViewer.waitForURL((url) => url.pathname === `/${relationPreviewTarget.id}` && !url.searchParams.has('row'));
 
   const relationHostedLinkId = crypto.randomUUID();
   await request(`${relationPreviewTargetApi}/linked-sources`, 'POST', {
     id: relationHostedLinkId, sourceId: relationPreviewSource.id,
   });
-  await relationViewer.goto(`${origin}/${relationPreviewTarget.id}?view=${relationHostedLinkId}`);
+  const linkedRelationPath = `/${relationPreviewTarget.id}?view=${relationHostedLinkId}`;
+  await relationViewer.goto(`${origin}${linkedRelationPath}`);
   await relationViewer.locator(`.qdb-table tr[data-row-id="${relationPreviewSourceRowId}"] .qdb-open-row`).click();
+  await sourcePeek.evaluate((panel) => { panel.setAttribute('data-source-preview-instance', 'linked'); });
   await linkedTitle.click();
-  await relationViewer.waitForURL((url) => url.pathname === `/${relationPreviewTarget.id}` &&
-    url.searchParams.get('view') === beforeRelationPreview.defaultViewId &&
-    url.searchParams.get('row') === relationPreviewTargetRowId && url.searchParams.get('rowMode') === 'side');
-  await relationPreview.getByText(relationPreviewTitle, { exact: true }).waitFor();
-  assert.equal((await request<DbData>(relationPreviewTargetApi)).rows[0].pageId, undefined);
+  await expectRelationPreview(`/${relationPreviewTarget.id}`, `view=${relationHostedLinkId}`);
+  assert.equal(await sourcePeek.getAttribute('data-source-preview-instance'), 'linked');
+  await closeRelationPreview.click();
+  await relationViewer.waitForURL(`${origin}${linkedRelationPath}`);
+  assert.equal(await sourcePeek.getAttribute('data-source-preview-instance'), 'linked');
+
+  const { pageId: relationSourcePage } = await request<{ pageId: string }>(
+    `${relationPreviewSourceApi}/row/${relationPreviewSourceRowId}/page`,
+  );
+  const relationSourceBody = '관계형을 열어도 유지되는 원본 문서 본문';
+  await request(`${pageApi(relationSourcePage)}/content`, 'PUT', { content: body(relationSourceBody) });
+  await relationViewer.goto(`${origin}/${relationSourcePage}`);
+  const sourceDocument = relationViewer.locator('.document-page');
+  await sourceDocument.getByText(relationSourceBody, { exact: true }).waitFor();
+  await linkedTitle.click();
+  await expectRelationPreview(`/${relationSourcePage}`, '');
+  await sourceDocument.getByText(relationSourceBody, { exact: true }).waitFor();
 
   const [materializedResponse] = await Promise.all([
     relationViewer.waitForResponse((res) => new URL(res.url()).pathname ===
@@ -2947,8 +2977,12 @@ try {
   await relationViewer.locator('.qdb-error-banner[role="alert"]').waitFor();
   assert.equal(new URL(relationViewer.url()).pathname, `/${relationPreviewSource.id}`);
   assert.deepEqual((await request<DbData>(relationPreviewSourceApi)).rows[0].cells['preview-relation'], [relationPreviewTargetRowId]);
+  await relationViewer.goto(relationPreviewUrl);
+  await relationPreview.getByRole('alert').waitFor();
+  assert.equal(await relationPreview.getByText(relationPreviewTitle, { exact: true }).count(), 0);
+  await linkedTitle.waitFor({ state: 'hidden' });
   await relationViewer.close();
-  console.log('Verified related row previews open direct originals without eagerly creating pages and recheck revoked access.');
+  console.log('Verified related row side previews retain native and linked row or full document backdrops, preserve original IDs, and recheck revoked access.');
 
   stage = 'choosing system timestamps for both Board grouping axes';
   await openBoardGrouping();
@@ -3034,11 +3068,16 @@ try {
   const openRelationCell = () => relationPickerRow.getByRole('button', { name: relationPickerProperty.name, exact: true }).click();
   const readRelations = async () => (await request<DbData>(relationPickerApi)).rows.find(({ id }) => id === relationPickerItem)?.cells[relationPickerProperty.id];
   const openSelectedRelation = async (entry: { id: string; title: string }, expected: string[]) => {
+    const sourceLocation = new URL(page.url());
     await linkedRelations.getByRole('button', { name: entry.title, exact: true }).click();
-    await page.waitForURL((url) => url.pathname === `/${relationPickerTarget.id}` &&
-      url.searchParams.get('row') === entry.id && url.searchParams.get('rowMode') === 'side' &&
-      url.searchParams.get('rowPreview') === 'relation');
-    await page.locator('.qdb-row-detail').getByRole('heading', { name: entry.title, exact: true }).waitFor();
+    await page.waitForURL((url) => url.pathname === sourceLocation.pathname &&
+      url.searchParams.get('view') === sourceLocation.searchParams.get('view') &&
+      url.searchParams.get('relatedDatabase') === relationPickerTarget.id &&
+      url.searchParams.get('relatedRow') === entry.id);
+    const originalPreview = page.locator('[data-related-row-preview][data-mode="side"] .qdb-row-detail');
+    await originalPreview.getByRole('heading', { name: entry.title, exact: true }).waitFor();
+    await relationPickerRow.waitFor();
+    await relationDialog.waitFor({ state: 'hidden' });
     assert.deepEqual(await readRelations(), expected);
   };
   const commitRelations = async (expected: string[], action: () => Promise<void>) => {

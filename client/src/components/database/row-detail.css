@@ -7,6 +7,9 @@
   overflow: hidden;
   pointer-events: none;
 }
+.qdb-row-overlay[data-related-row-preview] {
+  z-index: 910;
+}
 .qdb-row-detail {
   display: flex;
   flex-direction: column;

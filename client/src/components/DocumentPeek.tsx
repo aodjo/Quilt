@@ -98,7 +98,8 @@ function DocumentPeekPanel({ pageId, mode, workspaceId }: { pageId: string; mode
   }, [location, navigate, pageId]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || document.querySelector(editorPopups)) return;
+      if (event.defaultPrevented || event.isComposing || document.querySelector(editorPopups) ||
+          document.querySelector('[data-related-row-preview]')) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         void leave();

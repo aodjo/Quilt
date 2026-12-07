@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { visibleDatabaseSourceViews } from '../../../../worker/src/lib/database-linked';
 import { useI18n } from '../../i18n';
 import { ApiError, fetchDatabase, getWorkspaceId, type DbData, type DbProperty } from '../../lib/api';
+import { readRelatedRowPeek, relatedRowPeekLocation } from '../../lib/pagePeek';
 
 interface Options {
   sourceId?: string | null;
@@ -45,23 +45,11 @@ export function useOpenRelatedDatabaseRow(data: DbData | null | undefined, {
           return;
         }
 
-        const pathname = `/${encodeURIComponent(targetId)}`;
-        const sameSource = targetId === sourceId && location.pathname === pathname;
-        const params = new URLSearchParams(sameSource ? location.search : '');
-        const views = visibleDatabaseSourceViews(target);
-        const view = views.find(({ id }) => id === params.get('view')) ??
-          views.find(({ id }) => id === target.defaultViewId) ?? views[0];
-        if (view) params.set('view', view.id);
-        else params.delete('view');
-        params.delete('linkedView');
-        params.delete('peekPage');
-        params.delete('peekMode');
-        params.set('row', rowId);
-        params.set('rowMode', 'side');
-        params.set('rowPreview', 'relation');
-        navigate({ pathname, search: `?${params}` }, {
-          state: sameSource ? undefined : { relationPreviewFromSource: true },
-          preventScrollReset: location.pathname === pathname,
+        const opened = readRelatedRowPeek(location.search);
+        if (opened?.databaseId === targetId && opened.rowId === rowId) return;
+        navigate(relatedRowPeekLocation(location, { databaseId: targetId, rowId }), {
+          state: { relatedRowPeekPushed: true },
+          preventScrollReset: true,
         });
       } catch (error) {
         if (isCurrent()) onError(error instanceof ApiError ? error.message : t('dbx.row.loadFailed'));

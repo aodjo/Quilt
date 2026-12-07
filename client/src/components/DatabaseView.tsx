@@ -94,7 +94,7 @@ import { DatabaseTemplateRepeatDialog } from './database/DatabaseTemplateRepeatD
 import { ViewSettings, type DatabaseViewSettingsChanges } from './database/ViewSettings';
 import { PropertyEditor } from './database/PropertyEditor';
 import { PropertyTypePicker } from './database/PropertyTypePicker';
-import { RowDetail } from './database/RowDetail';
+import { RowDetail, RelatedRowPeekStatus } from './database/RowDetail';
 import { canMoveDatabaseRow, databaseRowMoveItem, DatabaseRowMoveDialog, type DatabaseRowMoveItem } from './database/DatabaseRowMoveDialog';
 import type { DatabaseRowSidebarTarget } from '../lib/databaseRowSidebarDrag';
 import { RowLayoutDialog } from './database/RowLayoutDialog';
@@ -129,6 +129,7 @@ interface Props {
   fixedViewId?: string;
   rowRelationScope?: RowRelationScope;
   beforeOpenRow?: () => Promise<boolean>;
+  relatedPreview?: { rowId: string; onClose: () => void; onOpenRow: (rowId: string) => void };
 }
 interface Pending {
   action: DbMutation;
@@ -219,6 +220,7 @@ function DatabasePanel({
   startDashboardEditing,
   rowRelationScope,
   beforeOpenRow,
+  relatedPreview,
 }: Props) {
   const { t } = useI18n(),
     context = useAppContext(),
@@ -340,7 +342,7 @@ function DatabasePanel({
     },
     onError: setRowOpenError,
   });
-  const hasDatabaseSources = !!actorId && !publicLink && !fixedViewId;
+  const hasDatabaseSources = !!actorId && !publicLink && !fixedViewId && !relatedPreview;
   const refreshLinkedViews = useCallback(async (signal?: AbortSignal) => {
     const readId = ++linkedRead.current;
     const { views, primaryRetired } = await api.fetchDatabaseSourceViews(pageId, signal);
@@ -628,7 +630,7 @@ function DatabasePanel({
   const validUrlView = mappedView ?? (viewFromUrl && (primaryViews.some(({ id }) => id === viewFromUrl) ||
     visibleLinkedViews.some(({ id }) => id === viewFromUrl)) ? viewFromUrl : null);
   if (validUrlView && validUrlView !== selected) setSelected(validUrlView);
-  const selectedId = mappedView ?? viewFromUrl ?? selected;
+  const selectedId = relatedPreview ? data?.defaultViewId : mappedView ?? viewFromUrl ?? selected;
   const waitingForLinkedView = hasDatabaseSources && !linkedViewsReady &&
     (primaryRetired || !!selectedId && !primaryViews.some(({ id }) => id === selectedId));
   const activeLinked = hasDatabaseSources && !archivedOnly
@@ -747,14 +749,19 @@ function DatabasePanel({
     }
   };
   const inlineDocument = embedded && !publicLink && !fixedViewId;
-  const rowId = fixedViewId || inlineDocument || activeLinked ? null : params.get('row'),
+  const rowId = relatedPreview?.rowId ?? (fixedViewId || inlineDocument || activeLinked ? null : params.get('row')),
     row = data?.rows.find((row) => row.id === rowId);
   const hierarchyRow = hierarchyDialog && data?.rows.find((row) => row.id === hierarchyDialog.id);
   const viewOpenMode = view ? rowOpenMode(view) : 'side';
   const requestedRowMode = rowId ? params.get('rowMode') : null;
-  const openMode = requestedRowMode === 'side' || requestedRowMode === 'center' ? requestedRowMode : viewOpenMode;
+  const openMode = relatedPreview ? 'side' :
+    requestedRowMode === 'side' || requestedRowMode === 'center' ? requestedRowMode : viewOpenMode;
   const readOnlyPublicRow = publicLink && (!canEdit || view?.type === 'chart');
   const closeRow = (returnToSource = true) => {
+    if (relatedPreview) {
+      relatedPreview.onClose();
+      return;
+    }
     if (returnToSource && params.get('rowPreview') === 'relation' && state?.relationPreviewFromSource === true) {
       navigate(-1);
       return;
@@ -768,11 +775,11 @@ function DatabasePanel({
   const navigateToRow = async (childId: string, navigationId?: string) => {
     if (!publicLink) await context.refreshPages();
     if (!active.current) return;
-    if (rowId) closeRow(false);
+    if (rowId && !relatedPreview) closeRow(false);
     navigate(`${publicLink ? '/l' : ''}/${childId}`, databaseButtonNavigationOptions(navigationId));
   };
   const showRow = async (entry: DbRow, requestedMode?: DbRowOpenMode, navigationId?: string) => {
-    const mode = requestedMode ?? viewOpenMode;
+    const mode = requestedMode ?? (relatedPreview ? 'side' : viewOpenMode);
     if ((entry.id === rowId && mode === openMode) || navigatingRow.current) return;
     navigatingRow.current = true;
     setRowOpenError('');
@@ -788,6 +795,10 @@ function DatabasePanel({
           if (active.current) await navigateToRow(childId, navigationId);
           return;
         }
+      }
+      if (relatedPreview) {
+        relatedPreview.onOpenRow(entry.id);
+        return;
       }
       const standaloneViewId = fixedViewId ?? (inlineDocument ? view?.id : undefined);
       if (standaloneViewId) {
@@ -1135,6 +1146,11 @@ function DatabasePanel({
   const chartDestinations = view?.type === 'chart' && context.user && !publicLink && !fixedViewId
     ? linkedDatabasePages(context.pages, 'doc', sourceWorkspace, t('common.untitled'), true)
     : [];
+  if (relatedPreview && (denied || !data || !view || !row)) {
+    const unavailable = denied || !!error || !!data;
+    return <RelatedRowPeekStatus onClose={relatedPreview.onClose}
+      message={unavailable ? error || t('dbx.row.loadFailed') : t('common.loading')} unavailable={unavailable} />;
+  }
   if (!data || !view || denied || (rowRelationScope && !scopeProperty))
     return (
       <div className="qdb-loading">
@@ -1634,7 +1650,7 @@ function DatabasePanel({
         </header>
       )}
       {!embedded && !publicLink && <PageArchiveBanner status={pageArchive} pageId={pageId} />}
-      <section
+      {!relatedPreview && <section
         ref={databaseSection}
         className={`qdb-page${embedded ? ' qdb-embedded' : ''}`}
         data-theme={theme}
@@ -1691,7 +1707,7 @@ function DatabasePanel({
           </div>
         )}
         {content}
-      </section>
+      </section>}
       {hasPageDiscussion && (
         <Comments
           pageId={pageId}
@@ -1867,7 +1883,9 @@ function DatabasePanel({
           publicLink={publicLink}
           commentUser={publicLink ? publicCommentUser : undefined}
           snapshotRow={readOnlyPublicRow}
-          materializeOnOpen={params.get('rowPreview') !== 'relation'}
+          materializeOnOpen={!relatedPreview && params.get('rowPreview') !== 'relation'}
+          relatedPreview={!!relatedPreview}
+          errorMessage={relatedPreview ? rowOpenError || error : undefined}
           renderLinkedView={publicLink ? (tab) => (
             <PublicRowLayoutView hostId={pageId} tabId={tab.id} rowId={tab.relationPropertyId ? row.id : undefined} />
           ) : undefined}
