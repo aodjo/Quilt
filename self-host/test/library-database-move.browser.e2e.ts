@@ -3640,13 +3640,21 @@ try {
   await trashPicker.getByRole('option', { name: liveTarget.title, exact: true }).waitFor();
   assert.equal(await trashPicker.getByRole('group', { name: '선택함', exact: true }).count(), 0);
   assert.equal(await trashPicker.getByText(deletedTarget.title, { exact: true }).count(), 0);
-  const [appendToTrashRelation] = await Promise.all([
-    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${trashSourceApi}/mutate` &&
-      entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.update'),
-    trashPicker.getByRole('option', { name: liveTarget.title, exact: true }).click(),
-  ]);
+  let releaseTrashLink!: () => void;
+  const allowTrashLink = new Promise<void>((resolve) => { releaseTrashLink = resolve; });
+  const trashLinkRoute = `**${trashSourceApi}/mutate`;
+  await page.route(trashLinkRoute, async (route) => { await allowTrashLink; await route.continue(); });
+  const appendTrashLink = page.waitForResponse((entry) => new URL(entry.url()).pathname === `${trashSourceApi}/mutate` &&
+    entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'row.update');
+  const selectedAfterTrash = trashPicker.getByRole('group', { name: '선택함', exact: true });
+  try {
+    await trashPicker.getByRole('option', { name: liveTarget.title, exact: true }).click();
+    await selectedAfterTrash.getByText(liveTarget.title, { exact: true }).waitFor();
+    assert.equal(await selectedAfterTrash.getByText('접근할 수 없는 페이지', { exact: true }).count(), 0);
+  } finally { releaseTrashLink(); }
+  const appendToTrashRelation = await appendTrashLink;
   assert.ok(appendToTrashRelation.ok(), await appendToTrashRelation.text());
-  await trashPicker.getByRole('group', { name: '선택함', exact: true }).getByText(liveTarget.title, { exact: true }).waitFor();
+  await page.unroute(trashLinkRoute);
   const newAfterTrashTitle = '숨긴 관계형을 유지하며 만든 대상';
   await trashPicker.getByRole('combobox').fill(newAfterTrashTitle);
   const [createAfterTrash] = await Promise.all([

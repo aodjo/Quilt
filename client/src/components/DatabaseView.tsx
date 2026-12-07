@@ -415,6 +415,19 @@ function DatabasePanel({
         /* The server validates again against its current schema. */
       }
     }
+    if (snapshot !== base.current) {
+      const hiddenReferences = new Map(base.current.schema.properties
+        .filter(({ relation }) => relation?.hiddenRowIds?.length)
+        .map(({ id, relation }) => [id, relation]));
+      if (hiddenReferences.size) snapshot = { ...snapshot, schema: { ...snapshot.schema,
+        properties: snapshot.schema.properties.map((property) => {
+          const saved = hiddenReferences.get(property.id);
+          const relation = property.relation;
+          return saved && relation?.databaseId === saved.databaseId
+            ? { ...property, relation: { ...relation, hiddenRowIds: saved.hiddenRowIds } } : property;
+        }),
+      } };
+    }
     setData(snapshot);
     setSaving(pending.current.length > 0);
   }, [actorId]);
