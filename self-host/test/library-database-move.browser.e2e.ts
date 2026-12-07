@@ -2866,6 +2866,90 @@ try {
   await page.clock.setFixedTime(new Date(now));
   console.log('Verified Date range rollups group by the original start in native/linked tables and read-only date groups in Board.');
 
+  stage = 'opening existing relation rows with current permissions and no eager page creation';
+  const relationPreviewSource = await makePage('미리보기 관계형 속성', { type: 'database' });
+  const relationPreviewTarget = await makePage('미리보기 원본 데이터베이스', { type: 'database' });
+  for (const source of [relationPreviewSource, relationPreviewTarget]) {
+    await request(`${pageApi(source.id)}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+  }
+  const relationPreviewSourceApi = `/api/database/${relationPreviewSource.id}`;
+  const relationPreviewTargetApi = `/api/database/${relationPreviewTarget.id}`;
+  const relationPreviewTitle = '이미 연결된 원래 항목';
+  const relationPreviewSourceRowId = 'relation-preview-source-row';
+  const relationPreviewTargetRowId = 'relation-preview-target-row';
+  await request(`${relationPreviewTargetApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: relationPreviewTargetRowId, cells: { title: relationPreviewTitle }, createdAt: now, updatedAt: now,
+  } } satisfies DbMutation);
+  await request(`${relationPreviewSourceApi}/mutate`, 'POST', { type: 'property.add', property: {
+    id: 'preview-relation', name: '기존 관계형 속성', type: 'relation', relation: { databaseId: relationPreviewTarget.id },
+  } } satisfies DbMutation);
+  await request(`${relationPreviewSourceApi}/mutate`, 'POST', { type: 'row.add', row: {
+    id: relationPreviewSourceRowId, cells: { title: '관계형 값이 있는 항목', 'preview-relation': [relationPreviewTargetRowId] },
+    createdAt: now, updatedAt: now,
+  } } satisfies DbMutation);
+  const relationViewer = await member.newPage();
+  relationViewer.setDefaultTimeout(15_000);
+  relationViewer.on('pageerror', (error) => runtimeErrors.push(error.message));
+  const relationSourcePath = `/${relationPreviewSource.id}?row=${relationPreviewSourceRowId}&rowMode=side`;
+  const linkedTitle = relationViewer.getByRole('button', { name: relationPreviewTitle, exact: true });
+  await relationViewer.goto(`${origin}${relationSourcePath}`);
+  await linkedTitle.click();
+  await relationViewer.waitForURL((url) => url.pathname === `/${relationPreviewTarget.id}` &&
+    url.searchParams.get('row') === relationPreviewTargetRowId && url.searchParams.get('rowMode') === 'side');
+  const relationPreview = relationViewer.locator('.qdb-row-overlay[data-mode="side"] .qdb-row-detail');
+  await relationPreview.getByText(relationPreviewTitle, { exact: true }).waitFor();
+  const beforeRelationPreview = await request<DbData>(relationPreviewTargetApi);
+  assert.equal(beforeRelationPreview.rows[0].pageId, undefined);
+  const relationPreviewUrl = relationViewer.url();
+  const closeRelationPreview = relationPreview.getByRole('button', { name: '닫기', exact: true });
+  await closeRelationPreview.click();
+  await relationViewer.waitForURL(`${origin}${relationSourcePath}`);
+  await linkedTitle.waitFor();
+
+  await relationViewer.goto(relationPreviewUrl);
+  await closeRelationPreview.click();
+  await relationViewer.waitForURL((url) => url.pathname === `/${relationPreviewTarget.id}` && !url.searchParams.has('row'));
+
+  const relationHostedLinkId = crypto.randomUUID();
+  await request(`${relationPreviewTargetApi}/linked-sources`, 'POST', {
+    id: relationHostedLinkId, sourceId: relationPreviewSource.id,
+  });
+  await relationViewer.goto(`${origin}/${relationPreviewTarget.id}?view=${relationHostedLinkId}`);
+  await relationViewer.locator(`.qdb-table tr[data-row-id="${relationPreviewSourceRowId}"] .qdb-open-row`).click();
+  await linkedTitle.click();
+  await relationViewer.waitForURL((url) => url.pathname === `/${relationPreviewTarget.id}` &&
+    url.searchParams.get('view') === beforeRelationPreview.defaultViewId &&
+    url.searchParams.get('row') === relationPreviewTargetRowId && url.searchParams.get('rowMode') === 'side');
+  await relationPreview.getByText(relationPreviewTitle, { exact: true }).waitFor();
+  assert.equal((await request<DbData>(relationPreviewTargetApi)).rows[0].pageId, undefined);
+
+  const [materializedResponse] = await Promise.all([
+    relationViewer.waitForResponse((res) => new URL(res.url()).pathname ===
+      `${relationPreviewTargetApi}/row/${relationPreviewTargetRowId}/page`),
+    relationPreview.getByRole('button', { name: '전체 페이지로 열기', exact: true }).click(),
+  ]);
+  assert.ok(materializedResponse.ok(), await materializedResponse.text());
+  const { pageId: relationPreviewPageId } = await materializedResponse.json() as { pageId: string };
+  await relationViewer.waitForURL((url) => url.pathname === `/${relationPreviewPageId}`);
+  assert.equal((await request<DbData>(relationPreviewTargetApi)).rows[0].pageId, relationPreviewPageId);
+
+  await relationViewer.goto(`${origin}${relationSourcePath}`);
+  await linkedTitle.waitFor();
+  await relationViewer.route(`${origin}${relationPreviewTargetApi}`, async (route) => {
+    await request(`${pageApi(relationPreviewTarget.id)}/sharing/people/member`, 'DELETE');
+    await route.continue();
+  }, { times: 1 });
+  const [deniedRelation] = await Promise.all([
+    relationViewer.waitForResponse((res) => new URL(res.url()).pathname === relationPreviewTargetApi),
+    linkedTitle.click(),
+  ]);
+  assert.ok([403, 404].includes(deniedRelation.status()), await deniedRelation.text());
+  await relationViewer.locator('.qdb-error-banner[role="alert"]').waitFor();
+  assert.equal(new URL(relationViewer.url()).pathname, `/${relationPreviewSource.id}`);
+  assert.deepEqual((await request<DbData>(relationPreviewSourceApi)).rows[0].cells['preview-relation'], [relationPreviewTargetRowId]);
+  await relationViewer.close();
+  console.log('Verified related row previews open direct originals without eagerly creating pages and recheck revoked access.');
+
   stage = 'choosing system timestamps for both Board grouping axes';
   await openBoardGrouping();
   const groupAxis = unitDialog.locator('[data-group-axis="group"]');

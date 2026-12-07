@@ -87,6 +87,7 @@ export function DatabaseButtonCell({ property, run }: { property: DbProperty; ru
           const query = new URLSearchParams(location.pathname === path ? pagePeekLocation(location).search : '');
           query.set('row', created.rowId);
           query.set('rowMode', destination.mode);
+          query.delete('rowPreview');
           navigate(`${path}?${query}`, navigation);
         }
       }

@@ -1,6 +1,6 @@
 import { PageIconMark } from './PageIconMark';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
   Columns3,
@@ -226,6 +226,7 @@ function DatabasePanel({
   const workspace = useOptionalWorkspaces()?.active;
   const theme = suppliedTheme ?? context.theme;
   const sidebarLayout = useSidebarLayout();
+  const { state } = useLocation();
   const [params, setParams] = useSearchParams();
   const [data, setData] = useState<DbData | null>(null),
     [error, setError] = useState(''),
@@ -714,6 +715,7 @@ function DatabasePanel({
         if (activeLinked || visibleLinkedViews.some((entry) => entry.id === id)) {
           next.delete('row');
           next.delete('rowMode');
+          next.delete('rowPreview');
         }
         return next;
       }, { replace: true });
@@ -752,7 +754,11 @@ function DatabasePanel({
   const requestedRowMode = rowId ? params.get('rowMode') : null;
   const openMode = requestedRowMode === 'side' || requestedRowMode === 'center' ? requestedRowMode : viewOpenMode;
   const readOnlyPublicRow = publicLink && (!canEdit || view?.type === 'chart');
-  const closeRow = () => {
+  const closeRow = (returnToSource = true) => {
+    if (returnToSource && params.get('rowPreview') === 'relation' && state?.relationPreviewFromSource === true) {
+      navigate(-1);
+      return;
+    }
     const next = new URLSearchParams(params);
     next.delete('row');
     next.delete('rowMode');
@@ -762,7 +768,7 @@ function DatabasePanel({
   const navigateToRow = async (childId: string, navigationId?: string) => {
     if (!publicLink) await context.refreshPages();
     if (!active.current) return;
-    if (rowId) closeRow();
+    if (rowId) closeRow(false);
     navigate(`${publicLink ? '/l' : ''}/${childId}`, databaseButtonNavigationOptions(navigationId));
   };
   const showRow = async (entry: DbRow, requestedMode?: DbRowOpenMode, navigationId?: string) => {

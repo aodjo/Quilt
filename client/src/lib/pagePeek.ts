@@ -9,6 +9,7 @@ export function pagePeekLocation(location: Location, target?: { pageId: string; 
   if (target) {
     params.delete('row');
     params.delete('rowMode');
+    params.delete('rowPreview');
     params.set('peekPage', target.pageId);
     params.set('peekMode', target.mode);
   }
