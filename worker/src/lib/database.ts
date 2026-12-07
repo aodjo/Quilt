@@ -68,6 +68,7 @@ import {
   DATABASE_VIEW_TYPES,
   supportsNestedSubItems,
   defaultCalendarHiddenProperties,
+  pruneDatabaseSorts,
   withDefaultSubItemFilter,
   MAX_DATABASE_PROPERTY_OPTIONS,
   MAX_DATABASE_PROPERTY_NAME_LENGTH,
@@ -1732,7 +1733,7 @@ function view(
   const previousView = previous === 'stored' ? undefined : previous;
   const { readCondition, readFilters } = databaseFilterReader(properties, previous);
   const filters = readFilters(value.filters === undefined ? [] : value.filters, 1);
-  const sorts = (value.sorts === undefined ? [] : array(value.sorts, 'sorts')).map((raw) => {
+  const requestedSorts = (value.sorts === undefined ? [] : array(value.sorts, 'sorts')).map((raw) => {
     const entry = object(raw, 'sort');
     if (!['asc', 'desc'].includes(String(entry.direction))) fail('Invalid sort direction');
     return {
@@ -1740,10 +1741,14 @@ function view(
       direction: entry.direction as 'asc' | 'desc',
     };
   });
-  unique(
-    sorts.map((sort) => sort.propertyId),
-    'sort properties',
-  );
+  unique(requestedSorts.map(({ propertyId }) => propertyId), 'sort properties');
+  const sorts = pruneDatabaseSorts(requestedSorts, properties);
+  if (previous !== 'stored' && sorts.length !== requestedSorts.length) {
+    const allowedSorts = new Set(sorts.map(({ propertyId }) => propertyId));
+    if (requestedSorts.some(({ propertyId, direction }) => !allowedSorts.has(propertyId) &&
+        !previousView?.sorts.some((sort) => sort.propertyId === propertyId && sort.direction === direction)))
+      fail('This property cannot be sorted');
+  }
   const hiddenProperties = value.hiddenProperties === undefined
     ? (type === 'calendar' ? defaultCalendarHiddenProperties(properties) : [])
     : unique(array(value.hiddenProperties, 'hidden properties').map(requireProperty), 'hidden properties');

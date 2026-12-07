@@ -30,6 +30,7 @@ import {
 } from '../../../worker/src/lib/database-row-layout';
 import {
   DATABASE_FILTER_LIMIT,
+  pruneDatabaseSorts,
   type DbChartSlice,
   type DbFilterExpression,
   type DbTemplate,
@@ -650,6 +651,7 @@ function DatabasePanel({
     ...savedView,
     ...viewDraft,
     filters: draftFilters ? pruneFilterExpressions(draftFilters, isCompleteDatabaseFilter) : savedView.filters,
+    sorts: pruneDatabaseSorts(viewDraft?.sorts ?? savedView.sorts, data?.schema.properties ?? []),
   };
   const rowDiscussionsEnabled = !denied && !!view && view.type !== 'chart' && !!permission && (!publicLink || !!publicCommentUser);
   const tableCommentsEnabled = rowDiscussionsEnabled && view?.type === 'table';

@@ -13,7 +13,7 @@ import {
   type DatabaseDateFilterContext,
 } from './database-date-filter';
 import { projectDatabaseTemplates } from './database';
-import type { DbData, DbView } from './database-types';
+import { pruneDatabaseSorts, type DbData, type DbView } from './database-types';
 
 /** The caller supplies only related databases readable within the public view's access scope. */
 export async function projectPublicDatabaseView(
@@ -82,7 +82,7 @@ export async function projectPublicDatabaseView(
   }
   const scoped = projectChartGroupScopes(projectDatabaseTemplates({
     ...data,
-    views: [view],
+    views: [{ ...view, sorts: pruneDatabaseSorts(view.sorts, data.schema.properties) }],
     defaultViewId: view.id,
     relationOptions,
     ...evaluateDatabase(data, related, dateContext.now),

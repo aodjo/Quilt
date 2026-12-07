@@ -11,6 +11,7 @@ import type {
   DbView,
   DbViewAggregation,
 } from '../../../worker/src/lib/database-types';
+import { databaseSortPropertyAllowed } from '../../../worker/src/lib/database-types';
 import { normalizeSearch } from './searchText';
 import { randomDatabaseOptionColor } from './databaseCells';
 import { databaseReaderTimeZone } from './databaseCalendar';
@@ -223,7 +224,7 @@ export function visibleRows(
   return rows.sort((a, b) => {
     for (const sort of view.sorts) {
       const property = properties.get(sort.propertyId);
-      if (!property) continue;
+      if (!property || !databaseSortPropertyAllowed(property)) continue;
       const left = rowValue(data, a, property),
         right = rowValue(data, b, property);
       const leftEmpty = left === null || left === '',

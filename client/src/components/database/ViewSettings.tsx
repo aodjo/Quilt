@@ -7,6 +7,8 @@ import {
   FEED_LOAD_LIMITS,
   TIMELINE_LOAD_LIMITS,
   defaultCalendarHiddenProperties,
+  databaseSortPropertyAllowed,
+  pruneDatabaseSorts,
   supportsNestedSubItems,
   withDefaultSubItemFilter,
   type DbConditionalColorOperation,
@@ -128,6 +130,8 @@ export function ViewSettings({
     ? properties.filter(({ type }) => type !== 'title' && supportsDatabaseFormQuestion(type)).length
     : 0;
   const valueProperties = properties.filter(({ type }) => type !== 'button');
+  const sortProperties = valueProperties.filter(databaseSortPropertyAllowed);
+  const draftSorts = pruneDatabaseSorts(draft.sorts, properties);
   const computedDateProperties = useMemo(() => computedDatabaseDateProperties({ schema: data.schema, computed: data.computed }),
     [data.schema, data.computed]);
   const tableColumns = timelineColumns(properties, draft.timelineColumns);
@@ -269,7 +273,7 @@ export function ViewSettings({
             condition: condition.statusTargets?.length === 0 ? { ...condition, statusTargets: undefined } : condition,
           };
         }) : []);
-      await onSave({ ...draftWithSubItemDefaults, filters, conditionalColors, ...(form && { form }) }, {
+      await onSave({ ...draftWithSubItemDefaults, filters, sorts: draftSorts, conditionalColors, ...(form && { form }) }, {
         subItemsEnabled: changeSubItems,
         dependencies: canConfigureDatabase ? dependencyDraft : undefined,
         ...(canConfigureDatabase && draft.type === 'map' && (creating || view.type !== 'map') && { mapPlaceName: t('dbx.map.defaultProperty') }),
@@ -697,24 +701,24 @@ export function ViewSettings({
         )}
         {tab === 'sorts' && (
           <>
-            {draft.sorts.map((sort, index) => (
+            {draftSorts.map((sort, index) => (
               <div className="qdb-rule" key={sort.propertyId}>
                 <select
                   aria-label={t('dbx.sortProperty')}
                   value={sort.propertyId}
                   onChange={(event) =>
                     patch({
-                      sorts: draft.sorts.map((entry, at) =>
+                      sorts: draftSorts.map((entry, at) =>
                         at === index ? { ...entry, propertyId: event.target.value } : entry,
                       ),
                     })
                   }
                 >
-                  {valueProperties
+                  {sortProperties
                     .filter(
                       (property) =>
                         property.id === sort.propertyId ||
-                        !draft.sorts.some((entry) => entry.propertyId === property.id),
+                        !draftSorts.some((entry) => entry.propertyId === property.id),
                     )
                     .map((property) => (
                       <option key={property.id} value={property.id}>
@@ -727,7 +731,7 @@ export function ViewSettings({
                   value={sort.direction}
                   onChange={(event) =>
                     patch({
-                      sorts: draft.sorts.map((entry, at) =>
+                      sorts: draftSorts.map((entry, at) =>
                         at === index
                           ? { ...entry, direction: event.target.value as 'asc' | 'desc' }
                           : entry,
@@ -741,24 +745,24 @@ export function ViewSettings({
                 <button
                   type="button"
                   aria-label={t('dbx.removeSort')}
-                  onClick={() => patch({ sorts: draft.sorts.filter((_, at) => at !== index) })}
+                  onClick={() => patch({ sorts: draftSorts.filter((_, at) => at !== index) })}
                 >
                   <X size={14} />
                 </button>
               </div>
             ))}
-            {draft.sorts.length < valueProperties.length && (
+            {draftSorts.length < sortProperties.length && (
               <button
                 type="button"
                 className="qdb-text-button"
                 onClick={() =>
                   patch({
                     sorts: [
-                      ...draft.sorts,
+                      ...draftSorts,
                       {
-                        propertyId: valueProperties.find(
+                        propertyId: sortProperties.find(
                           (property) =>
-                            !draft.sorts.some((sort) => sort.propertyId === property.id),
+                            !draftSorts.some((sort) => sort.propertyId === property.id),
                         )!.id,
                         direction: 'asc',
                       },

@@ -19,6 +19,7 @@ import {
   WrapText,
 } from 'lucide-react';
 import type { DbViewAggregation, DbProperty, DbSort, DbView } from '../../lib/api';
+import { databaseSortPropertyAllowed } from '../../../../worker/src/lib/database-types';
 import {
   databaseGroupModes,
   isDatabaseGroupTimeZone,
@@ -146,6 +147,7 @@ export function TableColumnMenu({
   const { updateProperty, edit, insert, duplicate, remove } = actions;
   const title = property.type === 'title';
   const dataColumn = property.type !== 'button';
+  const sortable = databaseSortPropertyAllowed(property);
   const icon = property.icon || propertyIcon;
   const canGroup = dataColumn && property.type !== 'file' &&
     (property.type !== 'formula' || !!property.formula) &&
@@ -387,9 +389,10 @@ export function TableColumnMenu({
           type="button"
           className="qdb-column-action"
           data-submenu
-          aria-expanded={submenu === 'sort'}
+          disabled={!sortable}
+          aria-expanded={sortable && submenu === 'sort'}
           onPointerEnter={(event) => {
-            if (event.pointerType === 'mouse') openSubmenu('sort', event.currentTarget);
+            if (sortable && event.pointerType === 'mouse') openSubmenu('sort', event.currentTarget);
           }}
           onClick={(event) => openSubmenu('sort', event.currentTarget)}
         >
@@ -510,7 +513,7 @@ export function TableColumnMenu({
             {t('dbx.property.delete')}
           </button>
         )}
-        {submenu === 'sort' && (
+        {sortable && submenu === 'sort' && (
           <SideMenu anchor={section?.anchor ?? null} label={t('dbx.sorts')}>
             <button
               type="button"

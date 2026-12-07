@@ -8,6 +8,7 @@ import {
   DATABASE_FORM_SUBMISSION_ACCESS,
   DATABASE_ROW_LAYOUT_FIELDS,
   DATABASE_VIEW_TYPES,
+  databaseSortPropertyAllowed,
   isDatabaseViewRowOrderMutation,
   supportsNestedSubItems,
   withDefaultSubItemFilter,
@@ -1254,6 +1255,23 @@ async function prepareDatabaseCommit(
       AND EXISTS(SELECT 1 FROM json_each(view_json,'$.conditionalColors') rule WHERE ${hasChangedType})`,
     ).bind(affected, page.id, ...condition, affected));
   }
+  const beforeUnsortable = new Set(old.data.schema.properties.filter((property) =>
+    !databaseSortPropertyAllowed(property)).map(({ id }) => id));
+  const afterUnsortable = new Set(next.schema.properties.filter((property) =>
+    !databaseSortPropertyAllowed(property)).map(({ id }) => id));
+  const changedSortEligibility = [...beforeUnsortable, ...afterUnsortable].filter((id) =>
+    beforeUnsortable.has(id) !== afterUnsortable.has(id));
+  if (changedSortEligibility.length) {
+    const affected = JSON.stringify(changedSortEligibility);
+    const invalidSort = "criterion.value ->> '$.propertyId' IN (SELECT value FROM json_each(?))";
+    statements.push(db.prepare(
+      `UPDATE linked_database_views SET view_json=json_set(view_json,'$.sorts',(
+        SELECT json_group_array(json(criterion.value)) FROM json_each(view_json,'$.sorts') criterion
+        WHERE NOT (${invalidSort})
+      )) WHERE source_id=? AND ${gate}
+      AND EXISTS(SELECT 1 FROM json_each(view_json,'$.sorts') criterion WHERE ${invalidSort})`,
+    ).bind(affected, page.id, ...condition, affected));
+  }
   // D1 can count trigger writes in its mutation metadata. Check this commit's own token.
   statements.push(db.prepare(`SELECT EXISTS (
     SELECT 1 FROM page_content WHERE page_id = ? AND content ->> '_commit' = ?
@@ -2182,15 +2200,18 @@ databaseRouter.patch('/linked/:linkId', async (c) => {
     if (body.viewRevision !== await requestFingerprint(link.view_json))
       return deny('Linked view settings changed. Reopen the settings to edit the latest version.', 409);
     const changedColors = body.colorOperation !== undefined || !equal(previous.conditionalColors, view.conditionalColors);
+    const changedSorts = !equal(previous.sorts, view.sorts);
     const db = c.env.DB, actorId = c.get('userId'), now = Date.now();
     const update = db.prepare(`UPDATE linked_database_views SET view_json=? WHERE id=? AND view_json=?
         AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND created_at=? AND type=? AND wrapped_key IS NULL)
         AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type=? AND content=?)
         AND (${pagePermissionRankQuery(true)})>=?
-        ${changedColors ? "AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type='database' AND content=?)" : ''}`)
+        ${changedColors ? "AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type='database' AND content=?)"
+          : changedSorts ? `AND EXISTS(SELECT 1 FROM page_content WHERE page_id=? AND type='database'
+            AND json_extract(content,'$.schema')=json_extract(?,'$.schema'))` : ''}`)
       .bind(serialized, id, link.view_json, destination.id, destination.createdAt, destination.type, destination.id, destination.type, destinationContent,
         destination.id, actorId, actorId, actorId, actorId, permissionRank('edit'),
-        ...(changedColors ? [source.id, sourceRevision] : []));
+        ...(changedColors || changedSorts ? [source.id, sourceRevision] : []));
     const [committed] = await db.batch([update,
       db.prepare('UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND changes()=1').bind(now, destination.id),
       recordPageEditor(db, destination.id, actorId, now, true),

@@ -2326,6 +2326,18 @@ try {
     } });
   }
   stage = 'configuring a duration rollup only for typed date targets';
+  const preRangeTable = (await request<DbData>(formulaCalendarApi)).views.find(({ type }) => type === 'table');
+  assert.ok(preRangeTable);
+  const durationSort = { propertyId: rangeRollupId, direction: 'desc' } as const;
+  const titleSort = { propertyId: 'title', direction: 'asc' } as const;
+  const preRangeSorts = [durationSort, titleSort];
+  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.update', id: preRangeTable.id, patch: { sorts: preRangeSorts } });
+  const sortLinkId = crypto.randomUUID();
+  await request(`/api/database/${linkHost.id}/linked-sources`, 'POST', { id: sortLinkId, sourceId: formulaCalendar.id });
+  const sortLinkApi = `/api/database/linked/${sortLinkId}`;
+  const preRangeLink = await request<{ viewRevision: string; data: DbData }>(sortLinkApi);
+  await request(sortLinkApi, 'PATCH', { viewRevision: preRangeLink.viewRevision,
+    view: { ...preRangeLink.data.views[0], sorts: preRangeSorts } });
   await page.goto(`${origin}/${formulaCalendar.id}`);
   const rollupEditor = page.getByRole('dialog', { name: '속성 편집', exact: true });
   const rollupTarget = rollupEditor.getByRole('combobox', { name: '가져올 속성', exact: true });
@@ -2365,6 +2377,73 @@ try {
   assert.equal(await rollupFooter.getByRole('menuitemradio', { name: '기간', exact: true }).count(), 0);
   await page.keyboard.press('Escape');
   console.log('Verified Date range rollup configuration accepts typed dates, survives reload, and stays out of footer summaries.');
+
+  stage = 'excluding period rollups from native and linked sort criteria and repairing old sorts';
+  assert.deepEqual(rangeTable.sorts, [titleSort]);
+  const savedSortLink = await request<{ viewRevision: string; data: DbData }>(sortLinkApi);
+  assert.deepEqual(savedSortLink.data.views[0].sorts, [titleSort]);
+  const readRawSortLink = () => JSON.parse(String(database.sqlite.prepare(
+    'SELECT view_json FROM linked_database_views WHERE id=?',
+  ).get(sortLinkId)?.view_json));
+  assert.deepEqual(readRawSortLink().sorts, [titleSort]);
+  const invalidNativeSort = await owner.request.post(`${origin}${formulaCalendarApi}/mutate`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { type: 'view.update', id: rangeTable.id, patch: { sorts: preRangeSorts } },
+  });
+  assert.equal(invalidNativeSort.status(), 400);
+  const invalidLinkedSort = await owner.request.patch(`${origin}${sortLinkApi}`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { viewRevision: savedSortLink.viewRevision, view: { ...savedSortLink.data.views[0], sorts: preRangeSorts } },
+  });
+  assert.equal(invalidLinkedSort.status(), 400);
+
+  const assertPeriodSortControls = async () => {
+    await page.getByRole('button', { name: `${rangeRollupName} 속성 편집`, exact: true }).click();
+    const sortAction = page.locator('.qdb-column-menu:popover-open').getByRole('button', { name: '정렬', exact: true });
+    await sortAction.waitFor();
+    assert.equal(await sortAction.isDisabled(), true);
+    await page.keyboard.press('Escape');
+
+    const sortTrigger = page.locator('[data-database-tool="sorts"]');
+    const sortPicker = page.locator('[data-database-sort-picker]:popover-open');
+    await sortTrigger.click();
+    await sortPicker.getByRole('button', { name: '정렬 추가', exact: true }).click();
+    for (const id of [formulaCalendarDateId, formulaCalendarPropertyId, formulaCalendarTextId])
+      await sortPicker.locator(`[data-picker-property="${id}"]`).waitFor();
+    assert.equal(await sortPicker.locator(`[data-picker-property="${rangeRollupId}"]`).count(), 0);
+    await sortTrigger.click();
+    await sortPicker.waitFor({ state: 'hidden' });
+
+    await page.locator('[data-database-tool="settings"]').click();
+    const settings = page.getByRole('dialog', { name: '보기 설정', exact: true });
+    await settings.locator('[data-view-settings-section="sorts"]').click();
+    const sortProperty = settings.getByRole('combobox', { name: '정렬 속성', exact: true });
+    assert.equal(await sortProperty.locator(`option[value="${rangeRollupId}"]`).count(), 0);
+    assert.equal(await sortProperty.locator(`option[value="${formulaCalendarPropertyId}"]`).count(), 1);
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'hidden' });
+  };
+  await assertPeriodSortControls();
+  await page.goto(`${origin}/${linkHost.id}?view=${sortLinkId}`);
+  await assertPeriodSortControls();
+  // Simulate a view written before eligibility validation existed.
+  database.sqlite.prepare('UPDATE linked_database_views SET view_json=? WHERE id=?').run(
+    JSON.stringify({ ...readRawSortLink(), sorts: preRangeSorts }), sortLinkId,
+  );
+  assert.deepEqual((await request<{ data: DbData }>(sortLinkApi)).data.views[0].sorts, [titleSort]);
+  const rangeProperty = configuredRollupData.schema.properties.find(({ id }) => id === rangeRollupId);
+  assert.ok(rangeProperty?.rollup);
+  await request(`${formulaCalendarApi}/mutate`, 'POST', {
+    type: 'property.update', id: rangeRollupId, patch: { rollup: { ...rangeProperty.rollup, aggregation: 'earliest_date' } },
+  });
+  assert.deepEqual(readRawSortLink().sorts, [titleSort]);
+  await request(`${formulaCalendarApi}/mutate`, 'POST', {
+    type: 'property.update', id: rangeRollupId, patch: { rollup: rangeProperty.rollup },
+  });
+  await request(`${formulaCalendarApi}/mutate`, 'POST', {
+    type: 'view.update', id: rangeTable.id, patch: { sorts: preRangeTable.sorts },
+  });
+  console.log('Verified Date range rollups cannot be sorted, while native, linked and stale saved views keep unrelated criteria.');
 
   stage = 'choosing a typed read-only date formula for Calendar placement';
   await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.add', view: {

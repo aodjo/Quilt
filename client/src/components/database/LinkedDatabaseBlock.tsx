@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Ref
 import { ArrowUpRight, Pin, PinOff, Table2 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
-import { DATABASE_FILTER_LIMIT, isDatabaseViewRowOrderMutation, type DbFilterExpression, type DbLinkedPropertyOperation, type DbRowOpenMode, type DbViewRowOrderMutation } from '../../../../worker/src/lib/database-types';
+import { DATABASE_FILTER_LIMIT, isDatabaseViewRowOrderMutation, pruneDatabaseSorts, type DbFilterExpression, type DbLinkedPropertyOperation, type DbRowOpenMode, type DbViewRowOrderMutation } from '../../../../worker/src/lib/database-types';
 import { countFilterExpressions, filterConditions, isFilterGroup, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
 import { canPinSidebarView } from '../../../../worker/src/lib/sidebar-types';
 import { useAppContext } from '../../App';
@@ -305,6 +305,7 @@ export function LinkedDatabaseBlock({
   const showFilterBar = shownFilters.length > 0 && collapsedFilterLink !== linkId;
   const selectedView = draft ? {
     ...sharedView, ...draft, filters: draft.filters ? pruneFilterExpressions(draft.filters, isCompleteDatabaseFilter) : sharedView.filters,
+    sorts: pruneDatabaseSorts(draft.sorts ?? sharedView.sorts, data.schema.properties),
   } : sharedView;
   const canEditPeek = canEdit && selectedView.type !== 'chart';
   const canConfigurePeek = canEditPeek && canEditSchema;

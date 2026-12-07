@@ -1,4 +1,4 @@
-import type { DbChartGroupScope, DbData, DbGroupSettings, DbView } from './database-types';
+import { pruneDatabaseSorts, type DbChartGroupScope, type DbData, type DbGroupSettings, type DbView } from './database-types';
 import type { Block } from '../../../client/src/lib/editor/block-types';
 import { chartAggregations, chartDateBucket, chartPropertyAllowed } from './database-chart';
 import { databaseCalendarDateProperties } from './database-formula';
@@ -216,7 +216,7 @@ export function linkedViewForCurrentSchema(view: DbView, data: DbData): DbView {
       const property = properties.get(filter.propertyId);
       return !!property && (!isTypedDatabaseDateFilter(filter) || databaseDateFilterPropertyAllowed(property));
     }),
-    sorts: view.sorts.filter(({ propertyId }) => properties.has(propertyId)),
+    sorts: pruneDatabaseSorts(view.sorts, data.schema.properties),
     propertyOrder: [
       ...new Set([...view.propertyOrder.filter((id) => properties.has(id)), ...properties.keys()]),
     ],

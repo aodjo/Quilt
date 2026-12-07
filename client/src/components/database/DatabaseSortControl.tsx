@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react';
 import { ArrowDownUp, GripVertical, Plus, Trash2, X } from 'lucide-react';
-import { DATABASE_SORT_LIMIT } from '../../../../worker/src/lib/database-types';
+import { DATABASE_SORT_LIMIT, databaseSortPropertyAllowed } from '../../../../worker/src/lib/database-types';
 import { useI18n } from '../../i18n';
 import type { DbProperty, DbSort } from '../../lib/api';
 import { DatabasePropertyChoices } from './DatabasePropertyChoices';
@@ -22,7 +22,8 @@ export function DatabaseSortControl({ sorts, run, quick }: DatabaseSortControlPr
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const label = t('dbx.sorts');
-  const remaining = quick?.properties.filter(({ id }) => !sorts.some((sort) => sort.propertyId === id)) ?? [];
+  const remaining = quick?.properties.filter((property) =>
+    databaseSortPropertyAllowed(property) && !sorts.some(({ propertyId }) => propertyId === property.id)) ?? [];
   const canAdd = remaining.length > 0 && sorts.length < DATABASE_SORT_LIMIT;
   const choosing = !sorts.length || adding;
   const remove = (remainingSorts: DbSort[]) => {

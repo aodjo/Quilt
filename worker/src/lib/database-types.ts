@@ -273,6 +273,15 @@ export interface DbSort {
   propertyId: string;
   direction: 'asc' | 'desc';
 }
+
+export function databaseSortPropertyAllowed(property: Pick<DbProperty, 'type' | 'rollup'>): boolean {
+  return property.type !== 'rollup' || property.rollup?.aggregation !== 'date_range';
+}
+
+export function pruneDatabaseSorts(sorts: readonly DbSort[], properties: readonly DbProperty[]): DbSort[] {
+  const available = new Set(properties.filter(databaseSortPropertyAllowed).map(({ id }) => id));
+  return sorts.filter(({ propertyId }) => available.has(propertyId));
+}
 export type DbRowOpenMode = 'side' | 'center' | 'page';
 export type DbRowPropertyVisibility = 'show' | 'hideIfEmpty' | 'hide';
 export type DbRowPropertyMovePosition = 'before' | 'after';
