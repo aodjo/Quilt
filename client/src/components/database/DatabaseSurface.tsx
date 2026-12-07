@@ -1,6 +1,8 @@
-import { lazy, Suspense, useState, useRef, useId, useMemo, type ReactNode, type RefObject } from 'react';
+import { lazy, Suspense, useState, useRef, useId, useMemo, type DragEvent, type ReactNode, type RefObject } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
+import { calendarDayAtPoint } from '../../lib/calendarDayHit';
+import { packCalendarWeeks, type CalendarWeekSpan } from '../../lib/calendarWeeks';
 import type { SidebarDocumentTarget } from './useSidebarDocumentImport';
 import { useListSidebarDocumentDrop } from './useListSidebarDocumentDrop';
 import { useCalendarSidebarDocumentDrop } from './useCalendarSidebarDocumentDrop';
@@ -293,6 +295,7 @@ export function DatabaseSurface({
     view.type === 'calendar' && !readOnly ? sidebarDocumentTarget : undefined);
   const calendarScheduleDrag = useCalendarScheduleDrag();
   const calendarSchedulePending = useRef(false);
+  const calendarGrab = useRef<{ scope: string; rowId: string; day: string }>(undefined);
   const [calendarScheduleError, setCalendarScheduleError] = useState<{ scope: string; message: string }>();
   const [limit, setLimit] = useState(100);
   const [calendarAnchor, setCalendarAnchor] = useState(() => new Date());
@@ -698,7 +701,6 @@ export function DatabaseSurface({
       (_, index) => new Date(year, month, boundary.getDate() - leadingDays + index),
     );
     const showWeekends = view.calendarShowWeekends !== false;
-    const visibleDays = showWeekends ? days : days.filter((day) => day.getDay() !== 0 && day.getDay() !== 6);
     const calendarPeriodLabel = weekly
       ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long', day: 'numeric' }).formatRange(start, days[6]!)
       : new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(monthStart);
@@ -707,8 +709,10 @@ export function DatabaseSurface({
         : new Date(current.getFullYear(), current.getMonth() + direction, 1));
     const dated = rows.map((row) => {
       const [start, end] = splitDatabaseDate(date ? rowValue(data, row, date) : null);
-      return { row, start: start.slice(0, 10), end: (end || start).slice(0, 10) };
+      return { row, start: start.slice(0, 10), end: (end || start).slice(0, 10), startTime: start };
     });
+    const dayByKey = new Map(days.map((day) => [dayKey(day), day]));
+    const weeks = packCalendarWeeks([...dayByKey.keys()], dated, showWeekends);
     const unscheduled = dated.filter(({ start }) => !start).map(({ row }) => row);
     const today = new Date();
     const todayKey = dayKey(today);
@@ -735,14 +739,13 @@ export function DatabaseSurface({
         scope: scheduleScope, message: error instanceof Error ? error.message : t('dbx.saveFailed'),
       }));
     };
-    const calendarRow = (row: DbRow, scheduledDate: string) => {
+    const calendarRow = (row: DbRow, dates: readonly string[], rangeStartsHere: boolean) => {
       const hasCard = data.subItemsEnabled || rowDiscussions?.canComment || rowDiscussionCount(row, rowDiscussions) > 0;
       const color = conditionalColor?.(row)?.row;
-      const drop = date?.type === 'date' ? calendarDocumentDrop.dropProps(date.id, scheduledDate, row.id) : {};
       const current = date && rowValue(data, row, date);
       const movable = canSchedule && typeof current === 'string' && !!current;
       const [startDate] = splitDatabaseDate(current);
-      const eventTime = startDate.startsWith(`${scheduledDate}T`) &&
+      const eventTime = rangeStartsHere && startDate.includes('T') &&
         /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startDate.slice(11, 16))
         ? eventTimeFormat.format(new Date(`${startDate.slice(0, 16)}:00Z`))
         : undefined;
@@ -754,14 +757,24 @@ export function DatabaseSurface({
           data-row-id={hasCard ? undefined : row.id}
           data-conditional-color={hasCard ? undefined : color}
           disabled={!onOpenRow}
-          key={row.id}
           onClick={() => onOpenRow?.(row)}
           draggable={movable}
-          onDragStart={movable ? (event) => calendarScheduleDrag.start(
-            event, scheduleScope, row.id, { day: scheduledDate, value: current },
-          ) : undefined}
+          onPointerDown={movable ? (event) => {
+            const day = calendarDayAtPoint(event.currentTarget, event.clientX, event.clientY);
+            calendarGrab.current = day && dates.includes(day) ? { scope: scheduleScope, rowId: row.id, day } : undefined;
+          } : undefined}
+          onDragStart={movable ? (event) => {
+            const grab = calendarGrab.current;
+            calendarGrab.current = undefined;
+            const day = grab?.scope === scheduleScope && grab.rowId === row.id ? grab.day
+              : calendarDayAtPoint(event.currentTarget, event.clientX, event.clientY);
+            if (!day || !dates.includes(day)) {
+              event.preventDefault();
+              return;
+            }
+            calendarScheduleDrag.start(event, scheduleScope, row.id, { day, value: current });
+          } : undefined}
           onDragEnd={movable ? calendarScheduleDrag.clear : undefined}
-          {...(!hasCard && drop)}
         >
           <span className="qdb-calendar-title">{rowTitle(row)}</span>
           {eventTime && <time dateTime={startDate} className="qdb-calendar-event-time">{eventTime}</time>}
@@ -771,11 +784,9 @@ export function DatabaseSurface({
       return (
         <div
           className="qdb-calendar-card"
-          key={row.id}
           data-row-id={row.id}
           data-conditional-color={color}
           onContextMenu={discussOnContextMenu}
-          {...drop}
         >
           <div className="qdb-calendar-card-heading">
             {open}
@@ -783,6 +794,43 @@ export function DatabaseSurface({
             {actions(row)}
           </div>
           {cardSubItems(row)}
+        </div>
+      );
+    };
+    const scheduleAt = (event: DragEvent<HTMLDivElement>, day: string) =>
+      canSchedule && calendarScheduleDrag.receive(event, scheduleScope, day, (id, source) => scheduleDrop(id, day, source));
+    const calendarSpan = (span: CalendarWeekSpan<DbRow>, weekDays: readonly string[]) => {
+      const { row, firstDayIndex, lastDayIndex, lane, rangeStartsHere, rangeEndsHere } = span;
+      const dates = weekDays.slice(firstDayIndex, lastDayIndex + 1);
+      const range = dates.length > 1 || !rangeStartsHere || !rangeEndsHere;
+      const drop = date?.type === 'date' ? calendarDocumentDrop.dropProps(date.id, dates, row.id) : {};
+      const receive = (event: DragEvent<HTMLDivElement>) => {
+        const day = calendarDayAtPoint(event.currentTarget, event.clientX, event.clientY);
+        if (!day || !dates.includes(day)) return;
+        if (scheduleAt(event, day)) return;
+        if (event.type === 'dragover') drop.onDragOver?.(event);
+        else drop.onDrop?.(event);
+      };
+      return (
+        <div
+          key={row.id}
+          className="qdb-calendar-span"
+          data-calendar-span-row={row.id}
+          data-calendar-span-start={dates[0]}
+          data-calendar-span-end={dates.at(-1)}
+          data-calendar-range={range || undefined}
+          data-range-start={rangeStartsHere}
+          data-range-end={rangeEndsHere}
+          style={{ gridColumn: dates.length > 1 ? `${firstDayIndex + 1} / span ${dates.length}` : undefined, gridRow: lane + 2 }}
+          data-calendar-document-drop={drop['data-calendar-document-drop']}
+          onDragOver={receive}
+          onDrop={receive}
+          onDragLeave={(event) => {
+            calendarScheduleDrag.leave(event, scheduleScope);
+            drop.onDragLeave?.(event);
+          }}
+        >
+          {calendarRow(row, dates, rangeStartsHere)}
         </div>
       );
     };
@@ -824,53 +872,62 @@ export function DatabaseSurface({
         ) : (
           <>
             <div className="qdb-calendar-week">
-              {visibleDays.slice(0, showWeekends ? 7 : 5).map((day) => (
-                <span key={dayKey(day)}>
-                  {new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(day)}
+              {weeks[0]?.days.map((key) => (
+                <span key={key}>
+                  {new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(dayByKey.get(key)!)}
                 </span>
               ))}
             </div>
             <div className="qdb-calendar-grid">
-              {visibleDays.map((day) => {
-                const key = dayKey(day);
-                const scheduled = dated.filter(({ start, end }) => start <= key && key <= end);
-                const sidebarDrop = !scheduled.length && date.type === 'date' ? calendarDocumentDrop.dropProps(date.id, key) : {};
-                return (
-                  <div
-                    key={key}
-                    className={`qdb-day${!weekly && day.getMonth() !== month ? ' muted' : ''}${key === todayKey ? ' today' : ''}`}
-                    data-calendar-date={key}
-                    {...sidebarDrop}
-                    data-calendar-schedule-drop={calendarScheduleDrag.isHighlighted(scheduleScope, key) || undefined}
-                    onDragOver={(event) => {
-                      if (!canSchedule || !calendarScheduleDrag.receive(event, scheduleScope, key, (id, source) => scheduleDrop(id, key, source)))
-                        sidebarDrop.onDragOver?.(event);
-                    }}
-                    onDrop={(event) => {
-                      if (!canSchedule || !calendarScheduleDrag.receive(event, scheduleScope, key, (id, source) => scheduleDrop(id, key, source)))
-                        sidebarDrop.onDrop?.(event);
-                    }}
-                    onDragLeave={(event) => {
-                      calendarScheduleDrag.leave(event, scheduleScope, key);
-                      sidebarDrop.onDragLeave?.(event);
-                    }}
-                  >
-                    <header>
-                      <span>{day.getDate()}</span>
-                      {!readOnly && date.type === 'date' && (
-                        <button
-                          type="button"
-                          aria-label={t('dbx.addOnDate', { date: key })}
-                          onClick={() => onAdd?.({ [date.id]: key }, 'page')}
-                        >
-                          <Plus size={12} />
-                        </button>
-                      )}
-                    </header>
-                    {scheduled.map(({ row }) => calendarRow(row, key))}
-                  </div>
-                );
-              })}
+              {weeks.map((week) => (
+                <div
+                  className="qdb-calendar-week-grid"
+                  key={week.firstDay}
+                  style={{ gridTemplateRows: `26px ${week.laneCount ? `repeat(${week.laneCount}, max-content) ` : ''}minmax(0, 1fr)` }}
+                >
+                  {week.days.map((key, index) => {
+                    const day = dayByKey.get(key)!;
+                    const sidebarDrop = !week.occupied[index] && date.type === 'date' ? calendarDocumentDrop.dropProps(date.id, key) : {};
+                    return (
+                      <div
+                        key={key}
+                        className={`qdb-day${!weekly && day.getMonth() !== month ? ' muted' : ''}${key === todayKey ? ' today' : ''}`}
+                        data-calendar-date={key}
+                        style={{ gridColumn: index + 1 }}
+                        data-calendar-document-drop={sidebarDrop['data-calendar-document-drop']}
+                        data-calendar-schedule-drop={calendarScheduleDrag.isHighlighted(scheduleScope, key) || undefined}
+                        onDragOver={(event) => {
+                          if (!scheduleAt(event, key)) sidebarDrop.onDragOver?.(event);
+                        }}
+                        onDrop={(event) => {
+                          if (!scheduleAt(event, key)) sidebarDrop.onDrop?.(event);
+                        }}
+                        onDragLeave={(event) => {
+                          calendarScheduleDrag.leave(event, scheduleScope, key);
+                          sidebarDrop.onDragLeave?.(event);
+                        }}
+                      >
+                        <header>
+                          <span>{day.getDate()}</span>
+                          {!readOnly && date.type === 'date' && (
+                            <button
+                              type="button"
+                              aria-label={t('dbx.addOnDate', { date: key })}
+                              onClick={() => onAdd?.({ [date.id]: key }, 'page')}
+                            >
+                              <Plus size={12} />
+                            </button>
+                          )}
+                        </header>
+                        {week.spans.filter((span) => span.firstDayIndex === index && span.lastDayIndex === index)
+                          .map((span) => calendarSpan(span, week.days))}
+                      </div>
+                    );
+                  })}
+                  {week.spans.filter(({ firstDayIndex, lastDayIndex }) => firstDayIndex !== lastDayIndex)
+                    .map((span) => calendarSpan(span, week.days))}
+                </div>
+              ))}
             </div>
           </>
         )}

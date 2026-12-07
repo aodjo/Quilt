@@ -1130,6 +1130,21 @@ try {
   });
   const calendarDate = `${yearAndMonth}-17`;
   const calendarDay = page.locator(`.qdb-day[data-calendar-date="${calendarDate}"]`);
+  const weekForDate = (day: string) => page.locator('.qdb-calendar-week-grid').filter({
+    has: page.locator(`.qdb-day[data-calendar-date="${day}"]`),
+  });
+  const calendarSpanAt = (day: string, rowId: string) =>
+    weekForDate(day).locator(`.qdb-calendar-span[data-calendar-span-row="${rowId}"]`);
+  const calendarX = async (event: Locator, day: string) => {
+    await event.scrollIntoViewIfNeeded();
+    const [eventBounds, dayBounds] = await Promise.all([
+      event.boundingBox(), page.locator(`.qdb-day[data-calendar-date="${day}"]`).boundingBox(),
+    ]);
+    assert.ok(eventBounds && dayBounds);
+    const x = dayBounds.x + dayBounds.width / 2 - eventBounds.x;
+    assert.ok(x > 0 && x < eventBounds.width, `Event must cover ${day}: ${JSON.stringify({ eventBounds, dayBounds })}`);
+    return x;
+  };
   const undatedCount = page.locator('.qdb-calendar > header').getByRole('button', { name: /^날짜 없음\(/ });
   const countBeforeDrop = await undatedCount.innerText();
   assert.match(countBeforeDrop, /\(1\)$/);
@@ -1171,8 +1186,8 @@ try {
 
   const dropOnCalendarEvent = async (document: Page, body: string, date: string) => {
     const day = page.locator(`.qdb-day[data-calendar-date="${date}"]`);
-    const event = day.locator(`[data-row-id="${calendarRow.rowId}"]`);
-    const response = await dragDocumentTo(document, event);
+    const event = calendarSpanAt(date, calendarRow.rowId);
+    const response = await dragDocumentTo(document, event, undefined, await calendarX(event, date));
     assert.deepEqual(response.request().postDataJSON(), {
       ids: [document.id], destination: { kind: 'database', databaseId: calendarDatabase.id },
       placement: { ...calendarPlacement, date },
@@ -1270,9 +1285,10 @@ try {
   await calendarToolbar.getByRole('button', { name: '오늘', exact: true }).click();
   await clickUndated(2);
   await pickerSearch.fill('드래그해');
-  await recordSchedule(calendarUndatedDragId, calendarDate, () => pickerPanel.getByRole('button', {
+  const rangeTarget = calendarSpanAt(calendarDate, calendarRow.rowId);
+  await recordSchedule(calendarUndatedDragId, calendarDate, async () => pickerPanel.getByRole('button', {
     name: '드래그해 배치할 일정', exact: true,
-  }).dragTo(calendarDay, { targetPosition: { x: 12, y: 40 } }));
+  }).dragTo(rangeTarget, { targetPosition: { x: await calendarX(rangeTarget, calendarDate), y: 12 } }));
   await calendarToolbar.getByRole('button', { name: '날짜 없음(1)', exact: true }).waitFor();
   await page.reload();
   await calendarDay.locator(`[data-row-id="${calendarUndatedDragId}"]`).waitFor();
@@ -1321,7 +1337,7 @@ try {
     await page.keyboard.press('Escape');
     await unitDialog.waitFor({ state: 'hidden' });
   };
-  const visibleWeekDays = () => page.locator('.qdb-calendar-grid > .qdb-day').evaluateAll((days) =>
+  const visibleWeekDays = () => page.locator('.qdb-calendar-grid .qdb-day').evaluateAll((days) =>
     days.map((day) => day.getAttribute('data-calendar-date')!));
   const weekHeading = calendarToolbar.locator('strong');
   const weekDate = (day: string) => page.locator(`.qdb-day[data-calendar-date="${day}"]`);
@@ -1388,7 +1404,7 @@ try {
     name: '주간 보기에서 끌어놓을 항목', exact: true,
   }).dragTo(weekDate(targetWeekDay), { targetPosition: { x: 12, y: 45 } }));
   await calendarToolbar.getByRole('button', { name: '날짜 없음(1)', exact: true }).click();
-  const unoccupiedWeekDate = await page.locator('.qdb-calendar-grid > .qdb-day').filter({
+  const unoccupiedWeekDate = await page.locator('.qdb-calendar-grid .qdb-day').filter({
     hasNot: page.locator('[data-row-id]'),
   }).first().getAttribute('data-calendar-date');
   assert.ok(unoccupiedWeekDate);
@@ -1461,12 +1477,14 @@ try {
   await page.reload();
   const eventButton = (day: string, id: string) =>
     weekDate(day).locator(`[data-row-id="${id}"] .qdb-calendar-row, .qdb-calendar-row[data-row-id="${id}"]`);
-  const dragExistingEvent = (id: string, from: string, to: string) => eventButton(from, id).dragTo(weekDate(to), {
-    sourcePosition: { x: 26, y: 8 }, targetPosition: { x: 12, y: 76 },
-  });
+  const dragExistingEvent = async (id: string, from: string, to: string) => {
+    const event = calendarSpanAt(from, id).locator('.qdb-calendar-row');
+    await event.dragTo(weekDate(to), {
+      sourcePosition: { x: await calendarX(event, from), y: 8 }, targetPosition: { x: 12, y: 76 },
+    });
+  };
   await eventButton(calendarThursday, singleEventId).waitFor();
-  assert.equal(await eventButton(calendarMonday, timedEventId).locator('time').innerText(), '오전 9:30');
-  assert.equal(await eventButton(calendarTuesday, timedEventId).locator('time').count(), 0);
+  assert.equal(await calendarSpanAt(calendarMonday, timedEventId).locator('time').innerText(), '오전 9:30');
   assert.equal(await eventButton(calendarThursday, singleEventId).locator('time').count(), 0);
   const beforeSameDayDrop = await request<DbData>(calendarApi);
   await dragExistingEvent(singleEventId, calendarThursday, calendarThursday);
@@ -1500,17 +1518,19 @@ try {
   await request(calendarLinkApi, 'PATCH', { viewRevision: originalEventLink.viewRevision,
     view: { ...originalEventLink.data.views[0], ...calendarWeekView } });
   await page.goto(`${origin}/${linkHost.id}?view=${calendarLinkId}`);
-  await eventButton(calendarTuesday, timedEventId).waitFor();
+  const timedRangeSpan = calendarSpanAt(calendarTuesday, timedEventId);
+  await timedRangeSpan.waitFor();
+  assert.equal(await timedRangeSpan.getAttribute('data-calendar-span-start'), calendarMonday);
   assert.deepEqual(await visibleWeekDays(), weekdays);
   const adjustedRange = rangeValue(calendarWednesday, calendarFriday);
   await recordSchedule(timedEventId, adjustedRange,
     () => dragExistingEvent(timedEventId, calendarTuesday, calendarThursday), false);
-  await eventButton(calendarThursday, timedEventId).waitFor();
-  await eventButton(calendarTuesday, timedEventId).waitFor({ state: 'detached' });
+  const movedTimedSpan = timedRangeSpan.and(page.locator(`[data-calendar-span-start="${calendarWednesday}"][data-calendar-span-end="${calendarFriday}"]`));
+  await movedTimedSpan.waitFor();
+  assert.equal(await timedRangeSpan.count(), 1);
   await page.reload();
-  await eventButton(calendarFriday, timedEventId).waitFor();
-  assert.equal(await eventButton(calendarWednesday, timedEventId).locator('time').innerText(), '오전 9:30');
-  assert.equal(await eventButton(calendarFriday, timedEventId).locator('time').count(), 0);
+  await movedTimedSpan.waitFor();
+  assert.equal(await movedTimedSpan.locator('time').innerText(), '오전 9:30');
   assert.equal((await calendarValue(timedEventId))?.[previousDateId], calendarDate);
   const currentEventLink = await request<{ viewRevision: string; data: DbData }>(calendarLinkApi);
   await request(calendarLinkApi, 'PATCH', { viewRevision: currentEventLink.viewRevision, view: originalEventLink.data.views[0] });
@@ -1774,7 +1794,7 @@ try {
   const [friday, saturday, sunday, monday] = monthDays.slice(fridayIndex, fridayIndex + 4);
   const weekendEvent = 'calendar-weekend-only';
   const weekendRange = 'calendar-weekend-range';
-  for (const [id, date] of [[weekendEvent, saturday], [weekendRange, `${friday}/${monday}`]]) {
+  for (const [id, date] of [[weekendEvent, saturday], [weekendRange, rangeValue(friday, monday)]]) {
     await request(`${calendarApi}/mutate`, 'POST', {
       type: 'row.add', row: { id, cells: { title: id, [activeDateId]: date }, createdAt: now, updatedAt: now,
       },
@@ -1783,7 +1803,28 @@ try {
   await page.reload();
   const eventAt = (date: string, row: string) => calendarGrid.locator(`[data-calendar-date="${date}"] [data-row-id="${row}"]`);
   await eventAt(saturday, weekendEvent).waitFor();
-  await eventAt(sunday, weekendRange).waitFor();
+  const weekendSpans = calendarGrid.locator(`.qdb-calendar-span[data-calendar-span-row="${weekendRange}"]`);
+  const spanBounds = () => weekendSpans.evaluateAll((spans) => spans.map((span) => {
+    const { calendarSpanStart, calendarSpanEnd, rangeStart, rangeEnd } = (span as HTMLElement).dataset;
+    return { start: calendarSpanStart, end: calendarSpanEnd, rangeStart, rangeEnd };
+  }));
+  await calendarSpanAt(sunday, weekendRange).waitFor();
+  assert.deepEqual(await spanBounds(), [
+    { start: friday, end: saturday, rangeStart: 'true', rangeEnd: 'false' },
+    { start: sunday, end: monday, rangeStart: 'false', rangeEnd: 'true' },
+  ]);
+  assert.equal(await calendarSpanAt(friday, weekendRange).locator('time').innerText(), '오전 9:30');
+  assert.equal(await calendarSpanAt(sunday, weekendRange).locator('time').count(), 0);
+  for (const [first, last] of [[friday, saturday], [sunday, monday]]) {
+    const span = calendarSpanAt(first, weekendRange);
+    await calendarX(span, first);
+    await calendarX(span, last);
+  }
+  const [rangeBox, saturdayBox] = await Promise.all([
+    calendarSpanAt(saturday, weekendRange).boundingBox(), eventAt(saturday, weekendEvent).boundingBox(),
+  ]);
+  assert.ok(rangeBox && saturdayBox && rangeBox.y + rangeBox.height <= saturdayBox.y,
+    'Overlapping events must be in separate lanes');
   const calendarRowsBeforeToggles = (await request<DbData>(calendarApi)).rows;
 
   const calendarLayout = await openCalendarLayout();
@@ -1796,8 +1837,11 @@ try {
   assert.equal(await nativeDraftDate.inputValue(), previousDateId);
   assert.deepEqual((await request<DbData>(calendarApi)).views.find(({ id }) => id === calendarViewId)?.dateProperty, activeDateId);
   assert.equal(await calendarGrid.locator(`[data-row-id="${weekendEvent}"]`).count(), 0);
-  await eventAt(friday, weekendRange).waitFor();
-  await eventAt(monday, weekendRange).waitFor();
+  await calendarSpanAt(monday, weekendRange).waitFor();
+  assert.deepEqual(await spanBounds(), [
+    { start: friday, end: friday, rangeStart: 'true', rangeEnd: 'false' },
+    { start: monday, end: monday, rangeStart: 'false', rangeEnd: 'true' },
+  ]);
   await page.reload();
   await assertCalendarColumns(false);
 

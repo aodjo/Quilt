@@ -22,9 +22,9 @@ export function useCalendarScheduleDrag() {
     },
     clear,
     isHighlighted: (scope: string, day: string) => highlight?.scope === scope && highlight.day === day,
-    leave: (event: DragEvent<HTMLDivElement>, scope: string, day: string) => {
+    leave: (event: DragEvent<HTMLDivElement>, scope: string, day?: string) => {
       if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-      setHighlight((current) => current?.scope === scope && current.day === day ? undefined : current);
+      setHighlight((current) => current?.scope === scope && (day === undefined || current.day === day) ? undefined : current);
     },
     receive: (event: DragEvent<HTMLDivElement>, scope: string, day: string, place: (selectedId: string, scheduled?: CalendarEventSource) => void) => {
       const active = source.current;
