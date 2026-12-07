@@ -1,3 +1,4 @@
+import type { DbStatusFilterTarget } from './database-types';
 import type { LibraryDatabaseDropGroup, LibraryDatabasePlacement, LibraryMoveDestination } from './library-move-types';
 
 export interface DatabaseRowMoveSibling {
@@ -5,8 +6,19 @@ export interface DatabaseRowMoveSibling {
   position: 'before' | 'after';
 }
 
+export interface DatabaseRowTransferStatusFilter {
+  propertyId: string;
+  targets: DbStatusFilterTarget[];
+}
+
 export type DatabaseRowViewPlacement = Pick<LibraryDatabasePlacement, 'viewId' | 'linked'> & (
-  | { rowId: string; position: 'before' | 'after'; titleContains?: string; group?: LibraryDatabaseDropGroup }
+  | {
+    rowId: string;
+    position: 'before' | 'after';
+    titleContains?: string;
+    statusFilter?: DatabaseRowTransferStatusFilter;
+    group?: LibraryDatabaseDropGroup;
+  }
   | { position: 'first'; group: LibraryDatabaseDropGroup }
   | { position: 'last'; group?: LibraryDatabaseDropGroup }
 );

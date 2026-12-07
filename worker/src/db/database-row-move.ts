@@ -1,6 +1,9 @@
 import { databaseRelationLimitsAllowChanges, databaseRowDescendantRows, normalizeDatabase, structureLockedFor } from '../lib/database';
 import { rowTransferCells, rowTransferProperties, rowTransferTopology } from '../lib/database-row-transfer';
-import type { DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveStructureLoss } from '../lib/database-row-move-types';
+import type {
+  DatabaseRowMoveRequest, DatabaseRowMoveResult, DatabaseRowMoveStructureLoss, DatabaseRowTransferStatusFilter,
+} from '../lib/database-row-move-types';
+import { isDatabaseStatusCategory, MAX_DATABASE_STATUS_FILTER_TARGETS } from '../lib/database-status';
 import type { DbData, DbProperty, DbRow } from '../lib/database-types';
 import type { Page, User } from '../types';
 import { moveFormSubmissionScopes, planFormSubmissionMove } from './database-form-submissions';
@@ -32,6 +35,29 @@ export class DatabaseRowMoveError extends Error {
   ) { super(code); }
 }
 
+const isMoveId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+
+function parseRowTransferStatusFilter(raw: unknown): DatabaseRowTransferStatusFilter | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const { propertyId, targets } = raw as Record<string, unknown>;
+  if (!isMoveId(propertyId) || !Array.isArray(targets) || !targets.length ||
+    targets.length > MAX_DATABASE_STATUS_FILTER_TARGETS) return;
+  const result: DatabaseRowTransferStatusFilter = { propertyId, targets: [] };
+  const seen = new Set<string>();
+  for (const target of targets) {
+    if (!target || typeof target !== 'object' || Array.isArray(target)) return;
+    const { type, value } = target as Record<string, unknown>;
+    if (type === 'option' && isMoveId(value)) result.targets.push({ type, value });
+    else if (type === 'category' && isDatabaseStatusCategory(value)) result.targets.push({ type, value });
+    else return;
+    const key = `${type}:${value}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+  }
+  return result;
+}
+
 export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const { rowIds, destination, confirmation, insertAtStart, sibling, placement } = raw as Record<string, unknown>;
@@ -42,11 +68,15 @@ export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | nul
   let viewPlacement: DatabaseRowMoveRequest['placement'];
   if (move.placement) {
     const view = move.placement;
-    const { titleContains } = placement as Record<string, unknown>;
+    const { titleContains, statusFilter } = placement as Record<string, unknown>;
     if (view.subgroup || sibling !== undefined || insertAtStart !== undefined) return null;
     if (titleContains !== undefined &&
       (view.group || !('rowId' in view) || typeof titleContains !== 'string' || !titleContains.trim() || titleContains.length > 20000)) return null;
-    if ('rowId' in view) viewPlacement = { ...view, ...(titleContains !== undefined && { titleContains }) };
+    const parsedStatusFilter = statusFilter === undefined ? undefined : parseRowTransferStatusFilter(statusFilter);
+    if (statusFilter !== undefined && (!parsedStatusFilter || !('rowId' in view) || view.group || titleContains !== undefined)) return null;
+    if ('rowId' in view) viewPlacement = {
+      ...view, ...(titleContains !== undefined && { titleContains }), ...(parsedStatusFilter && { statusFilter: parsedStatusFilter }),
+    };
     else if (view.position === 'first' && view.group) viewPlacement = { ...view, position: 'first', group: view.group };
     else if (view.position === 'last') viewPlacement = { ...view, position: 'last' };
     else return null;
@@ -55,8 +85,7 @@ export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | nul
   if (sibling !== undefined) {
     if (!sibling || typeof sibling !== 'object' || Array.isArray(sibling) || move.destination.kind === 'database') return null;
     const { pageId, position } = sibling as Record<string, unknown>;
-    if (typeof pageId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(pageId) || (position !== 'before' && position !== 'after'))
-      return null;
+    if (!isMoveId(pageId) || (position !== 'before' && position !== 'after')) return null;
     anchor = { pageId, position };
   }
   return { rowIds: move.ids, destination: move.destination, ...(confirmation !== undefined && { confirmation }),
