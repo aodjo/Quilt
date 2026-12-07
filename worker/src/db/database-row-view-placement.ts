@@ -115,13 +115,21 @@ async function readPlacement(
     view.subGroupBy || view.subItemsFilter === 'children') return;
   if (titleContains && (!row || !titlePropertyId ||
     !databaseRowTransferTitleMatches(page?.title ?? String(row.cells[titlePropertyId] ?? ''), titleContains))) return;
-  if (JSON.stringify(requestedStatusFilter) !== JSON.stringify(statusFilter)) return;
-  if (statusFilter) {
-    const { propertyId, targets } = statusFilter;
+  const statusTarget = statusFilter?.targets[0];
+  const requestedStatusTarget = requestedStatusFilter?.targets[0];
+  if (requestedStatusFilter?.propertyId !== statusFilter?.propertyId ||
+    requestedStatusFilter?.targets.length !== statusFilter?.targets.length ||
+    requestedStatusTarget?.type !== statusTarget?.type || requestedStatusTarget?.value !== statusTarget?.value) return;
+  if (statusFilter && statusTarget) {
+    const { propertyId } = statusFilter;
     const property = target.data.schema.properties.find(({ id }) => id === propertyId);
-    const matchingOptions = new Set(targets.map(({ value }) => value));
-    if (!row || !property || !matchingOptions.has(String(databaseRowValue(target.data, row, property) ?? ''))) return;
-    reassignedProperty = { propertyId, value: targets[0]!.value, matchingOptions };
+    if (!row || !property) return;
+    const options = property.options?.filter((option) => statusTarget.type === 'option'
+      ? option.id === statusTarget.value : statusCategoryForOption(option) === statusTarget.value);
+    const value = options?.[0]?.id;
+    const matchingOptions = new Set(options?.map(({ id }) => id));
+    if (!value || !matchingOptions.has(String(databaseRowValue(target.data, row, property) ?? ''))) return;
+    reassignedProperty = { propertyId, value, matchingOptions };
   }
 
   const linkedGuard = linked && libraryDatabaseLinkedPlacementGuard(actorId, workspaceId, target.page.id, view.id, linked);
