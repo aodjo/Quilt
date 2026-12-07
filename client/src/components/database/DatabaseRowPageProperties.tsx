@@ -76,7 +76,9 @@ export function DatabaseRowPageProperties({
       await queue.current;
       return beforeOpenRelatedPage?.() ?? true;
     },
-    onError: (message) => setError(message ? { id: pageId, message } : undefined),
+    onError: (message) => {
+      if (message && databaseId) setError({ id: databaseId, message });
+    },
   });
   useLayoutEffect(() => { currentDatabase.current = databaseId; }, [databaseId]);
   useEffect(() => {
