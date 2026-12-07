@@ -407,6 +407,7 @@ function DatabasePanel({
           computed: base.current.computed,
           errors: base.current.errors,
           relationOptions: base.current.relationOptions,
+          relationCreatePermissions: base.current.relationCreatePermissions,
           rowIcons: base.current.rowIcons,
           permission: base.current.permission,
         };
@@ -831,8 +832,16 @@ function DatabasePanel({
     }
     return result;
   };
-  const updateCell = (row: DbRow, property: DbProperty, value: DbValue) =>
-    perform({ type: 'row.update', id: row.id, cells: { [property.id]: value } });
+  const writeCell = (rowId: string, propertyId: string, value: DbValue) => {
+    const write = mutate({ type: 'row.update', id: rowId, cells: { [propertyId]: value } });
+    void write.catch(() => {});
+    return write;
+  };
+  const updateCell = (row: DbRow, property: DbProperty, value: DbValue) => writeCell(row.id, property.id, value);
+  const createRelatedPage = async (rowId: string, propertyId: string, body: api.DbRelationCreateRequest) => {
+    const created = await api.createDatabaseRelationPage(pageId, rowId, propertyId, body, workspaceId);
+    if (api.getWorkspaceId() === workspaceId) accept(created.data);
+  };
   const changeDependency = (predecessorId: string, id: string, enabled: boolean) =>
     mutate({ type: 'row.dependency', id, predecessorId, enabled });
   const addRow = async (
@@ -1445,6 +1454,7 @@ function DatabasePanel({
         onOpenRelatedPage={openRelatedRow}
         onUpdateRelationDisplay={canConfigure ? (id, databaseId, configuration) =>
           mutate({ type: 'property.relationDisplay', id, databaseId, ...configuration }) : undefined}
+        onCreateRelationPage={canEdit && !publicLink ? createRelatedPage : undefined}
         onOpenDashboardRow={(row, widgetView) => void showRow(row, rowOpenMode(widgetView))}
         dashboardStartsEditing={newDashboardView === view.id}
         onSaveDashboard={canConfigure && !publicLink && !archivedOnly ? (layout, expected) =>
@@ -1954,13 +1964,12 @@ function DatabasePanel({
           onOpenRelatedPage={openRelatedRow}
           onUpdateRelationDisplay={canConfigure && view.type !== 'chart'
             ? (id, databaseId, configuration) => mutate({ type: 'property.relationDisplay', id, databaseId, ...configuration }) : undefined}
+          onCreateRelationPage={canEdit && !publicLink && view.type !== 'chart' ? createRelatedPage : undefined}
           onMove={canMoveItem(row) ? () => openRowMove([row], undefined, true) : undefined}
           onDependencyChange={canEdit && data.dependencies ? changeDependency : undefined}
           onAddSubItem={canEdit && data.subItemsEnabled ? addSubItem : undefined}
           onSetParent={canEdit && data.subItemsEnabled ? setParent : undefined}
-          onChange={(propertyId, value) =>
-            perform({ type: 'row.update', id: row.id, cells: { [propertyId]: value } })
-          }
+          onChange={(propertyId, value) => writeCell(row.id, propertyId, value)}
           onClose={closeRow}
           onOpenPage={(childId) => void navigateToRow(childId)}
         />

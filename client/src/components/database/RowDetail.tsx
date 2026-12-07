@@ -29,7 +29,7 @@ import { ReadOnlyBlocks } from '../PublishedPage';
 import { PageActionMenu, type PageActionMenuItem } from '../PageActionMenu';
 import { PageArchiveBanner } from '../PageArchiveBanner';
 import { PageAnalyticsDialog } from '../PageAnalytics';
-import type { CellChoice, ChangeOptionColor, UpdateRelationDisplay } from './CellValue';
+import type { CellChoice, ChangeOptionColor, CreateRelationPage, UpdateRelationDisplay } from './CellValue';
 import { RowChildPageLinks } from './RowChildPageLinks';
 import { RowLayoutTabs } from './RowLayoutTabs';
 import { RowCommentScope, RowPageDiscussion } from './RowComments';
@@ -53,7 +53,7 @@ interface RowDetailContentProps {
   theme: 'light' | 'dark';
   mode: 'side' | 'center';
   choices?: Record<string, CellChoice[]>;
-  onChange: (propertyId: string, value: DbValue) => void;
+  onChange: (propertyId: string, value: DbValue) => void | Promise<unknown>;
   onRunButton?: RunDatabaseButton;
   onUpload?: (files: File[]) => Promise<string[]>;
   onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
@@ -75,6 +75,7 @@ interface RowDetailContentProps {
   onOpenRelatedRow?: (row: DbRow) => void;
   onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
   onUpdateRelationDisplay?: UpdateRelationDisplay;
+  onCreateRelationPage?: CreateRelationPage;
   onDependencyChange?: (predecessorId: string, successorId: string, enabled: boolean) => Promise<unknown>;
   onAddSubItem?: (row: DbRow) => void;
   onSetParent?: (row: DbRow) => void;
@@ -585,6 +586,7 @@ function RowPanel({
   onOpenRelatedRow,
   onOpenRelatedPage,
   onUpdateRelationDisplay,
+  onCreateRelationPage,
   onDependencyChange,
   onAddSubItem,
   onSetParent,
@@ -904,6 +906,7 @@ function RowPanel({
                 choices={choices}
                 onOpenRelatedPage={onOpenRelatedPage}
                 onUpdateRelationDisplay={onUpdateRelationDisplay}
+                onCreateRelationPage={onCreateRelationPage}
                 onChange={onChange}
                 onRunButton={!readOnly ? onRunButton : undefined}
                 onUpload={onUpload}

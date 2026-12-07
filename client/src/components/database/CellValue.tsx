@@ -22,6 +22,7 @@ import {
   statusCategoryForOption,
 } from '../../../../worker/src/lib/database-status';
 import { useI18n } from '../../i18n';
+import type { DbRelationCreateRequest } from '../../lib/api';
 import { formatDatabaseRollupDuration } from '../../lib/databaseCells';
 import { DatabaseButtonCell, type RunDatabaseButton } from './DatabaseButtonCell';
 import { DatabasePlaceInput } from './DatabasePlaceInput';
@@ -45,8 +46,9 @@ interface DisplayProps {
 type Direction = 'next' | 'previous' | 'down' | 'up';
 export type ChangeOptionColor = (propertyId: string, optionId: string, color: DbOptionColor) => Promise<unknown>;
 export type UpdateRelationDisplay = (propertyId: string, databaseId: string, configuration: RelationDisplayConfiguration) => Promise<unknown>;
+export type CreateRelationPage = (rowId: string, propertyId: string, body: DbRelationCreateRequest) => Promise<void>;
 export interface CellEditorProps extends DisplayProps {
-  onChange: (value: DbValue) => void;
+  onChange: (value: DbValue) => void | Promise<unknown>;
   onRunButton?: RunDatabaseButton;
   readOnly?: boolean;
   showRelationLinks?: boolean;
@@ -55,6 +57,7 @@ export interface CellEditorProps extends DisplayProps {
   onEditStatusProperty?: () => void;
   onChangeOptionColor?: ChangeOptionColor;
   onUpdateRelationDisplay?: UpdateRelationDisplay;
+  onCreateRelationPage?: (body: DbRelationCreateRequest) => Promise<void>;
   editing?: boolean;
   initialInput?: string;
   pageIcon?: string;
@@ -1610,6 +1613,7 @@ export function CellEditor(props: CellEditorProps) {
               onOpen={props.onOpenRelatedPage && ((id) => props.onOpenRelatedPage?.(property, id))}
               onUpdateDisplay={onUpdateRelationDisplay && ((databaseId, configuration) =>
                 onUpdateRelationDisplay(property.id, databaseId, configuration))}
+              onCreatePage={props.onCreateRelationPage}
               renderPageLabel={(choice, title) => <RelationDisplayLabel choice={choice}><span>{title}</span></RelationDisplayLabel>}
             />
           ) : (

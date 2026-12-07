@@ -27,7 +27,7 @@ import {
 } from '../../lib/databaseGrouping';
 import type { SubItemEntry, SubItemOutline } from '../../lib/databaseSubItems';
 import { allowedCellAggregations, formatDatabaseRollupDuration } from '../../lib/databaseCells';
-import { CellEditor, type CellChoice, type ChangeOptionColor, type UpdateRelationDisplay } from './CellValue';
+import { CellEditor, type CellChoice, type ChangeOptionColor, type CreateRelationPage, type UpdateRelationDisplay } from './CellValue';
 import type { RunDatabaseRowButton } from './DatabaseButtonCell';
 import { useI18n } from '../../i18n';
 import { TableColumnMenu, type TableColumnActions } from './TableColumnMenu';
@@ -86,9 +86,10 @@ interface Props {
   onOpenRow?: (row: DbRow) => void;
   onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
   onUpdateRelationDisplay?: UpdateRelationDisplay;
+  onCreateRelationPage?: CreateRelationPage;
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
-  onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
+  onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void | Promise<unknown>;
   onRunButton?: RunDatabaseRowButton;
   onBulkMutate?: (action: DbBulkRowMutation) => Promise<DbData>;
   onMoveRows?: (rows: DbRow[], target?: DatabaseRowSidebarTarget) => void;
@@ -279,6 +280,7 @@ export function TableGrid({
   onOpenRow,
   onOpenRelatedPage,
   onUpdateRelationDisplay,
+  onCreateRelationPage,
   propertyComments,
   rowDiscussions,
   onUpdate,
@@ -1494,6 +1496,8 @@ export function TableGrid({
                 choices={choices(property)}
                 onOpenRelatedPage={onOpenRelatedPage}
                 onUpdateRelationDisplay={onUpdateRelationDisplay}
+                onCreateRelationPage={onCreateRelationPage && data.relationCreatePermissions?.[property.id]
+                  ? (body) => onCreateRelationPage(row.id, property.id, body) : undefined}
                 statusDisplay={statusDisplay}
                 readOnly={!editable}
                 subItemCount={title ? subItemCounts?.get(row.id) : undefined}

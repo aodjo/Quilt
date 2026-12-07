@@ -235,6 +235,10 @@ export function DatabaseRowPageProperties({
         onOpenRelatedPage={openRelatedRow}
         onUpdateRelationDisplay={canConfigure ? (id, databaseId, configuration) =>
           mutate({ type: 'property.relationDisplay', id, databaseId, ...configuration }) : undefined}
+        onCreateRelationPage={canEdit ? async (rowId, propertyId, body) => {
+          const created = await api.createDatabaseRelationPage(databaseId, rowId, propertyId, body, workspaceId);
+          if (api.getWorkspaceId() === workspaceId) accept(databaseId, created.data);
+        } : undefined}
         onRunButton={canEdit
           ? async (propertyId, expected, requestId, phase) => {
               const result = await mutate({ type: 'row.runButton', id: row.id, propertyId, expected, requestId, phase });
@@ -250,9 +254,11 @@ export function DatabaseRowPageProperties({
               return result;
             }
           : undefined}
-        onChange={(propertyId, value) =>
-          void mutate({ type: 'row.update', id: row.id, cells: { [propertyId]: value } })
-        }
+        onChange={(propertyId, value) => {
+          const write = mutate({ type: 'row.update', id: row.id, cells: { [propertyId]: value } });
+          void write.catch(() => {});
+          return write;
+        }}
         onUpload={(files) =>
           Promise.all(files.map(async (file) => (await api.uploadFile(file)).url))
         }

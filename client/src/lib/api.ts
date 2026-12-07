@@ -321,6 +321,8 @@ import type {
   DbRow,
   DbValue,
   DbMutation,
+  DbRelationCreateRequest,
+  DbRelationCreateResult,
   DbRowHistoryResult,
   DbViewRowOrderMutation,
   DbView,
@@ -332,6 +334,7 @@ export type {
   DbProperty,
   DbValue,
   DbMutation,
+  DbRelationCreateRequest,
   DbView,
   DbFilter,
   DbSort,
@@ -1474,6 +1477,15 @@ export function updateDatabaseRow(id: string, rowId: string, cells: Record<strin
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ cells }),
   });
+}
+
+export function createDatabaseRelationPage(
+  id: string, rowId: string, propertyId: string, body: DbRelationCreateRequest, workspaceId?: string | null,
+) {
+  return request<DbRelationCreateResult>(
+    `${BASE}/database/${encodeURIComponent(id)}/row/${encodeURIComponent(rowId)}/relation/${encodeURIComponent(propertyId)}/create`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json', ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}) }, body: JSON.stringify(body) },
+  );
 }
 
 export function deleteDatabaseRow(id: string, rowId: string) {

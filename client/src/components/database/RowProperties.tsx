@@ -22,7 +22,7 @@ import { canCommentOnProperty } from '../../../../worker/src/lib/database-proper
 import { useI18n } from '../../i18n';
 import { canDuplicateDatabaseProperty, propertyTypeIcon } from '../../lib/databaseCells';
 import { rowValue } from '../../lib/databaseView';
-import { CellEditor, type CellChoice, type ChangeOptionColor, type UpdateRelationDisplay } from './CellValue';
+import { CellEditor, type CellChoice, type ChangeOptionColor, type CreateRelationPage, type UpdateRelationDisplay } from './CellValue';
 import type { RunDatabaseButton } from './DatabaseButtonCell';
 import { useRowPropertySectionCollapse } from './useRowPropertySectionCollapse';
 import { COMMENT_LOCATION_EVENT, type CommentLocationDetail } from './commentLocation';
@@ -316,6 +316,7 @@ type Props = LayoutProps & (
     choices?: never;
     onOpenRelatedPage?: never;
     onUpdateRelationDisplay?: never;
+    onCreateRelationPage?: never;
     onChange?: never;
     onRunButton?: never;
     onUpload?: never;
@@ -332,7 +333,8 @@ type Props = LayoutProps & (
     choices?: Record<string, CellChoice[]>;
     onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
     onUpdateRelationDisplay?: UpdateRelationDisplay;
-    onChange: (propertyId: string, value: DbValue) => void;
+    onCreateRelationPage?: CreateRelationPage;
+    onChange: (propertyId: string, value: DbValue) => void | Promise<unknown>;
     onRunButton?: RunDatabaseButton;
     onUpload?: (files: File[]) => Promise<string[]>;
     onCreateOption?: (property: DbProperty, name: string) => Promise<DbOption>;
@@ -351,6 +353,7 @@ export function RowProperties({
   choices,
   onOpenRelatedPage,
   onUpdateRelationDisplay,
+  onCreateRelationPage,
   onChange,
   onRunButton,
   onUpload,
@@ -980,6 +983,8 @@ export function RowProperties({
               choices={choices?.[property.id]}
               onOpenRelatedPage={onOpenRelatedPage}
               onUpdateRelationDisplay={onUpdateRelationDisplay}
+              onCreateRelationPage={onCreateRelationPage && row && data.relationCreatePermissions?.[property.id]
+                ? (body) => onCreateRelationPage(row.id, property.id, body) : undefined}
               showRelationLinks
               readOnly={readOnly}
               onChange={(next) => {
@@ -988,7 +993,7 @@ export function RowProperties({
                   const willHide = !hasPropertyValue(property, next, error);
                   pendingFocus.current = willHide === hidden ? null : { ...focused, hidden: willHide };
                 }
-                onChange?.(property.id, next);
+                return onChange?.(property.id, next);
               }}
               onUpload={onUpload}
               onRunButton={!readOnly ? onRunButton : undefined}

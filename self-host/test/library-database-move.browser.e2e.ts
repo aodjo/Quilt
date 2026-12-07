@@ -3311,6 +3311,122 @@ try {
   assert.equal(await linkedRelations.locator('.qdb-relation-display-values').getByRole('button').count(), 0);
   console.log('Verified resolved person and relation previews display in cells and the picker without adding actions.');
 
+  stage = 'creating and linking a native relation page while keeping the picker open';
+  const relationCreateApi = `${relationPickerApi}/row/${relationPickerItem}/relation/${relationPickerProperty.id}/create`;
+  const createOption = (name: string) => relationDialog.getByRole('option', { name: `${name} 페이지 생성`, exact: true });
+  const firstCreatedTitle = '선택기에서 만든 첫 연결 페이지';
+  const firstSourceUrl = page.url();
+  let interruptedRequest: unknown;
+  let interruptedRowId: string | undefined;
+  await page.route(`**${relationCreateApi}`, async (route) => {
+    interruptedRequest = route.request().postDataJSON();
+    const saved = await route.fetch();
+    assert.ok(saved.ok(), await saved.text());
+    interruptedRowId = (await saved.json() as { rowId: string }).rowId;
+    await route.abort('failed');
+  }, { times: 1 });
+  await relationSearch.fill(firstCreatedTitle);
+  await createOption(firstCreatedTitle).waitFor();
+  await relationSearch.press('Enter');
+  await relationDialog.getByRole('alert').waitFor();
+  assert.equal(await relationSearch.inputValue(), firstCreatedTitle);
+  assert.ok(interruptedRowId);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await linkedRelations.getByText(firstCreatedTitle, { exact: true }).waitFor();
+
+  const commitRelatedPage = async (name: string) => {
+    const previousUrl = page.url();
+    await relationSearch.fill(name);
+    const [saved] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === relationCreateApi && entry.request().method() === 'POST'),
+      createOption(name).click(),
+    ]);
+    assert.ok(saved.ok(), await saved.text());
+    const rowId = (await saved.json() as { rowId: string }).rowId;
+    await linkedRelations.getByText(name, { exact: true }).waitFor();
+    await relationSearch.and(page.locator('input:not([readonly])')).waitFor();
+    assert.equal(await relationSearch.inputValue(), '');
+    assert.equal(page.url(), previousUrl);
+    const targetRows = (await request<DbData>(relationPickerTargetApi)).rows.filter(({ cells }) => cells.title === name);
+    assert.deepEqual(targetRows.map(({ id }) => id), [rowId]);
+    return { rowId, body: saved.request().postDataJSON() };
+  };
+  const replayed = await commitRelatedPage(firstCreatedTitle);
+  assert.deepEqual(replayed.body, interruptedRequest);
+  assert.equal(replayed.rowId, interruptedRowId);
+  assert.equal(page.url(), firstSourceUrl);
+  assert.deepEqual(await readRelations(), [betaRelation.id, replayed.rowId]);
+
+  stage = 'waiting for a pending relation selection before creating the next page';
+  let releaseSelection!: () => void;
+  const selectionGate = new Promise<void>((resolve) => { releaseSelection = resolve; });
+  await page.route(`**${relationPickerApi}/mutate`, async (route) => {
+    await selectionGate;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await relationDialog.getByRole('option').filter({ has: page.getByText(alphaRelation.title, { exact: true }) }).click();
+    const queuedTitle = '연결 변경 직후 만든 페이지';
+    const [created] = await Promise.all([
+      commitRelatedPage(queuedTitle),
+      createOption(queuedTitle).and(page.locator('button:disabled')).waitFor().then(releaseSelection),
+    ]);
+    assert.deepEqual(created.body.expectedSelection, [betaRelation.id, replayed.rowId, alphaRelation.id]);
+    assert.deepEqual(await readRelations(), [betaRelation.id, replayed.rowId, alphaRelation.id, created.rowId]);
+  } finally {
+    releaseSelection();
+  }
+
+  stage = 'creating a replacement from a one-page relation in native and linked row detail';
+  await request(`${relationPickerApi}/mutate`, 'POST', {
+    type: 'property.update', id: relationPickerProperty.id, patch: {
+      relation: { databaseId: relationPickerTarget.id, limit: 1 },
+    },
+  });
+  await page.reload();
+  await openRelationDetail();
+  const nativeDetailCreation = await commitRelatedPage('한 페이지 제한에서 만든 새 연결');
+  assert.deepEqual(await readRelations(), [nativeDetailCreation.rowId]);
+
+  const linkedCreateUrl = `${origin}/${linkHost.id}?view=${relationPickerLink}`;
+  await page.goto(linkedCreateUrl);
+  await openRelationCell();
+  const linkedTableCreation = await commitRelatedPage('연결된 표에서 새로 만든 페이지');
+  assert.deepEqual(await readRelations(), [linkedTableCreation.rowId]);
+  assert.equal(page.url(), linkedCreateUrl);
+  await relationSearch.press('Escape');
+  await openRelationDetail();
+  const linkedDetailCreation = await commitRelatedPage('연결된 항목 상세에서 새로 만든 페이지');
+  assert.deepEqual(await readRelations(), [linkedDetailCreation.rowId]);
+
+  stage = 'creating a related page from the full source document and hiding create without target access';
+  const relationSourceRow = (await request<DbData>(relationPickerApi)).rows.find(({ id }) => id === relationPickerItem);
+  assert.ok(relationSourceRow?.pageId);
+  await page.goto(`${origin}/${relationSourceRow.pageId}`);
+  await page.locator(`.qdb-row-property[data-property-id="${relationPickerProperty.id}"]`)
+    .getByRole('button', { name: relationPickerProperty.name, exact: true }).click();
+  const documentCreation = await commitRelatedPage('전체 항목 페이지에서 만든 연결');
+  assert.deepEqual(await readRelations(), [documentCreation.rowId]);
+
+  const protectedRelation = { id: 'read-only-relation-target', name: '읽기 전용 대상 연결', type: 'relation',
+    relation: { databaseId: readOnlyTarget.id } };
+  await request(`${relationPickerApi}/mutate`, 'POST', { type: 'property.add', property: protectedRelation });
+  await page.goto(`${origin}/${relationPickerSource.id}`);
+  await relationPickerRow.getByRole('button', { name: protectedRelation.name, exact: true }).click();
+  const protectedPicker = page.getByRole('dialog', { name: protectedRelation.name, exact: true });
+  await protectedPicker.getByRole('combobox').fill('권한 없이 만들 수 없는 페이지');
+  assert.equal(await protectedPicker.getByRole('option', { name: /페이지 생성/u }).count(), 0);
+
+  await request(`${pageApi(relationPickerSource.id)}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'view' });
+  await request(`${pageApi(relationPickerTarget.id)}/sharing/people`, 'POST', { email: 'member@example.test', permission: 'edit' });
+  const readerPage = await member.newPage();
+  await readerPage.goto(`${origin}/${relationPickerSource.id}`);
+  const readonlyRelationCell = readerPage.locator(`tr[data-row-id="${relationPickerItem}"] td[data-property-id="${relationPickerProperty.id}"][aria-readonly="true"]`);
+  await readonlyRelationCell.getByText('전체 항목 페이지에서 만든 연결', { exact: true }).waitFor();
+  assert.equal(await readonlyRelationCell.getByRole('button', { name: relationPickerProperty.name, exact: true }).count(), 0);
+  await readerPage.close();
+  console.log('Verified atomic relation page creation appends or replaces, stays in place, replays lost responses and respects target access.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');

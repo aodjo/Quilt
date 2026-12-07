@@ -320,6 +320,14 @@ export function LinkedDatabaseBlock({
   const currentRow = peek?.sourceId === loadedSourceId ? (data.rows.find(({ id }) => id === peek.row.id) ??
     (peek.expectedRevision !== undefined && data.revision < peek.expectedRevision ? peek.row : undefined)) : undefined;
   const isCurrent = () => mounted.current && api.getWorkspaceId() === workspaceId.current;
+  const createRelatedPage = async (rowId: string, propertyId: string, body: api.DbRelationCreateRequest) => {
+    const created = await api.createDatabaseRelationPage(loadedSourceId, rowId, propertyId, body, workspaceId.current);
+    if (!isCurrent()) return;
+    setResult((previous) => previous?.sourceId === loadedSourceId && created.data.revision >= previous.data.revision
+      ? { ...previous, data: { ...created.data, views: previous.data.views, defaultViewId: previous.data.defaultViewId } }
+      : previous);
+    void refresh.current();
+  };
   const openFullRow = async (pageId: string, navigationId?: string) => {
     await context.refreshPages();
     if (isCurrent()) navigate(`/${encodeURIComponent(pageId)}`, databaseButtonNavigationOptions(navigationId));
@@ -603,6 +611,7 @@ export function LinkedDatabaseBlock({
         onOpenRelatedPage={openRelatedRow}
         onUpdateRelationDisplay={canEditSchema ? (id, databaseId, configuration) =>
           editSourceProperty({ type: 'property.relationDisplay', id, databaseId, ...configuration }) : undefined}
+        onCreateRelationPage={canEdit ? createRelatedPage : undefined}
         onMoveRows={canMove ? openRowMove : undefined}
         canMoveRow={canMoveItem}
         onAdd={canEdit ? addRow : undefined}
@@ -611,7 +620,7 @@ export function LinkedDatabaseBlock({
         }
         onSetParent={canEditHierarchy ? (row) => setHierarchyRowId(row.id) : undefined}
         onUpdate={
-          canEdit ? (row, property, value) => void update(row, { [property.id]: value }) : undefined
+          canEdit ? (row, property, value) => update(row, { [property.id]: value }) : undefined
         }
         onUpdateCells={canEdit ? (row, cells) => void update(row, cells) : undefined}
         onScheduleRow={canEdit ? saveCells : undefined}
@@ -686,7 +695,7 @@ export function LinkedDatabaseBlock({
         mode={peek.mode}
         choices={choices}
         registerNavigationFlush={registerRowFlush}
-        onChange={(propertyId, value) => void update(currentRow, { [propertyId]: value })}
+        onChange={(propertyId, value) => update(currentRow, { [propertyId]: value })}
         onRunButton={canEditPeek
           ? (...args) => runButton(currentRow.id, ...args)
           : undefined}
@@ -708,6 +717,7 @@ export function LinkedDatabaseBlock({
         onOpenRelatedPage={openRelatedRow}
         onUpdateRelationDisplay={canConfigurePeek ? (id, databaseId, configuration) =>
           editSourceProperty({ type: 'property.relationDisplay', id, databaseId, ...configuration }) : undefined}
+        onCreateRelationPage={canEditPeek ? createRelatedPage : undefined}
         onAddSubItem={canEditHierarchy ? (row) => void addRow({}, 'page', { parentRowId: row.id }) : undefined}
         onSetParent={canEditHierarchy ? (row) => setHierarchyRowId(row.id) : undefined}
         onDependencyChange={canEdit && data.dependencies ? (predecessorId, id, enabled) =>

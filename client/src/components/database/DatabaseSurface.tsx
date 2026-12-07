@@ -58,7 +58,7 @@ import {
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import { useDatabaseDayClock } from '../../hooks/useDatabaseDayClock';
-import { CellDisplay, CellEditor, type CellChoice, type ChangeOptionColor, type UpdateRelationDisplay } from './CellValue';
+import { CellDisplay, CellEditor, type CellChoice, type ChangeOptionColor, type CreateRelationPage, type UpdateRelationDisplay } from './CellValue';
 import type { RunDatabaseRowButton } from './DatabaseButtonCell';
 import { useI18n } from '../../i18n';
 import './database.css';
@@ -98,6 +98,7 @@ interface Props {
   onOpenRow?: (row: DbRow) => void;
   onOpenRelatedPage?: (property: DbProperty, rowId: string) => void;
   onUpdateRelationDisplay?: UpdateRelationDisplay;
+  onCreateRelationPage?: CreateRelationPage;
   onOpenDashboardRow?: (row: DbRow, view: DbView) => void;
   onSaveDashboard?: (layout: DbDashboardRow[], expected: DbDashboardRow[]) => Promise<unknown>;
   onSaveDashboardFilters?: (filters: DbDashboardFilter[], expected: DbDashboardFilter[]) => Promise<unknown>;
@@ -105,7 +106,7 @@ interface Props {
   dashboardStartsEditing?: boolean;
   propertyComments?: TablePropertyComments;
   rowDiscussions?: DatabaseRowDiscussions;
-  onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
+  onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void | Promise<unknown>;
   onRunButton?: RunDatabaseRowButton;
   onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
   onScheduleRow?: (row: DbRow, cells: Record<string, DbValue>) => Promise<unknown>;
@@ -255,6 +256,7 @@ export function DatabaseSurface({
   onOpenRow,
   onOpenRelatedPage,
   onUpdateRelationDisplay,
+  onCreateRelationPage,
   onOpenDashboardRow,
   onSaveDashboard,
   onSaveDashboardFilters,
@@ -414,6 +416,8 @@ export function DatabaseSurface({
       onEditStatusProperty={onProperty && property.type === 'status' ? () => onProperty(property) : undefined}
       onChangeOptionColor={onChangeOptionColor}
       onUpdateRelationDisplay={onUpdateRelationDisplay}
+      onCreateRelationPage={onCreateRelationPage && data.relationCreatePermissions?.[property.id]
+        ? (body) => onCreateRelationPage(row.id, property.id, body) : undefined}
     />
   );
   const actions = (row: DbRow, showDiscussion = true, tableHandle = false, dragHandle?: TableRowDragHandle) => {
@@ -1058,6 +1062,7 @@ export function DatabaseSurface({
         onOpenRow={onOpenRow}
         onOpenRelatedPage={onOpenRelatedPage}
         onUpdateRelationDisplay={onUpdateRelationDisplay}
+        onCreateRelationPage={onCreateRelationPage}
         propertyComments={propertyComments}
         rowDiscussions={rowDiscussions}
         onUpdate={onUpdate}

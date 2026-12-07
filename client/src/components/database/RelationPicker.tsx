@@ -1,7 +1,8 @@
 import { useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
-import { FileText, Search, SlidersHorizontal, X } from 'lucide-react';
+import { FileText, LoaderCircle, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { ApiError, type DbRelationCreateRequest } from '../../lib/api';
 import { normalizeSearch } from '../../lib/searchText';
 import type { CellChoice } from './CellValue';
 import { RelationDisplaySettings, type RelationDisplayConfiguration, type RelationSettings } from './RelationDisplaySettings';
@@ -11,38 +12,56 @@ interface RelationPickerProps {
   relation?: RelationSettings;
   value: string[];
   choices?: CellChoice[];
-  onChange: (ids: string[]) => void;
+  onChange: (ids: string[]) => void | Promise<unknown>;
   onClose: (restoreFocus: boolean) => void;
   onOpen?: (id: string) => void;
   onUpdateDisplay?: (databaseId: string, configuration: RelationDisplayConfiguration) => Promise<unknown>;
+  onCreatePage?: (body: DbRelationCreateRequest) => Promise<void>;
   renderPageLabel: (choice: CellChoice | undefined, title: string) => ReactNode;
 }
 
 export function RelationPicker({
-  relation, value, choices = [], onChange, onClose, onOpen, onUpdateDisplay, renderPageLabel,
+  relation, value, choices = [], onChange, onClose, onOpen, onUpdateDisplay, onCreatePage, renderPageLabel,
 }: RelationPickerProps) {
   const { t } = useI18n();
   const id = useId();
   const search = useRef<HTMLInputElement>(null);
   const optionList = useRef<HTMLDivElement>(null);
   const displayTrigger = useRef<HTMLButtonElement>(null);
-  const [selected, setSelected] = useState(value);
+  const selectionWrite = useRef<Promise<unknown>>(undefined);
+  const createAttempt = useRef<{ body: DbRelationCreateRequest; outcomeUnknown: boolean }>(undefined);
+  const [optimisticSelection, setOptimisticSelection] = useState<string[]>();
   const [query, setQuery] = useState('');
-  const [activeId, setActiveId] = useState<string>();
+  const [activeId, setActiveId] = useState<string | null>();
   const [displayOpen, setDisplayOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const selected = optimisticSelection ?? value;
   const single = relation?.limit === 1;
   // A limit change preserves prior links. The first link occupies the one-page picker slot.
   const linked = single ? selected.slice(0, 1) : selected;
   const choicesById = new Map(choices.map((choice) => [choice.id, choice]));
   const normalizedQuery = normalizeSearch(query);
   const available = choices.filter((choice) => !linked.includes(choice.id) && normalizeSearch(choice.title).includes(normalizedQuery));
-  const activeIndex = available.findIndex((choice) => choice.id === activeId);
+  const title = query.trim();
+  const canCreate = !!(onCreatePage && relation && title && title.length <= 1000);
+  const count = available.length + (canCreate ? 1 : 0);
+  const activeIndex = canCreate && activeId === null ? available.length : available.findIndex((choice) => choice.id === activeId);
   const optionId = (index: number) => `${id}-option-${index}`;
 
   const change = (next: string[]) => {
-    setSelected(next);
+    setOptimisticSelection(next);
     setActiveId(undefined);
-    onChange(next);
+    setCreateError('');
+    const write = Promise.resolve(onChange(next));
+    selectionWrite.current = write;
+    const settle = () => {
+      if (selectionWrite.current === write) {
+        selectionWrite.current = undefined;
+        setOptimisticSelection(undefined);
+      }
+    };
+    void write.then(settle, settle);
   };
 
   const select = (rowId: string) => {
@@ -51,19 +70,49 @@ export function RelationPicker({
     else setQuery('');
   };
 
+  const create = async () => {
+    if (!canCreate || !relation || !onCreatePage || creating) return;
+    setCreating(true);
+    setCreateError('');
+    try {
+      await selectionWrite.current;
+      const previous = createAttempt.current;
+      const mayRetry = previous?.body.title === title && previous.body.expectedTargetId === relation.databaseId &&
+        (previous.outcomeUnknown || JSON.stringify(previous.body.expectedSelection) === JSON.stringify(selected));
+      const attempt = mayRetry ? previous : {
+        body: { title, requestId: crypto.randomUUID(), expectedTargetId: relation.databaseId, expectedSelection: selected },
+        outcomeUnknown: false,
+      };
+      createAttempt.current = attempt;
+      await onCreatePage(attempt.body);
+      createAttempt.current = undefined;
+      setQuery('');
+      setActiveId(undefined);
+      search.current?.focus({ preventScroll: true });
+    } catch (error) {
+      if (createAttempt.current && (!(error instanceof ApiError) || error.status >= 500))
+        createAttempt.current.outcomeUnknown = true;
+      setCreateError(error instanceof Error ? error.message : t('dbx.cell.relationCreateFailed'));
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const handleSearchKeys = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229 || !available.length) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || creating || !count) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;
-      const next = activeIndex === -1 && step === -1 ? available.length - 1 :
-        (activeIndex + step + available.length) % available.length;
-      setActiveId(available[next].id);
+      const next = activeIndex === -1 && step === -1 ? count - 1 : (activeIndex + step + count) % count;
+      setActiveId(available[next]?.id ?? null);
       optionList.current?.children.item(next)?.scrollIntoView({ block: 'nearest' });
     }
     if (event.key === 'Enter' && (activeIndex >= 0 || normalizedQuery)) {
       event.preventDefault();
-      select(available[Math.max(0, activeIndex)].id);
+      const option = activeIndex >= 0 ? available[activeIndex] :
+        available.find(({ title }) => normalizeSearch(title) === normalizedQuery) ?? available[0];
+      if (option) select(option.id);
+      else void create();
     }
   };
 
@@ -94,9 +143,10 @@ export function RelationPicker({
           aria-label={t('dbx.cell.relationSearch')}
           aria-controls={`${id}-available`}
           aria-activedescendant={activeIndex >= 0 ? optionId(activeIndex) : undefined}
-          placeholder={t('dbx.cell.relationSearch')}
+          placeholder={t(onCreatePage && linked.length === 0 ? 'dbx.cell.relationConnectOrCreate' : 'dbx.cell.relationSearch')}
+          readOnly={creating}
           value={query}
-          onChange={(event) => { setQuery(event.target.value); setActiveId(undefined); }}
+          onChange={(event) => { setQuery(event.target.value); setActiveId(undefined); setCreateError(''); }}
           onKeyDown={handleSearchKeys}
         />
       </label>
@@ -112,7 +162,7 @@ export function RelationPicker({
               return (
                 <div key={rowId} className="qdb-cell-option-row qdb-relation-selected-row">
                   {open ? (
-                    <button type="button" data-relation-focus className="qdb-cell-option qdb-relation-page" onClick={open}>
+                    <button type="button" data-relation-focus disabled={creating} className="qdb-cell-option qdb-relation-page" onClick={open}>
                       {label}
                     </button>
                   ) : (
@@ -123,6 +173,7 @@ export function RelationPicker({
                     data-relation-focus
                     className="qdb-relation-unlink"
                     aria-label={t('dbx.cell.relationUnlink', { name: title })}
+                    disabled={creating}
                     onClick={() => {
                       change(selected.filter((selectedId) => selectedId !== rowId));
                       search.current?.focus();
@@ -141,6 +192,7 @@ export function RelationPicker({
             <button ref={displayTrigger} type="button" data-relation-focus className="qdb-relation-unlink"
               aria-label={t('dbx.cell.relationDisplayProperties')} title={t('dbx.cell.relationDisplayProperties')}
               aria-haspopup="dialog" aria-expanded={displayOpen}
+              disabled={creating}
               onClick={() => setDisplayOpen((open) => !open)}>
               <SlidersHorizontal size={15} aria-hidden="true" />
             </button>
@@ -155,6 +207,7 @@ export function RelationPicker({
               role="option"
               aria-selected={false}
               tabIndex={-1}
+              disabled={creating}
               className={`qdb-cell-option qdb-relation-page${activeIndex === index ? ' active' : ''}`}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => select(choice.id)}
@@ -163,9 +216,18 @@ export function RelationPicker({
               {renderPageLabel(choice, choice.title)}
             </button>
           ))}
+          {canCreate && (
+            <button id={optionId(available.length)} type="button" role="option" aria-selected="false" tabIndex={-1}
+              className={`qdb-cell-option qdb-cell-create${activeId === null ? ' active' : ''}`} disabled={creating}
+              onMouseDown={(event) => event.preventDefault()} onClick={() => void create()}>
+              {creating ? <LoaderCircle size={15} className="qdb-cell-spinner" aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
+              <span>{t('dbx.cell.relationCreate', { name: title })}</span>
+            </button>
+          )}
         </div>
-        {available.length === 0 && <div className="qdb-cell-status-heading">{t('dbx.cell.noChoices')}</div>}
+        {count === 0 && <div className="qdb-cell-status-heading">{t('dbx.cell.noChoices')}</div>}
       </div>
+      {createError && <p className="qdb-cell-error qdb-cell-popover-error" role="alert">{createError}</p>}
       {displayOpen && relation && onUpdateDisplay && (
         <RelationDisplaySettings key={relation.databaseId} anchor={displayTrigger} relation={relation}
           onChange={onUpdateDisplay} onClose={() => setDisplayOpen(false)} />
