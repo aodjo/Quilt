@@ -76,12 +76,14 @@ export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | nul
     if (titleContains !== undefined &&
       (view.group || !('rowId' in view) || typeof titleContains !== 'string' || !titleContains.trim() || titleContains.length > 20000)) return null;
     const parsedStatusFilter = statusFilter === undefined ? undefined : parseRowTransferStatusFilter(statusFilter);
-    if (statusFilter !== undefined && (!parsedStatusFilter || !('rowId' in view) || view.group || titleContains !== undefined)) return null;
+    if (statusFilter !== undefined && (!parsedStatusFilter || (!('rowId' in view) && view.position !== 'last') ||
+      view.group || titleContains !== undefined)) return null;
+    const statusPlacement = parsedStatusFilter && { statusFilter: parsedStatusFilter };
     if ('rowId' in view) viewPlacement = {
-      ...view, ...(titleContains !== undefined && { titleContains }), ...(parsedStatusFilter && { statusFilter: parsedStatusFilter }),
+      ...view, ...(titleContains !== undefined && { titleContains }), ...statusPlacement,
     };
     else if (view.position === 'first' && view.group) viewPlacement = { ...view, position: 'first', group: view.group };
-    else if (view.position === 'last') viewPlacement = { ...view, position: 'last' };
+    else if (view.position === 'last') viewPlacement = { ...view, position: 'last', ...statusPlacement };
     else return null;
   }
   let anchor: DatabaseRowMoveRequest['sibling'];
@@ -488,7 +490,7 @@ export async function moveDatabaseRows(
   const targetBase = target ? { ...target.data, schema: { ...target.data.schema, properties }, subItemsEnabled } : null;
   const requestedStatusId = rowViewPlacement?.group?.key.startsWith('statusCategory:')
     ? rowViewPlacement.group.propertyId
-    : rowViewPlacement && 'rowId' in rowViewPlacement ? rowViewPlacement.statusFilter?.propertyId : undefined;
+    : rowViewPlacement && 'statusFilter' in rowViewPlacement ? rowViewPlacement.statusFilter?.propertyId : undefined;
   const unmappedStatusSources = requestedStatusId && transferredCells ? new Set(transferredCells.losses.flatMap(
     ({ sourceRowId, sourcePropertyId }) => propertyMappings.get(sourcePropertyId)?.id === requestedStatusId ? [sourceRowId] : [],
   )) : undefined;
