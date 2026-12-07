@@ -2612,7 +2612,7 @@ try {
   const filterTimestamps = [
     { id: 'date-filter-created-time', name: '필터용 생성 일시', type: 'created_time' },
     { id: 'date-filter-edited-time', name: '필터용 최종 편집 일시', type: 'last_edited_time' },
-  ];
+  ] as const;
   for (const property of filterTimestamps)
     await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'property.add', property });
   const openDefaultFilter = async (name: string) => {
@@ -2865,6 +2865,40 @@ try {
   await page.locator('.qdb-board-cell[aria-label="기간 롤업 없음"]').waitFor();
   await page.clock.setFixedTime(new Date(now));
   console.log('Verified Date range rollups group by the original start in native/linked tables and read-only date groups in Board.');
+
+  stage = 'choosing system timestamps for both Board grouping axes';
+  await openBoardGrouping();
+  const groupAxis = unitDialog.locator('[data-group-axis="group"]');
+  const subGroupAxis = unitDialog.locator('[data-group-axis="subgroup"]');
+  await groupAxis.getByRole('combobox', { name: '그룹 기준 속성', exact: true }).selectOption(filterTimestamps[0].id);
+  await subGroupAxis.getByRole('combobox', { name: '하위 그룹 기준 속성', exact: true }).selectOption(filterTimestamps[1].id);
+  for (const axis of [groupAxis, subGroupAxis]) {
+    const mode = axis.locator('[data-group-field="mode"]');
+    assert.equal(await mode.inputValue(), 'relative');
+    await mode.selectOption('week');
+  }
+  await saveBoardGrouping();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const timestampBoardData = await request<DbData>(formulaCalendarApi);
+  const timestampBoard = timestampBoardData.views.find(({ id }) => id === rollupBoardId);
+  const timestampCard = timestampBoardData.rows.find(({ id }) => id === timedDurationId);
+  assert.ok(timestampBoard && timestampCard);
+  assert.equal(timestampBoard.groupBy, filterTimestamps[0].id);
+  assert.equal(timestampBoard.subGroupBy, filterTimestamps[1].id);
+  assert.equal(timestampBoard.groupSettings?.mode, 'week');
+  assert.equal(timestampBoard.subGroupSettings?.mode, 'week');
+  const sundayKey = (stamp: string, timeZone = 'UTC') => {
+    const day = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone })
+      .format(new Date(stamp));
+    const start = new Date(`${day}T00:00:00Z`);
+    start.setUTCDate(start.getUTCDate() - start.getUTCDay());
+    return `date:week:${start.toISOString().slice(0, 10)}`;
+  };
+  const createdWeek = sundayKey(timestampCard.createdAt, timestampBoard.groupSettings?.timeZone);
+  const editedWeek = sundayKey(timestampCard.updatedAt, timestampBoard.subGroupSettings?.timeZone);
+  await page.locator(`.qdb-board-cell[data-group-key="${createdWeek}"][data-subgroup-key="${editedWeek}"]`)
+    .locator(`.qdb-card[data-row-id="${timedDurationId}"]`).waitFor();
+  console.log('Verified persisted Sunday-start Created time groups and Last edited time subgroups in the Board UI.');
 
   stage = 'creating a calendar event from the date header action';
   await page.goto(nativeCalendarUrl);
