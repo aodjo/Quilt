@@ -7938,12 +7938,27 @@ try {
   assert.equal(await rowList.getAttribute('aria-pressed'), 'false');
   await rowList.click();
   await chooseScale.selectOption('month');
-  await timeline.getByRole('button', { name: t('dbx.today'), exact: true }).click();
-  const currentPeriod = await timeline.locator('.qdb-timeline-controls strong').innerText();
-  await timeline.getByRole('button', { name: t('dbx.timeline.next'), exact: true }).click();
-  await page.waitForFunction((period) => document.querySelector('.qdb-timeline-controls strong')?.textContent !== period,
-    currentPeriod);
-  await timeline.getByRole('button', { name: t('dbx.today'), exact: true }).click();
+  await poll((data) => {
+    const view = data.views.find((entry) => entry.type === 'timeline');
+    return view?.timelineTableVisible === true && (view.timelineScale ?? 'month') === 'month';
+  }, 'Timeline table and month scale must settle before measuring the visible period');
+  const periodLabel = timeline.locator('.qdb-timeline-controls strong');
+  const timelineToday = timeline.getByRole('button', { name: t('dbx.today'), exact: true });
+  const timelineNext = timeline.getByRole('button', { name: t('dbx.timeline.next'), exact: true });
+  const changeTimelinePeriod = async (control: Locator) => {
+    const initial = await periodLabel.textContent();
+    await control.click();
+    await page.waitForFunction((period) => {
+      const current = document.querySelector('.qdb-timeline-controls strong')?.textContent;
+      return !!current && current !== period;
+    }, initial);
+    return periodLabel.textContent();
+  };
+  // Pan away first so Today publishes a new measured heading before it is recorded.
+  await changeTimelinePeriod(timelineNext);
+  const currentPeriod = await changeTimelinePeriod(timelineToday);
+  await changeTimelinePeriod(timelineNext);
+  await timelineToday.click();
   await page.waitForFunction((period) => document.querySelector('.qdb-timeline-controls strong')?.textContent === period,
     currentPeriod);
   await showAlpha();
