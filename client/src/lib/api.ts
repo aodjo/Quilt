@@ -1452,11 +1452,11 @@ export function restoreDeletedDatabaseProperty(id: string, deletionId: string) {
 }
 
 export function purgeDeletedDatabaseProperty(id: string, deletionId: string) {
-  return request<{ success: boolean }>(`${deletedDatabasePropertiesPath(id)}/${encodeURIComponent(deletionId)}`, { method: 'DELETE' });
+  return request<{ success: boolean; data?: DbData }>(`${deletedDatabasePropertiesPath(id)}/${encodeURIComponent(deletionId)}`, { method: 'DELETE' });
 }
 
 export function purgeDeletedDatabaseProperties(id: string, deletionIds: string[]) {
-  return request<{ success: boolean }>(deletedDatabasePropertiesPath(id), {
+  return request<{ success: boolean; data?: DbData }>(deletedDatabasePropertiesPath(id), {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ deletionIds }),

@@ -1838,7 +1838,7 @@ function DatabasePanel({
             pageId,
             onEdit: setPropertyDialog,
             onCreate: () => setPropertyDialog('new'),
-            onRestore: (updated, id) => {
+            onSchemaUpdate: (updated, id) => {
               accept(updated);
               const restored = updated.schema.properties.find((property) => property.id === id);
               if (restored && active.current) setPropertyDialog(restored);

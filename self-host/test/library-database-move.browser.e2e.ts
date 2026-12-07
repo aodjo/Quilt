@@ -4398,6 +4398,34 @@ try {
   assert.deepEqual(await readPropertyArchive(selfArchiveApi), []);
   console.log('Verified paired deletion, individual source and self-relation restoration, and synchronous links after restoring both properties.');
 
+  stage = 'purging a dormant inverse updates the visible retained property without a reload';
+  await mutatePair(selfArchiveApi, { type: 'property.delete', id: forwardSelf.id });
+  const purgeCandidates = await readPropertyArchive(selfArchiveApi);
+  const purgeReverse = purgeCandidates.find(({ id }) => id === reverseSelfId);
+  const restoreBeforePurge = purgeCandidates.find(({ id }) => id === forwardSelf.id);
+  assert.ok(purgeReverse && restoreBeforePurge);
+  await page.goto(`${origin}/${selfArchiveDatabase.id}`);
+  await openPairArchive();
+  const halfRestored = await restoreArchivedProperty(selfArchiveApi, restoreBeforePurge);
+  assert.ok(halfRestored.ok(), await halfRestored.text());
+  await restoreEditor.getByText('반대쪽 속성이 복원되면 양방향 연결이 다시 동기화됩니다.', { exact: true }).waitFor();
+  await restoreEditor.getByRole('button', { name: '취소', exact: true }).click();
+  await pairedArchiveRow(reverseSelfId).locator('[data-purge-deleted-property]').click();
+  const purgeConfirmation = page.getByRole('dialog', { name: '이 속성을 삭제하시겠습니까?', exact: true });
+  const [purgedInverse] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${selfArchiveApi}/deleted-properties/${purgeReverse.deletionId}` &&
+      entry.request().method() === 'DELETE'),
+    purgeConfirmation.getByRole('button', { name: '영구 삭제', exact: true }).click(),
+  ]);
+  assert.ok(purgedInverse.ok(), await purgedInverse.text());
+  await pairedArchiveRow(reverseSelfId).waitFor({ state: 'hidden' });
+  await pairedSettings.locator('.qdb-schema-properties').getByRole('button', { name: /^같은 표의 원본 관계/ }).click();
+  await restoredPairSwitch.and(page.locator('button:enabled')).waitFor();
+  assert.equal(await restoredPairSwitch.getAttribute('aria-checked'), 'false');
+  assert.deepEqual((await request<DbData>(selfArchiveApi)).rows.find(({ id }) => id === selfArchiveSourceRow)?.cells[forwardSelf.id],
+    [selfArchiveTargetRow]);
+  console.log('Verified confirmed permanent removal of the fixture inverse refreshes the retained relation as one-way.');
+
   assert.deepEqual(runtimeErrors, []);
 
   console.log('Verified database destinations from Library and page actions, canonical row identity, saved document bodies and nested pages.');

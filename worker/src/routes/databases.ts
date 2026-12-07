@@ -172,6 +172,9 @@ import { databaseArchivedRowIds, pageArchiveExistsSql } from '../db/page-archive
 import { canReadButtonDependencies, recordButtonNotifications, recordPersonAssignments } from '../db/inbox';
 import {
   deletedDatabaseProperty,
+  deletedPropertyPurgeTargets,
+  detachPurgedInversesInTrash,
+  type PurgedInverse,
   databasePropertyTrashRelationCells,
   type DatabasePropertyTrashRelationCell,
   deletedDatabasePropertyBytes,
@@ -183,6 +186,7 @@ import {
   propertyArchivePreconditions,
   type DatabasePropertyArchivePlans,
   propertyArchiveStatements,
+  prepareDeletedPropertiesPurge,
   purgeDeletedDatabaseProperties,
 } from '../db/database-deleted-properties';
 import { restoreDatabaseProperty } from '../lib/database-deleted-properties';
@@ -1453,7 +1457,7 @@ async function validateDatabaseReciprocalWrites(
 
 async function commitDatabaseReciprocalWrites(
   c: Context<AppEnv>, plans: ReadonlyMap<string, ReciprocalDatabaseWrite>, sourceId: string,
-  options: DatabaseCommitOptions, children: Child[] = [],
+  options: DatabaseCommitOptions, children: Child[] = [], beforeWrites: readonly D1PreparedStatement[] = [],
 ): Promise<boolean> {
   const db = c.env.DB;
   const actorId = c.get('userId');
@@ -1477,7 +1481,7 @@ async function commitDatabaseReciprocalWrites(
       THEN 1 ELSE json('database_reciprocal_conflict') END`).bind(...values, id, token);
   });
   try {
-    await db.batch([...writes.flatMap(({ statements }) => statements), ...checks]);
+    await db.batch([...beforeWrites, ...writes.flatMap(({ statements }) => statements), ...checks]);
     return true;
   } catch (error) {
     if (error instanceof Error && /malformed JSON/i.test(error.message)) return false;
@@ -4850,6 +4854,79 @@ databaseRouter.post('/:id/deleted-properties/:deletionId/restore', async (c) => 
   }
 });
 
+interface ReciprocalArchivePurgeTarget {
+  deletionId: string;
+  propertyId: string;
+  peerId: string;
+  peerCreatedAt: number;
+  peerPropertyId: string;
+  peerDeletionId: string;
+}
+
+async function purgeReciprocalPropertyArchives(
+  c: Context<AppEnv>, source: Page, previous: Awaited<ReturnType<typeof stored>>,
+  targets: ReciprocalArchivePurgeTarget[], deletionIds: string[],
+) {
+  const db = c.env.DB, actorId = c.get('userId');
+  await editableReciprocalDatabase(c, source, source.id);
+  const sourceGuard = databaseRelationWriteGuard(source, actorId);
+  const checks = [db.prepare(`SELECT CASE WHEN ${sourceGuard.sql} THEN 1 ELSE json('database_property_purge_conflict') END`)
+    .bind(...sourceGuard.values)];
+  const peers = new Map<string, {
+    page: Page; previous: Awaited<ReturnType<typeof stored>>; detachedProperties: Map<string, PurgedInverse>;
+  } | undefined>();
+  for (const { peerId, peerCreatedAt, deletionId, propertyId, peerPropertyId } of targets) {
+    const sameDatabase = peerId === source.id;
+    const identity = JSON.stringify([peerId, peerCreatedAt]);
+    if (!peers.has(identity)) {
+      const page = sameDatabase ? source : await getPage(db, peerId);
+      const active = page?.createdAt === peerCreatedAt && page.type === 'database' && !page.wrappedKey &&
+        page.workspaceId === source.workspaceId;
+      const old = active ? sameDatabase ? previous : await stored(db, page, false) : undefined;
+      peers.set(identity, active && old ? { page, previous: old, detachedProperties: new Map() } : undefined);
+      if (!sameDatabase) {
+        // Even an unchanged peer can become the first restored half during a concurrent purge.
+        checks.push(db.prepare(`SELECT CASE WHEN ${old ? 'EXISTS' : 'NOT EXISTS'} (
+          SELECT 1 FROM pages_meta peer JOIN page_content body ON body.page_id=peer.id AND body.type='database'
+          WHERE peer.id=? AND peer.created_at=? AND peer.workspace_id IS ? AND peer.type='database'
+            AND NULLIF(peer.wrapped_key,'') IS NULL ${old ? 'AND body.content=?' : ''}
+        ) THEN 1 ELSE json('database_property_purge_peer_changed') END`)
+          .bind(peerId, peerCreatedAt, source.workspaceId ?? null, ...(old ? [old.raw] : [])));
+      }
+    }
+    const peer = peers.get(identity);
+    const relation = peer?.previous.data.schema.properties.find(({ id }) => id === peerPropertyId)?.relation;
+    if (peer && relation?.databaseId === source.id && relation.inversePropertyId === propertyId &&
+        relation.inverseArchiveId === deletionId)
+      peer.detachedProperties.set(peerPropertyId, {
+        propertyId: peerPropertyId, databaseId: source.id, inversePropertyId: propertyId, deletionId,
+      });
+  }
+  const plans = new Map<string, ReciprocalDatabaseWrite>();
+  const trashRepairs: D1PreparedStatement[] = [];
+  for (const peer of peers.values()) {
+    if (!peer?.detachedProperties.size) continue;
+    const { page, previous, detachedProperties } = peer;
+    await editableReciprocalDatabase(c, source, page.id);
+    if (structureLockedFor(previous.data, actorId)) throw new DatabaseStructureLockedError();
+    const data = { ...previous.data, revision: previous.data.revision + 1,
+      schema: { properties: previous.data.schema.properties.map((property) => {
+        if (!detachedProperties.has(property.id)) return property;
+        const { inversePropertyId: _inverse, inverseArchiveId: _archive, ...relation } = property.relation!;
+        return { ...property, relation };
+      }) } };
+    plans.set(page.id, { page, previous, data });
+    trashRepairs.push(detachPurgedInversesInTrash(db, page, [...detachedProperties.values()]));
+  }
+  const committed = await commitDatabaseReciprocalWrites(c, plans, source.id, { reciprocalSchemaWrite: true, editorId: actorId }, [], [
+    ...checks,
+    prepareDeletedPropertiesPurge(db, source, previous.raw, actorId, deletionIds),
+    db.prepare("SELECT CASE WHEN changes()=? THEN 1 ELSE json('database_property_purge_conflict') END").bind(deletionIds.length),
+    ...trashRepairs,
+  ]);
+  if (committed) return { success: true, data: plans.get(source.id)?.data };
+}
+
 async function purgePropertyArchive(c: Context<AppEnv>, deletionIds: string[], bulk = false) {
   const actorId = c.get('userId');
   const db = c.env.DB;
@@ -4857,12 +4934,18 @@ async function purgePropertyArchive(c: Context<AppEnv>, deletionIds: string[], b
     const page = await allowedPropertyArchive(c);
     const old = await stored(db, page, false);
     if (structureLockedFor(old.data, actorId)) throw new DatabaseStructureLockedError();
-    if (await purgeDeletedDatabaseProperties(db, page, old.raw, actorId, deletionIds))
-      return c.json({ success: true });
-    const current = new Set((await listDeletedDatabaseProperties(db, page)).map(({ deletionId }) => deletionId));
-    if (!deletionIds.every((deletionId) => current.has(deletionId)))
+    const records = await deletedPropertyPurgeTargets(db, page, deletionIds);
+    if (records.length !== deletionIds.length)
       return bulk ? deny('Deleted properties changed. Reload the list before deleting.', 409)
         : deny('Deleted property not found', 404);
+    const paired = records.filter((record): record is ReciprocalArchivePurgeTarget =>
+      typeof record.peerId === 'string' && typeof record.peerCreatedAt === 'number' && Number.isSafeInteger(record.peerCreatedAt) &&
+      typeof record.peerPropertyId === 'string' && isPropertyDeletionId(record.peerDeletionId));
+    if (paired.length) {
+      const purged = await purgeReciprocalPropertyArchives(c, page, old, paired, deletionIds);
+      if (purged) return c.json({ success: true, ...(purged.data && { data: await decorate(c, page, purged.data) }) });
+    } else if (await purgeDeletedDatabaseProperties(db, page, old.raw, actorId, deletionIds))
+      return c.json({ success: true });
   }
   return deny('The database changed repeatedly. Please retry.', 409);
 }

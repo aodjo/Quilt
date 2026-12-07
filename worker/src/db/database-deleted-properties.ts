@@ -233,11 +233,58 @@ export function propertyArchiveStatements(
   return statements;
 }
 
-export async function purgeDeletedDatabaseProperties(
+interface DeletedPropertyPurgeTarget {
+  deletionId: string;
+  propertyId: string;
+  peerId: string | null;
+  peerCreatedAt: number | null;
+  peerPropertyId: string | null;
+  peerDeletionId: string | null;
+}
+
+export async function deletedPropertyPurgeTargets(db: D1Database, page: DatabaseIdentity, deletionIds: string[]) {
+  const { results } = await db.prepare(`SELECT deletion_id AS deletionId,property_id AS propertyId,
+    archive_json ->> '$.property.relation.databaseId' AS peerId,
+    CASE WHEN property_type='relation' AND archive_json ->> '$.property.type'='relation'
+      AND archive_json ->> '$.property.id'=property_id
+      THEN archive_json ->> '$.reciprocalArchive.databaseCreatedAt' END AS peerCreatedAt,
+    archive_json ->> '$.property.relation.inversePropertyId' AS peerPropertyId,
+    archive_json ->> '$.reciprocalArchive.deletionId' AS peerDeletionId
+    FROM database_deleted_properties WHERE ${identity} AND deletion_id IN (SELECT value FROM json_each(?))`)
+    .bind(...identityValues(page), JSON.stringify(deletionIds)).all<DeletedPropertyPurgeTarget>();
+  return results;
+}
+
+export interface PurgedInverse {
+  propertyId: string;
+  databaseId: string;
+  inversePropertyId: string;
+  deletionId: string;
+}
+
+/** Row Trash snapshots keep their cells and receive the same exact schema detach as the live relation. */
+export function detachPurgedInversesInTrash(db: D1Database, page: DatabaseIdentity, fields: readonly PurgedInverse[]) {
+  const matches = `field.value ->> '$.id'=detach.value ->> '$.propertyId' AND field.value ->> '$.type'='relation'
+    AND field.value ->> '$.relation.databaseId'=detach.value ->> '$.databaseId'
+    AND field.value ->> '$.relation.inversePropertyId'=detach.value ->> '$.inversePropertyId'
+    AND (field.value ->> '$.relation.inverseArchiveId' IS NULL
+      OR field.value ->> '$.relation.inverseArchiveId'=detach.value ->> '$.deletionId')`;
+  return db.prepare(`WITH detached(value) AS MATERIALIZED (SELECT value FROM json_each(?))
+    UPDATE trash_meta AS trash SET page_meta_json=json_set(trash.page_meta_json,'$._databaseProperties',(
+      SELECT json_group_array(json(CASE WHEN detach.value IS NULL THEN field.value ELSE
+        json_remove(field.value,'$.relation.inversePropertyId','$.relation.inverseArchiveId') END))
+      FROM json_each(trash.page_meta_json,'$._databaseProperties') field LEFT JOIN detached detach ON ${matches}
+    )) WHERE trash.page_meta_json ->> '$._databaseId'=? AND trash.page_meta_json ->> '$._databaseCreatedAt'=?
+      AND trash.page_meta_json ->> '$._databaseRow.pageId'=trash.page_id
+      AND EXISTS(SELECT 1 FROM json_each(trash.page_meta_json,'$._databaseProperties') field JOIN detached detach ON ${matches})`)
+    .bind(JSON.stringify(fields), ...identityValues(page));
+}
+
+export function prepareDeletedPropertiesPurge(
   db: D1Database, page: DatabaseIdentity, content: string, actorId: string, deletionIds: string[],
 ) {
   // Materialize the all-handles and CAS precondition before deleting any row.
-  const result = await db.prepare(
+  return db.prepare(
     `WITH requested(id) AS MATERIALIZED (SELECT value FROM json_each(?)),
       eligible(ok) AS MATERIALIZED (
         SELECT (SELECT COUNT(*) FROM database_deleted_properties
@@ -248,6 +295,12 @@ export async function purgeDeletedDatabaseProperties(
       WHERE ${identity} AND deletion_id IN (SELECT id FROM requested) AND (SELECT ok FROM eligible)
       RETURNING deletion_id`,
   ).bind(JSON.stringify(deletionIds), ...identityValues(page), page.id, content, ...identityValues(page),
-    page.id, actorId, actorId, actorId, actorId, ...identityValues(page)).all<{ deletion_id: string }>();
+    page.id, actorId, actorId, actorId, actorId, ...identityValues(page));
+}
+
+export async function purgeDeletedDatabaseProperties(
+  db: D1Database, page: DatabaseIdentity, content: string, actorId: string, deletionIds: string[],
+) {
+  const result = await prepareDeletedPropertiesPurge(db, page, content, actorId, deletionIds).all<{ deletion_id: string }>();
   return result.results.length === deletionIds.length;
 }

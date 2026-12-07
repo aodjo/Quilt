@@ -12,7 +12,7 @@ export interface DatabasePropertyManagement {
   currentData?: DbData;
   onEdit: (property: DbProperty) => void;
   onCreate: () => void;
-  onRestore: (data: DbData, propertyId: string) => void;
+  onSchemaUpdate: (data: DbData, restoredPropertyId?: string) => void;
 }
 
 type PurgeTarget = { mode: 'purgeProperty'; property: DbDeletedProperty } |
@@ -29,7 +29,7 @@ function matchesPropertyName(name: string, search: string): boolean {
   return true;
 }
 
-export function DatabasePropertyManager({ pageId, data, onEdit, onCreate, onRestore }: DatabasePropertyManagement & { data: DbData }) {
+export function DatabasePropertyManager({ pageId, data, onEdit, onCreate, onSchemaUpdate }: DatabasePropertyManagement & { data: DbData }) {
   const { t } = useI18n();
   const [search, setSearch] = useState('');
   const [archive, setArchive] = useState<DbDeletedProperty[]>();
@@ -80,7 +80,7 @@ export function DatabasePropertyManager({ pageId, data, onEdit, onCreate, onRest
     try {
       const next = await restoreDeletedDatabaseProperty(pageId, deletionId);
       removeFromList([deletionId]);
-      onRestore(next, id);
+      onSchemaUpdate(next, id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('dbx.deletedProperties.restoreFailed'));
       refreshList();
@@ -90,14 +90,11 @@ export function DatabasePropertyManager({ pageId, data, onEdit, onCreate, onRest
     }
   };
   const purge = async (target: PurgeTarget) => {
-    if (target.mode === 'purgeProperty') {
-      await purgeDeletedDatabaseProperty(pageId, target.property.deletionId);
-      removeFromList([target.property.deletionId]);
-    } else {
-      const ids = target.properties.map(({ deletionId }) => deletionId);
-      await purgeDeletedDatabaseProperties(pageId, ids);
-      removeFromList(ids);
-    }
+    const ids = target.mode === 'purgeProperty' ? [target.property.deletionId] : target.properties.map(({ deletionId }) => deletionId);
+    const { data: updated } = target.mode === 'purgeProperty' ? await purgeDeletedDatabaseProperty(pageId, target.property.deletionId)
+      : await purgeDeletedDatabaseProperties(pageId, ids);
+    removeFromList(ids);
+    if (updated) onSchemaUpdate(updated);
   };
 
   return (

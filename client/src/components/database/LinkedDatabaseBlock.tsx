@@ -802,7 +802,7 @@ export function LinkedDatabaseBlock({
             currentData: data,
             onEdit: (property) => setPropertyEditor({ property }),
             onCreate: () => setPropertyEditor({}),
-            onRestore: (updated, id) => {
+            onSchemaUpdate: (updated, id) => {
               if (!isCurrent()) return;
               acceptSourceSnapshot(updated);
               const property = updated.schema.properties.find((entry) => entry.id === id);
