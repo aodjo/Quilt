@@ -486,17 +486,18 @@ export async function moveDatabaseRows(
     if (target) propertyChanges = [...propertyMappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]);
   }
   const targetBase = target ? { ...target.data, schema: { ...target.data.schema, properties }, subItemsEnabled } : null;
-  const requestedGroupId = rowViewPlacement?.group?.propertyId;
-  const categoryDrop = rowViewPlacement?.group?.key.startsWith('statusCategory:');
-  const unmappedGroupSources = categoryDrop && transferredCells ? new Set(transferredCells.losses.flatMap(
-    ({ sourceRowId, sourcePropertyId }) => propertyMappings.get(sourcePropertyId)?.id === requestedGroupId ? [sourceRowId] : [],
+  const requestedStatusId = rowViewPlacement?.group?.key.startsWith('statusCategory:')
+    ? rowViewPlacement.group.propertyId
+    : rowViewPlacement && 'rowId' in rowViewPlacement ? rowViewPlacement.statusFilter?.propertyId : undefined;
+  const unmappedStatusSources = requestedStatusId && transferredCells ? new Set(transferredCells.losses.flatMap(
+    ({ sourceRowId, sourcePropertyId }) => propertyMappings.get(sourcePropertyId)?.id === requestedStatusId ? [sourceRowId] : [],
   )) : undefined;
-  const unmappedGroupRowIds = unmappedGroupSources?.size
-    ? new Set(added.flatMap((row, index) => unmappedGroupSources.has(pages[index]!.source.id) ? [row.id] : []))
+  const unmappedStatusRowIds = unmappedStatusSources?.size
+    ? new Set(added.flatMap((row, index) => unmappedStatusSources.has(pages[index]!.source.id) ? [row.id] : []))
     : undefined;
   const positioned = rowViewPlacement && target && targetBase ? await planDatabaseRowViewPlacement(db, {
     actorId, workspaceId, target, data: targetBase, added, placement: rowViewPlacement, stamp, expected: replay?.snapshot.rowViewPlacement,
-    unmappedGroupRowIds,
+    unmappedStatusRowIds,
   }) : undefined;
   if (rowViewPlacement && !positioned) {
     if (replay) return redoConflict();
@@ -516,7 +517,7 @@ export async function moveDatabaseRows(
     return recorded?.before !== computed?.before || recorded?.after !== computed?.after;
   })) return redoConflict();
   if (transferredCells) {
-    const reassignedProperty = positioned?.reassignedGroupProperty;
+    const reassignedProperty = positioned?.reassignedPropertyId;
     const reassignedRows = reassignedProperty
       ? new Set(added.flatMap((row, index) => row.parentRowId ? [] : [pages[index]!.source.id]))
       : undefined;
