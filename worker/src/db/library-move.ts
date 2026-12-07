@@ -307,8 +307,12 @@ const destinationPlacement = `SELECT destination.parent_id AS id,destination.sco
   page.owner_id AS ownerId,page.created_at AS createdAt,page.parent_id AS parentId
   FROM destination LEFT JOIN pages_meta page ON page.id=destination.parent_id`;
 
+function prepareLibraryDestination(db: D1Database, parameters: MoveParameters) {
+  return db.prepare(`${moveQuery} ${destinationPlacement}`).bind(...parameters);
+}
+
 export function readLibraryDestination(db: D1Database, parameters: MoveParameters) {
-  return db.prepare(`${moveQuery} ${destinationPlacement}`).bind(...parameters).first<LibraryDestinationPlacement>();
+  return prepareLibraryDestination(db, parameters).first<LibraryDestinationPlacement>();
 }
 
 export function assertLibraryDestination(
@@ -643,16 +647,20 @@ async function rowImportMoveGroups(db: D1Database, snapshot: RowImportSnapshot, 
     if (group) group.origins.push(origin);
     else originsByDestination.set(key, { kind, targetId, origins: [origin] });
   }
-  return Promise.all([...originsByDestination.values()].map(async ({ kind, targetId, origins }) => {
+  const groups = [...originsByDestination.values()].map(({ kind, targetId, origins }) => {
     const items = JSON.stringify(origins.map(({ id }) => ({ id, activityId: crypto.randomUUID().replaceAll('-', '') })));
     const parameters: MoveParameters = [actorId, workspaceId, kind, targetId, items, stamp, authorName, undo ? databaseId : null];
-    const target = await readLibraryDestination(db, parameters);
+    return { parameters, origins };
+  });
+  const targets = await db.batch<LibraryDestinationPlacement>(groups.map(({ parameters }) => prepareLibraryDestination(db, parameters)));
+  return groups.map(({ parameters, origins }, index) => {
+    const target = targets[index]?.results[0];
     if (!target || (undo ? origins.some((origin) => target.id !== origin.parentId || target.scope !== origin.scope ||
         target.teamId !== origin.teamId || target.createdAt !== origin.parentCreatedAt) :
       (Object.keys(snapshot.destination) as Array<keyof LibraryDestinationPlacement>)
         .some((key) => target[key] !== snapshot.destination[key]))) throw rowImportConflict();
     return { parameters, target, origins };
-  }));
+  });
 }
 
 export async function applyLibraryRowImportHistory(

@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import type { RowImportSnapshot } from '../../worker/src/db/library-row-import-history';
 import { chartValueKey, EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
 import type { DbData, DbDeletedProperty, DbMutation, DbRow } from '../../worker/src/lib/database-types';
-import type { LibraryMoveDestination, LibraryMoveRequest, LibraryMoveResult } from '../../worker/src/lib/library-move-types';
+import { MAX_LIBRARY_MOVE_PAGES, type LibraryMoveDestination, type LibraryMoveRequest, type LibraryMoveResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
 import type { AppEnv, Page, Workspace } from '../../worker/src/types';
 import { createHost } from '../src/app';
@@ -1465,4 +1465,65 @@ test('bulk reciprocal group import restores documents from separate folders with
     assert.equal((await f.read(privateDoc.id)).content, '# Edited before redo');
     assert.deepEqual(await f.json('owner', historyApi, 'POST', redo, f.workspace.id), redone);
   } finally { await f.close(); }
+});
+
+test('maximum reciprocal import batches origin checks and excludes a previously imported document from history', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const database = await f.page('Bulk database', { type: 'database' });
+    const peer = await f.page('External database', { type: 'database' });
+    const anchor = await f.addRow(database.id, 'Existing group member');
+    const related = await f.addRow(peer.id, 'External group row');
+    const mutate = (action: DbMutation) => f.json<DbData>('owner', `/api/database/${database.id}/mutate`, 'POST', action, f.workspace.id);
+    await mutate({ type: 'property.add', property: { id: 'ref', name: 'Reference', type: 'relation', relation: { databaseId: peer.id } },
+      inverseName: 'Backlinks' });
+    const data = await mutate({ type: 'row.update', id: anchor, cells: { ref: [related] } });
+    const viewId = data.views[0]!.id;
+    await mutate({ type: 'view.update', id: viewId, patch: { groupBy: 'ref', groupSettings: { propertyId: 'ref', hideEmpty: false } } });
+
+    const destination = { kind: 'database', databaseId: database.id } as const;
+    const existing = await f.page('Already imported');
+    const prior = (await f.moved([existing.id], destination)).rows?.[0];
+    assert.ok(prior);
+    const origins: Array<{ pageId: string; parentId: string }> = [];
+    for (let index = 1; index < MAX_LIBRARY_MOVE_PAGES; index++) {
+      const folder = await f.page(`Origin ${index}`);
+      const document = await f.page(`Document ${index}`, { parentId: folder.id });
+      origins.push({ pageId: document.id, parentId: folder.id });
+    }
+    const freshIds = origins.map(({ pageId }) => pageId);
+    const moveApi = '/api/library/move';
+    const request: LibraryMoveRequest = { ids: [existing.id, ...freshIds], destination,
+      placement: { viewId, position: 'before', rowId: anchor, group: { propertyId: 'ref', key: chartValueKey(related) } },
+    };
+    const moved = await f.json<LibraryMoveResult>('owner', moveApi, 'POST', request, f.workspace.id);
+    assert.ok(moved.rows && moved.rowImportHistory);
+    assert.deepEqual(moved.movedIds, freshIds);
+    assert.deepEqual(moved.rows[0], prior);
+    assert.deepEqual(await f.json<LibraryMoveResult>('owner', moveApi, 'POST', request, f.workspace.id), { movedIds: [], rows: moved.rows });
+
+    const preflightSizes: number[] = [];
+    f.db.batch = async (statements) => {
+      const first = statements[0] as unknown as { sql?: string } | undefined;
+      if (first?.sql?.includes('SELECT destination.parent_id AS id,destination.scope,destination.team_id AS teamId'))
+        preflightSizes.push(statements.length);
+      return batch(statements);
+    };
+    const historyApi = `${moveApi}/row-import-history`;
+    const undone = await f.json<LibraryMoveResult>('owner', historyApi, 'POST', {
+      ...moved.rowImportHistory, direction: 'undo', requestId: 'undo-maximum-reciprocal-import',
+    }, f.workspace.id);
+    assert.deepEqual(undone.movedIds, freshIds);
+    assert.equal((await f.read(existing.id)).parentId, database.id);
+    for (const { pageId, parentId } of origins) assert.equal((await f.read(pageId)).parentId, parentId);
+    const redone = await f.json<LibraryMoveResult>('owner', historyApi, 'POST', {
+      ...undone.rowImportHistory, direction: 'redo', requestId: 'redo-maximum-reciprocal-import',
+    }, f.workspace.id);
+    assert.deepEqual(redone.rows, moved.rows.slice(1));
+    assert.deepEqual(preflightSizes, [freshIds.length, 1]);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
 });
