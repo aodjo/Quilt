@@ -93,7 +93,7 @@ function convertValue(from: DbProperty, to: DbProperty, value: DbValue, referenc
 export function rowTransferCells(
   source: DbData, rows: readonly DbRow[], mappings: ReadonlyMap<string, DbProperty>, references: TransferReferences,
 ) {
-  const losses = new Set<string>();
+  const losses: Array<{ sourceRowId: string; sourcePropertyId: string; propertyName: string }> = [];
   const properties = new Map(source.schema.properties.map((property) => [property.id, property]));
   const defaultStatusIds = source.schema.properties
     .filter((property) => property.type === 'status' && property.statusDefaultOptionId)
@@ -106,17 +106,13 @@ export function rowTransferCells(
       const value = databaseStatusValue(from, row.cells[id]);
       if (!hasRowTransferValue(value)) continue;
       const to = mappings.get(id);
-      if (!to) {
-        if (from.type !== 'title') losses.add(from.name);
-        continue;
-      }
-      const converted = convertValue(from, to, value, references);
-      if (converted.lost) losses.add(from.name);
-      if (converted.value !== undefined) cells[to.id] = converted.value;
+      const converted = to ? convertValue(from, to, value, references) : { value: undefined, lost: from.type !== 'title' };
+      if (converted.lost) losses.push({ sourceRowId: row.id, sourcePropertyId: from.id, propertyName: from.name });
+      if (to && converted.value !== undefined) cells[to.id] = converted.value;
     }
     return [row.id, cells] as const;
   }));
-  return { cellsByRow, losses: [...losses].sort() };
+  return { cellsByRow, losses };
 }
 
 /** Keep sub-item links only inside a destination that can represent them. */

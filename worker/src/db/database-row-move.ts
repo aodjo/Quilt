@@ -401,7 +401,7 @@ export async function moveDatabaseRows(
     })
   )) return redoConflict();
 
-  let propertyLoss: { fields: unknown[]; losses: string[]; structure?: DatabaseRowMoveStructureLoss } | undefined;
+  let transferredCells: ReturnType<typeof rowTransferCells> | undefined;
   let properties: DbProperty[];
   let added: DbRow[];
   let subItemsEnabled: true | undefined;
@@ -424,13 +424,8 @@ export async function moveDatabaseRows(
     const ordinarySource = selfMappings.size ? { ...source.data, schema: { ...source.data.schema,
       properties: source.data.schema.properties.filter(({ id }) => !selfMappings.has(id)),
     } } : source.data;
-    const { cellsByRow, losses } = rowTransferCells(ordinarySource, selected, ordinaryMappings, references);
-    const structure = topology.losses.hierarchy || topology.losses.dependencies ? topology.losses : undefined;
-    if (losses.length || structure) propertyLoss = { losses, structure, fields: [
-      actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
-      destination, destinationPlacement, target?.raw, rowIds, movedRows, losses, structure,
-      topology.subItemsEnabled, [...topology.parents], [...cellsByRow], ...(sibling ? [sibling] : placementKey),
-    ] };
+    transferredCells = rowTransferCells(ordinarySource, selected, ordinaryMappings, references);
+    const { cellsByRow } = transferredCells;
     const placed = new Set(target?.data.rows.map(({ id }) => id));
     const targetRowIds = new Map<string, string>();
     if (target) for (const sourceId of movedRows) {
@@ -478,13 +473,27 @@ export async function moveDatabaseRows(
     const computed = titleChanges[index];
     return recorded?.before !== computed?.before || recorded?.after !== computed?.after;
   })) return redoConflict();
-  if (propertyLoss) {
-    const confirmation = await fingerprint([
-      ...propertyLoss.fields, ...(positioned ? [positioned.confirmationKey] : []),
-      ...filteredTitles.map(({ before, after }, index) => [pages[index]!.source.id, before, after]),
-    ]);
-    if (confirmation !== request.confirmation)
-      throw new DatabaseRowMoveError('propertyLoss', propertyLoss.losses, confirmation, propertyLoss.structure);
+  if (transferredCells) {
+    const reassignedProperty = positioned?.reassignedSelectProperty;
+    const reassignedRows = reassignedProperty
+      ? new Set(added.flatMap((row, index) => row.parentRowId ? [] : [pages[index]!.source.id]))
+      : undefined;
+    const losses = [...new Set(transferredCells.losses
+      .filter(({ sourceRowId, sourcePropertyId }) =>
+        !reassignedRows?.has(sourceRowId) || propertyMappings.get(sourcePropertyId)?.id !== reassignedProperty)
+      .map(({ propertyName }) => propertyName))].sort();
+    const structure = topology.losses.hierarchy || topology.losses.dependencies ? topology.losses : undefined;
+    if (losses.length || structure) {
+      const confirmation = await fingerprint([
+        actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
+        destination, destinationPlacement, target?.raw, rowIds, movedRows, losses, structure,
+        topology.subItemsEnabled, [...topology.parents], [...transferredCells.cellsByRow], ...(sibling ? [sibling] : placementKey),
+        ...(positioned ? [positioned.confirmationKey] : []),
+        ...filteredTitles.map(({ before, after }, index) => [pages[index]!.source.id, before, after]),
+      ]);
+      if (confirmation !== request.confirmation)
+        throw new DatabaseRowMoveError('propertyLoss', losses, confirmation, structure);
+    }
   }
   const result: DatabaseRowMoveResult = { movedIds: pages.map(({ id }) => id), rows: pages.map((page, index) => ({
     sourceRowId: page.source.id, pageId: page.id, ...(added[index] && { rowId: added[index].id }),
