@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { addLibraryFavorites, parseLibraryPreferences, patchLibraryPreferences, readLibrary, recordLibraryVisit,
   removeLibraryFavorites, removeLibraryVisits } from '../db/library';
-import { LibraryMoveError, moveLibraryPages, parseLibraryMove } from '../db/library-move';
+import { applyLibraryRowImportHistory, LibraryMoveError, moveLibraryPages, parseLibraryMove,
+  parseLibraryRowImportHistory } from '../db/library-move';
 import { copyWorkspacePages, parseWorkspaceCopy, WorkspaceCopyError } from '../db/workspace-copy';
 import type { AppEnv } from '../types';
 import { applyLibraryNestedMoveHistory } from '../db/library-nested-move-history';
@@ -137,6 +138,22 @@ libraryRouter.post('/move/nested-history', async (c) => {
   if (result === 'notFound') return c.json({ error: t('errors.notFound') }, 404);
   if (result === 'changed') return c.json({ error: t('api.libraryNestedMoveChanged') }, 409);
   return c.json(result);
+});
+
+libraryRouter.post('/move/row-import-history', async (c) => {
+  const t = c.get('t');
+  const request = parseLibraryRowImportHistory(await c.req.json<unknown>().catch(() => null));
+  if (!request) return c.json({ error: t('api.invalidLibraryMove') }, 400);
+  try {
+    return c.json(await applyLibraryRowImportHistory(c.env.DB, c.get('workspaceId')!, c.get('user'), request));
+  } catch (error) {
+    if (!(error instanceof LibraryMoveError)) throw error;
+    if (error.code === 'notFound') return c.json({ error: t('errors.notFound') }, 404);
+    if (error.code === 'forbidden') return c.json({ error: t('errors.forbidden') }, 403);
+    if (error.code === 'databaseCapacity')
+      return c.json({ error: t('api.libraryMoveDatabaseCapacity'), code: error.code }, 409);
+    return c.json({ error: t('api.libraryMoveDatabaseChanged'), code: 'databaseChanged' }, 409);
+  }
 });
 
 

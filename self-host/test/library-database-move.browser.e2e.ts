@@ -416,13 +416,48 @@ try {
   const relationshipPlacement = { viewId: groupedLinkId, linked: true, position: 'before', rowId: 'original-active',
     group: { propertyId: relation.id, key: relationshipGroupKey } };
   assert.deepEqual(relationshipMove.request().postDataJSON().placement, relationshipPlacement);
-  const relationshipRow = ((await relationshipMove.json()) as LibraryMoveResult).rows?.[0];
+  const relationshipResult = await relationshipMove.json() as LibraryMoveResult;
+  const relationshipRow = relationshipResult.rows?.[0];
   assert.equal(relationshipRow?.pageId, relationDocument.id);
   assert.ok(relationshipRow);
-  await page.reload();
   await relationshipGroup.locator(`tr[data-row-id="${relationshipRow.rowId}"]`).waitFor();
   assert.deepEqual(await relationshipGroup.locator('tr[data-row-id]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-row-id'))),
     [relationshipRow.rowId, 'original-active']);
+  assert.deepEqual((await request<DbData>(groupedApi)).rows.find(({ id }) => id === relationshipRow.rowId)?.cells[relation.id], [relatedRowId]);
+  stage = 'undoing and redoing the linked relation-grouped import with the database keyboard history';
+  const receipt = relationshipResult.rowImportHistory;
+  assert.ok(receipt);
+  const undoImport = async (direction: 'undo' | 'redo') => {
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === '/api/library/move/row-import-history'
+        && entry.request().postDataJSON()?.direction === direction),
+      page.keyboard.press(direction === 'undo' ? 'ControlOrMeta+z' : 'ControlOrMeta+Shift+z'),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    const transition = await response.json() as LibraryMoveResult;
+    assert.deepEqual(transition.rowImportHistory, { id: receipt.id, version: direction === 'undo' ? 1 : 2 });
+  };
+  const relationSource = page.locator(`.sidebar .nav-row-link[href="/${relationDocument.id}"]`);
+  await relationSource.waitFor({ state: 'detached' });
+  await undoImport('undo');
+  await relationSource.waitFor();
+  await rowAt(relationshipRow.rowId).waitFor({ state: 'detached' });
+  assert.equal((await request<ContentPage>(pageApi(relationDocument.id))).parentId, null);
+  database.sqlite.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?').run(relationshipTarget.id, 'owner');
+  const staleRedo = await owner.request.post(`${origin}/api/library/move/row-import-history`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { id: receipt.id, version: 1, direction: 'redo', requestId: crypto.randomUUID() },
+  });
+  assert.equal(staleRedo.status(), 409);
+  assert.equal((await request<ContentPage>(pageApi(relationDocument.id))).parentId, null);
+  await request(`${pageApi(relationshipTarget.id)}/sharing/people`, 'POST', { email: 'owner@example.test', permission: 'view' }, member);
+  await undoImport('redo');
+  await relationSource.waitFor({ state: 'detached' });
+  await page.reload();
+  await relationshipGroup.locator(`tr[data-row-id="${relationshipRow.rowId}"]`).waitFor();
+  assert.deepEqual(await relationshipGroup.locator('tr[data-row-id]').evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute('data-row-id'))), [relationshipRow.rowId, 'original-active']);
+  assert.equal((await request<ContentPage>(pageApi(relationDocument.id))).parentId, groupedTarget.id);
   const relationshipData = await request<DbData>(groupedApi);
   assert.deepEqual(relationshipData.rows.find(({ id }) => id === relationshipRow.rowId)?.cells[relation.id], [relatedRowId]);
   assert.equal((await request<DbData>(relationshipApi, 'GET', undefined, member)).revision, targetBeforeRelation.revision);

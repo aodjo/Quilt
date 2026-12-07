@@ -933,3 +933,85 @@ test('redo declines new sub-items, new source cells and affected permissions bef
     assert.equal(f.db.sqlite.prepare('SELECT snapshot_json FROM database_row_move_redo WHERE id=?').get(redoId)?.snapshot_json, '{}');
   } finally { await f.close(); }
 });
+
+test('database-row import history restores the original sidebar position and isolates stale, foreign and replayed writes', async () => {
+  const f = await fixture();
+  try {
+    const folder = await f.page('Folder');
+    await f.page('Before', { parentId: folder.id });
+    const original = await f.page('Original', { parentId: folder.id });
+    await f.page('After', { parentId: folder.id });
+    const nested = await f.page('Child', { parentId: original.id });
+    const database = await f.page('Target', { type: 'database', scope: 'team', teamId: f.team.teamId });
+    const databaseApi = `/api/database/${database.id}`;
+    const oldRow = await f.addRow(database.id, 'Existing row');
+    await f.json<DbData>('owner', `${databaseApi}/mutate`, 'POST', {
+      type: 'property.add', property: { id: 'reference-number', name: 'Reference number', type: 'unique_id' },
+    }, f.workspace.id);
+    const originalDb = await f.json<DbData>('owner', databaseApi);
+    const move = await f.json<LibraryMoveResult>('owner', '/api/library/move', 'POST', {
+      ids: [original.id], destination: { kind: 'database', databaseId: database.id },
+      placement: { viewId: originalDb.views[0]?.id, position: 'before', rowId: oldRow },
+    }, f.workspace.id);
+    const receipt = move.rowImportHistory;
+    const moved = move.rows?.[0];
+    assert.ok(receipt && moved);
+    assert.equal(receipt.version, 0);
+    assert.equal((await f.read(nested.id)).scope, 'team');
+
+    await f.json('owner', `/api/pages/${original.id}/content`, 'PUT', { content: '# Edits to the original body' });
+    await f.json('owner', `${databaseApi}/mutate`, 'POST', { type: 'row.update', id: oldRow, cells: { title: 'Unrelated edit' } }, f.workspace.id);
+    const historyApi = '/api/library/move/row-import-history';
+    const undo = { ...receipt, direction: 'undo', requestId: 'undo-original' };
+    assert.equal((await f.request('member', historyApi, 'POST', undo, f.workspace.id)).status, 404);
+    assert.equal((await f.request('owner', historyApi, 'POST', undo, f.alternate.id)).status, 404);
+
+    const references = await f.page('Reference database', { type: 'database' });
+    const referenceRow = await f.addRow(references.id, 'Referring row');
+    const referenceMutation = `/api/database/${references.id}/mutate`;
+    await f.json<DbData>('owner', referenceMutation, 'POST', {
+      type: 'property.add', property: { id: 'ref', name: 'Link', type: 'relation', relation: { databaseId: database.id } },
+    }, f.workspace.id);
+    const setReference = (values: string[]) => f.json<DbData>('owner', referenceMutation, 'POST', {
+      type: 'row.update', id: referenceRow, cells: { ref: values },
+    }, f.workspace.id);
+    await setReference([moved.rowId]);
+    assert.equal((await f.request('owner', historyApi, 'POST', undo, f.workspace.id)).status, 409);
+    assert.equal((await f.read(original.id)).parentId, database.id);
+    await setReference([]);
+
+    const replies = await Promise.all([
+      f.request('owner', historyApi, 'POST', undo, f.workspace.id),
+      f.request('owner', historyApi, 'POST', { ...undo, requestId: 'concurrent-undo' }, f.workspace.id),
+    ]);
+    assert.deepEqual(replies.map(({ status }) => status).sort(), [200, 409]);
+    const succeeded = replies[0]?.ok ? undo : { ...undo, requestId: 'concurrent-undo' };
+    const applied = await replies.find(({ ok }) => ok)!.json() as LibraryMoveResult;
+    assert.deepEqual(await f.json('owner', historyApi, 'POST', succeeded, f.workspace.id), applied);
+    assert.deepEqual(applied.rowImportHistory, { id: receipt.id, version: 1 });
+    const restored = await f.read(original.id);
+    assert.deepEqual([restored.id, restored.parentId, restored.order, restored.scope, restored.content],
+      [original.id, folder.id, original.order, 'personal', '# Edits to the original body']);
+    assert.deepEqual([(await f.read(nested.id)).parentId, (await f.read(nested.id)).scope], [original.id, 'personal']);
+    const undone = await f.json<DbData>('owner', databaseApi);
+    assert.deepEqual(undone.rows.map(({ id, cells }) => [id, cells.title]), [[oldRow, 'Unrelated edit']]);
+    assert.deepEqual(undone.views[0]?.rowOrder, originalDb.views[0]?.rowOrder);
+
+    const redo = { ...applied.rowImportHistory, direction: 'redo', requestId: 'redo-original' };
+    const redone = await f.json<LibraryMoveResult>('owner', historyApi, 'POST', redo, f.workspace.id);
+    assert.deepEqual(redone.rows, [moved]);
+    assert.equal((await f.read(original.id)).parentId, database.id);
+    const recreated = await f.json<DbData>('owner', databaseApi);
+    assert.deepEqual(recreated.views[0]?.rowOrder, [moved.rowId, oldRow]);
+    assert.equal(recreated.rows.find(({ id }) => id === oldRow)?.cells.title, 'Unrelated edit');
+    assert.equal(recreated.rows.find(({ id }) => id === moved.rowId)?.uniqueNumber, 2);
+    assert.equal((await f.request('owner', historyApi, 'POST', succeeded, f.workspace.id)).status, 409);
+
+    await f.addGrant(original.id, 'guest');
+    assert.equal((await f.request('owner', historyApi, 'POST', {
+      ...redone.rowImportHistory, direction: 'undo', requestId: 'drifted-undo',
+    }, f.workspace.id)).status, 409);
+    assert.equal((await f.read(original.id)).parentId, database.id);
+    assert.equal((await f.json<DbData>('owner', databaseApi)).revision, recreated.revision);
+  } finally { await f.close(); }
+});

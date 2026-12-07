@@ -21,6 +21,10 @@ export function useSidebarDocumentImport(databaseId: string | undefined, viewId:
   const { t } = useI18n();
   const history = useDatabaseActionHistory();
   const historyScope = useDatabaseHistoryScope();
+  const refreshPlacement = (workspaceId: string, sourceId: string) => {
+    notifyDatabaseRowPlacement(workspaceId, [sourceId]);
+    void refreshPages().catch(() => undefined);
+  };
   const inFlight = useRef(false);
   const scope = `${workspace?.id}:${databaseId}:${viewId}`;
   const [failure, setFailure] = useState<{ scope: string; message: string }>();
@@ -59,14 +63,31 @@ export function useSidebarDocumentImport(databaseId: string | undefined, viewId:
                 { undoId, direction, expectedVersion: version, requestId: pending.requestId });
               version = transition.version;
               pending = undefined;
-              if (api.getWorkspaceId() !== workspace.id) return;
-              notifyDatabaseRowPlacement(workspace.id, [databaseId]);
-              void refreshPages().catch(() => undefined);
+              if (api.getWorkspaceId() === workspace.id) refreshPlacement(workspace.id, databaseId);
+            },
+          });
+        } else if (result.rowImportHistory) {
+          const imported = result.rowImportHistory;
+          let version = imported.version;
+          let requestId: string | undefined;
+          history.record(historyScope, {
+            id: `row-import:${imported.id}`,
+            canApply: () => api.getWorkspaceId() === workspace.id,
+            apply: async (direction) => {
+              requestId ??= crypto.randomUUID();
+              const response = await api.applyLibraryRowImportHistory(workspace.id, {
+                id: imported.id, version, requestId, direction,
+              });
+              const receipt = response.rowImportHistory;
+              if (receipt?.id !== imported.id || receipt.version !== version + 1)
+                throw new Error(t('page.actions.moveFailed'));
+              version = receipt.version;
+              requestId = undefined;
+              if (api.getWorkspaceId() === workspace.id) refreshPlacement(workspace.id, databaseId);
             },
           });
         }
-        notifyDatabaseRowPlacement(workspace.id, [databaseId]);
-        void refreshPages().catch(() => undefined);
+        refreshPlacement(workspace.id, databaseId);
         return result;
       } catch (error) {
         setFailure({ scope, message: error instanceof Error ? error.message : t('page.actions.moveFailed') });

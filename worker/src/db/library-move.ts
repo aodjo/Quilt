@@ -5,6 +5,7 @@ import {
   type LibraryMoveRequest,
   type LibraryMoveResult,
   type LibraryMovedRow,
+  type LibraryRowImportHistoryRequest,
 } from '../lib/library-move-types';
 import { normalizeDatabase, structureLockedFor } from '../lib/database';
 import { getGroupProperty } from '../lib/database-grouping';
@@ -23,6 +24,10 @@ import {
 import { databaseGroupingPeople, unavailableDatabasePeople } from './database-people';
 import { recordPersonAssignments } from './inbox';
 import { recordLibraryNestedMove } from './library-nested-move-history';
+import {
+  createRowImportSnapshot, restoreRowImport, rowImportImpactBindings, rowImportImpactSql, storeRowImportHistory,
+  type RowImportSnapshot, type StoredRowImport,
+} from './library-row-import-history';
 
 type MoveFault = 'forbidden' | 'notFound' | 'destinationUnavailable' | 'invalidTree' | 'protected' | 'ownership' | 'databaseChanged' | 'databaseCapacity';
 interface MovePlan { fault: MoveFault | null; movedIds: string }
@@ -79,6 +84,15 @@ export function parseLibraryMove(value: unknown): LibraryMoveRequest | null {
   if (destination.kind === 'database' && isId(destination.databaseId))
     return { ids: uniqueIds, destination: { kind: 'database', databaseId: destination.databaseId } };
   return null;
+}
+
+export function parseLibraryRowImportHistory(value: unknown): LibraryRowImportHistoryRequest | null {
+  if (!isObject(value)) return null;
+  const { id, direction, requestId, version } = value;
+  if (!isId(id) || !isId(requestId) || (direction !== 'undo' && direction !== 'redo') ||
+      typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0 || version >= Number.MAX_SAFE_INTEGER)
+    return null;
+  return { id, requestId, direction, version };
 }
 
 export class LibraryMoveError extends Error {
@@ -345,7 +359,9 @@ interface DatabaseMoveSeed {
   createdAt: number;
   updatedAt: number;
   parentId: string | null;
-  scope: string;
+  scope: 'personal' | 'team';
+  sortOrder: number;
+  parentCreatedAt: number | null;
   teamId: string | null;
   ownerId: string | null;
   creatorId: string | null;
@@ -367,9 +383,11 @@ const databaseMoveQuery = `${moveQuery},
         FROM destination JOIN pages_meta page ON page.id=destination.parent_id) AS target,
       (SELECT json_group_array(json_object(
         'id',source.id,'title',source.title,'createdAt',source.created_at,'updatedAt',source.updated_at,
-        'parentId',source.parent_id,'scope',source.scope,'teamId',source.team_id,'ownerId',source.owner_id,'creatorId',creator.user_id))
+        'parentId',source.parent_id,'scope',source.scope,'teamId',source.team_id,'ownerId',source.owner_id,'creatorId',creator.user_id,
+        'sortOrder',source.sort_order,'parentCreatedAt',parent.created_at))
         FROM (SELECT * FROM roots ORDER BY position) source
-        LEFT JOIN page_creators creator ON creator.page_id=source.id AND creator.page_created_at=source.created_at) AS roots,
+        LEFT JOIN page_creators creator ON creator.page_id=source.id AND creator.page_created_at=source.created_at
+        LEFT JOIN pages_meta parent ON parent.id=source.parent_id) AS roots,
       (SELECT json_group_array(json_array(id,created_at)) FROM (SELECT id,created_at FROM selected ORDER BY position)) AS selectedGenerations,
       (SELECT COUNT(*) FROM updates) AS updates
     FROM decision
@@ -417,7 +435,7 @@ async function moveIntoDatabase(
     if (!plan || plan.fault) throw new LibraryMoveError(plan?.fault ?? 'invalidTree');
     if (!plan.target || !plan.raw) throw new LibraryMoveError('databaseChanged');
     const { title, ...placement } = JSON.parse(plan.target) as {
-      generation: number; title: string; scope: string; teamId: string | null; ownerId: string | null; parentId: string | null;
+      generation: number; title: string; scope: 'team' | 'personal'; teamId: string | null; ownerId: string | null; parentId: string | null;
     };
     const placementKey = JSON.stringify(placement);
     originalPlacement ??= placementKey;
@@ -442,6 +460,9 @@ async function moveIntoDatabase(
     let linkedOrderWrite: D1PreparedStatement | undefined;
     const groupGuards: { sql: string; values: (string | null)[] }[] = [];
     let assignmentWrite: D1PreparedStatement | undefined;
+    let historyWrite: D1PreparedStatement | undefined;
+    let rowImportHistory: LibraryMoveResult['rowImportHistory'];
+    let viewPlacement: { before: DbView; after: DbView; linkedHost?: RowImportSnapshot['linkedHost'] } | undefined;
     const token = crypto.randomUUID();
     const committed = [databaseId, token];
     if (gesture) {
@@ -459,7 +480,7 @@ async function moveIntoDatabase(
           available.set(property.id, await readLibraryDatabaseRelationMembers(db, actorId, workspaceId, property.relation.databaseId));
       }
       const positioned = view && planLibraryDatabasePlacement(data, appended, gesture, view, stamp, available);
-      if (!positioned) throw new LibraryMoveError('databaseChanged');
+      if (!view || !positioned) throw new LibraryMoveError('databaseChanged');
       rows = positioned.rows;
       const assignees = positioned.groups.flatMap(({ assignee }) => assignee ?? []);
       if (assignees.length) {
@@ -484,6 +505,8 @@ async function moveIntoDatabase(
           });
         }
       }
+      viewPlacement = { before: view, after: positioned.view, linkedHost: linked &&
+        { id: linked.pageId, createdAt: linked.createdAt } };
       if (linked) {
         originalLinkedView ??= linked.viewJson;
         if (linked.viewJson !== originalLinkedView) throw new LibraryMoveError('databaseChanged');
@@ -496,14 +519,22 @@ async function moveIntoDatabase(
       }
     }
     const movedIds = appended.map(({ pageId }) => pageId!);
-    let serialized: string;
+    let next: DbData;
     try {
-      const next = normalizeDatabase({
-        ...data, title, revision: data.revision + 1, rows, views,
-      });
-      serialized = JSON.stringify({ ...next, _commit: token });
+      next = normalizeDatabase({ ...data, title, revision: data.revision + 1, rows, views });
     } catch {
       throw new LibraryMoveError('databaseCapacity');
+    }
+    const serialized = JSON.stringify({ ...next, _commit: token });
+    if (gesture && viewPlacement && appended.length === 1 && roots.length === 1) {
+      const { id, createdAt, parentId, scope, teamId, ownerId, sortOrder, parentCreatedAt } = roots[0]!;
+      const origin = { id, createdAt, parentId, scope, teamId, ownerId, sortOrder, parentCreatedAt };
+      const snapshot = await createRowImportSnapshot(origin, {
+        id: databaseId, createdAt: placement.generation, parentId: placement.parentId,
+        scope: placement.scope, teamId: placement.teamId, ownerId: placement.ownerId,
+      }, gesture, data, next.rows, appended[0]!.id, viewPlacement.before, viewPlacement.after, viewPlacement.linkedHost);
+      rowImportHistory = { id: crypto.randomUUID(), version: 0 };
+      historyWrite = storeRowImportHistory(db, rowImportHistory.id, workspaceId, actorId, snapshot, token);
     }
     if (new TextEncoder().encode(serialized).byteLength > 4 * 1024 * 1024)
       throw new LibraryMoveError('databaseCapacity');
@@ -528,6 +559,7 @@ async function moveIntoDatabase(
         db.prepare(`SELECT CASE WHEN NOT (${didCommit}) OR changes()=? THEN 1 ELSE json('library_database_move_conflict') END`)
           .bind(...committed, plan.updates),
         ...(assignmentWrite ? [assignmentWrite] : []),
+        ...(historyWrite ? [historyWrite] : []),
         db.prepare(`UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND ${didCommit}`)
           .bind(stamp, databaseId, ...committed),
         recordPageEditor(db, databaseId, actorId, stamp, true),
@@ -545,7 +577,7 @@ async function moveIntoDatabase(
           SELECT filename FROM page_history WHERE page_id=? ORDER BY created_at DESC,filename DESC LIMIT 20)`)
           .bind(databaseId, ...committed, databaseId),
       ]);
-      if (write?.results[0]?.page_id === databaseId) return { movedIds, rows: placements };
+      if (write?.results[0]?.page_id === databaseId) return { movedIds, rows: placements, ...(rowImportHistory && { rowImportHistory }) };
     } catch (error) {
       if (!String(error).includes('malformed JSON')) throw error;
     }
@@ -579,4 +611,147 @@ export async function moveLibraryPages(
   const move = result?.results[0];
   if (!move || move.fault) throw new LibraryMoveError(move?.fault ?? 'invalidTree');
   return { movedIds: JSON.parse(move.movedIds) as string[], ...(undoId && receipt?.results[0]?.id === undoId && { undoId }) };
+}
+
+const rowImportConflict = () => new LibraryMoveError('databaseChanged');
+
+export async function applyLibraryRowImportHistory(
+  db: D1Database,
+  workspaceId: string,
+  user: Pick<User, 'id' | 'name' | 'username'>,
+  request: LibraryRowImportHistoryRequest,
+): Promise<LibraryMoveResult> {
+  const { actorId, authorName } = workspaceActivityActor(user);
+  const { id, version, direction, requestId } = request;
+  const undo = direction === 'undo';
+  if ((version % 2 === 0) !== undo) throw rowImportConflict();
+  const stored = await db.prepare(`SELECT receipt.database_id AS databaseId,receipt.version,
+      receipt.last_request_id AS requestId, receipt.snapshot_json AS snapshot,content.content AS raw
+    FROM library_row_import_history receipt
+    JOIN workspace_members member ON member.workspace_id=receipt.workspace_id AND member.user_id=receipt.actor_id
+    JOIN page_content content ON content.page_id=receipt.database_id AND content.type='database'
+    WHERE receipt.id=? AND receipt.workspace_id=? AND receipt.actor_id=?`)
+    .bind(id, workspaceId, actorId).first<StoredRowImport>();
+  if (!stored) throw new LibraryMoveError('notFound');
+  const snapshot = JSON.parse(stored.snapshot) as RowImportSnapshot;
+  const { origin, destination, gesture, row, linkedHost } = snapshot;
+  const databaseId = stored.databaseId;
+  const result = { movedIds: [origin.id], ...(!undo && { rows: [{ pageId: origin.id, rowId: row.id }] }),
+    rowImportHistory: { id, version: version + 1 } };
+  if (stored.version === version + 1 && stored.requestId === requestId) return result;
+  if (stored.version !== version || stored.requestId === requestId) throw rowImportConflict();
+
+  const stamp = Date.now();
+  const items = JSON.stringify([{ id: origin.id, activityId: crypto.randomUUID().replaceAll('-', '') }]);
+  const kind = !undo ? 'database' : origin.parentId ? 'page' : origin.scope === 'team' ? 'teamspace' : 'private';
+  const targetId = !undo ? databaseId : origin.parentId ?? origin.teamId;
+  const parameters: MoveParameters = [actorId, workspaceId, kind, targetId, items, stamp, authorName, undo ? databaseId : null];
+  const target = await readLibraryDestination(db, parameters);
+  if (!target || (Object.keys(destination) as Array<keyof LibraryDestinationPlacement>).some((key) => !undo && target[key] !== destination[key]) ||
+      (undo && (target.id !== origin.parentId || target.scope !== origin.scope || target.teamId !== origin.teamId ||
+        target.createdAt !== origin.parentCreatedAt))) throw rowImportConflict();
+
+  const data = normalizeDatabase(JSON.parse(stored.raw));
+  const linked = linkedHost ?
+    await readLibraryDatabaseLinkedPlacement(db, actorId, workspaceId, databaseId, gesture.viewId) : undefined;
+  if (linkedHost && (!linked || linked.pageId !== linkedHost.id || linked.createdAt !== linkedHost.createdAt)) throw rowImportConflict();
+  if (!linked && structureLockedFor(data, actorId)) throw new LibraryMoveError('forbidden');
+  const view = linked ? JSON.parse(linked.viewJson) as DbView : data.views.find((candidate) => candidate.id === gesture.viewId);
+  const page = await db.prepare('SELECT title FROM pages_meta WHERE id=? AND workspace_id=? AND created_at=?')
+    .bind(origin.id, workspaceId, origin.createdAt).first<{ title: string }>();
+  const next = view && page && await restoreRowImport(data, view, snapshot, undo, page.title, stamp, actorId);
+  if (!next || !page || (undo && data.views.some((candidate) =>
+    (linked || candidate.id !== gesture.viewId) && candidate.rowOrder?.includes(row.id)))) throw rowImportConflict();
+  const views = linked ? data.views : data.views.map((candidate) => candidate.id === gesture.viewId ? next.view : candidate);
+  const token = crypto.randomUUID();
+  const committed = [databaseId, token];
+  const json = JSON.stringify({ ...normalizeDatabase({ ...data, revision: data.revision + 1, views, rows: next.rows }), _commit: token });
+  if (new TextEncoder().encode(json).byteLength > 4 * 1024 * 1024) throw new LibraryMoveError('databaseCapacity');
+
+  const linkedGuard = linked ? libraryDatabaseLinkedPlacementGuard(actorId, workspaceId, databaseId, gesture.viewId, linked) :
+    { sql: '', values: [] };
+  const relationGuards = undo ? [] : data.schema.properties.flatMap(({ id, relation }) => {
+    const values = row.cells[id];
+    return relation && Array.isArray(values) ? values.flatMap((value) => typeof value === 'string' ?
+      [libraryDatabaseRelationGuard(actorId, workspaceId, relation.databaseId, value)] : []) : [];
+  });
+  const people = undo ? [] : data.schema.properties.flatMap(({ id, type }) => {
+    const values = row.cells[id];
+    return type === 'person' && Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
+  });
+  const peopleGuard = people.length ? unavailableDatabasePeople({ id: databaseId, workspaceId, ownerId: destination.ownerId }, people) : null;
+  const current = undo ? { parentId: databaseId, scope: destination.scope, teamId: destination.teamId } : origin;
+  // The receipt, original page placement and source permissions must still agree inside the write transaction.
+  const save = db.prepare(`WITH RECURSIVE ${rowImportImpactSql},request(actor_id) AS (VALUES (?))
+    UPDATE page_content SET content=?,updated_at=MAX(updated_at,?)
+    WHERE page_id=? AND type='database' AND content=?
+      AND EXISTS(SELECT 1 FROM library_row_import_history receipt
+        JOIN pages_meta source ON source.id=receipt.database_id
+        JOIN pages_meta page ON page.id=receipt.page_id CROSS JOIN request
+        WHERE receipt.id=? AND receipt.version=? AND receipt.actor_id=request.actor_id AND receipt.workspace_id=?
+          AND receipt.impact_json=(SELECT signature FROM undo_impact)
+          AND source.type='database' AND source.created_at=? AND source.workspace_id=receipt.workspace_id
+          AND NULLIF(source.wrapped_key,'') IS NULL AND NOT ${pageArchiveExistsSql('source.id')}
+          AND NOT ${retiredPrimarySourceSql('source.id', 'source.created_at')} AND ${actorRank('source.id')}>=3
+          AND page.type='doc' AND page.created_at=? AND page.workspace_id=receipt.workspace_id
+          AND page.parent_id IS ? AND page.scope IS ? AND page.team_id IS ? AND page.owner_id IS ?
+          AND page.title=? AND (? OR page.sort_order=?))
+      ${linkedGuard.sql}
+      ${relationGuards.map(({ sql }) => sql).join(' ')}
+      ${peopleGuard ? `AND NOT EXISTS(${peopleGuard.sql})` : ''}
+      ${undo ? `AND NOT EXISTS(SELECT 1 FROM linked_database_views other,json_each(other.view_json,'$.rowOrder') ordered
+        WHERE other.source_id=? AND other.id IS NOT ? AND ordered.value=?)
+      AND NOT EXISTS(SELECT 1 FROM pages_meta other
+        JOIN page_content other_body ON other_body.page_id=other.id AND other_body.type='database'
+        JOIN json_each(CASE WHEN json_valid(other_body.content) THEN other_body.content ELSE '{}' END,'$.schema.properties') property
+        JOIN json_each(CASE WHEN json_valid(other_body.content) THEN other_body.content ELSE '{}' END,'$.rows') related_row
+        JOIN json_each(related_row.value,'$.cells') cell ON cell.key=property.value ->> '$.id' AND cell.type='array'
+        JOIN json_each(CASE WHEN cell.type='array' THEN cell.value ELSE '[]' END) related
+        WHERE other.workspace_id=? AND other.type='database' AND other.id<>?
+          AND property.value ->> '$.type'='relation' AND property.value ->> '$.relation.databaseId'=?
+          AND related.value=?)` : ''}
+    RETURNING page_id`)
+    .bind(...rowImportImpactBindings(workspaceId, snapshot), actorId, json, stamp, databaseId, stored.raw,
+      id, version, workspaceId, destination.createdAt, origin.createdAt, current.parentId, current.scope, current.teamId,
+      origin.ownerId, page.title, Number(undo), origin.sortOrder, ...linkedGuard.values,
+      ...relationGuards.flatMap(({ values }) => values), ...(peopleGuard?.values ?? []),
+      ...(undo ? [databaseId, linked ? gesture.viewId : null, row.id, workspaceId, databaseId, databaseId, row.id] : []));
+  const commit = { databaseId, token };
+  try {
+    const [saved] = await db.batch<{ page_id: string }>([
+      save,
+      rowPlacementGuard(db, parameters, commit, target, [origin]),
+      ...(linked ? [
+        db.prepare(`UPDATE linked_database_views SET view_json=?
+          WHERE id=? AND source_id=? AND page_id=? AND view_json=? AND ${didCommit}`)
+          .bind(JSON.stringify(next.view), gesture.viewId, databaseId, linked.pageId, linked.viewJson, ...committed),
+        db.prepare(`SELECT CASE WHEN NOT (${didCommit}) OR changes()=1 THEN 1 ELSE json('row_import_linked_conflict') END`)
+          .bind(...committed),
+      ] : []),
+      ...moveStatements(db, parameters, commit),
+      db.prepare(`SELECT CASE WHEN NOT (${didCommit}) OR EXISTS(
+        SELECT 1 FROM pages_meta WHERE id=? AND created_at=? AND workspace_id=? AND parent_id IS ? AND scope IS ? AND team_id IS ?
+      ) THEN 1 ELSE json('row_import_page_conflict') END`)
+        .bind(...committed, origin.id, origin.createdAt, workspaceId, target.id, target.scope, target.teamId),
+      ...(undo ? [db.prepare(`UPDATE pages_meta SET sort_order=? WHERE id=? AND created_at=? AND ${didCommit}`)
+        .bind(origin.sortOrder, origin.id, origin.createdAt, ...committed)] : []),
+      db.prepare(`WITH RECURSIVE ${rowImportImpactSql}
+        UPDATE library_row_import_history SET version=version+1,last_request_id=?,impact_json=(SELECT signature FROM undo_impact)
+        WHERE id=? AND version=? AND ${didCommit}`)
+        .bind(...rowImportImpactBindings(workspaceId, snapshot), requestId, id, version, ...committed),
+      db.prepare(`SELECT CASE WHEN NOT (${didCommit}) OR changes()=1 THEN 1 ELSE json('row_import_history_conflict') END`)
+        .bind(...committed),
+      recordWorkspaceActivity(db, { pageId: databaseId, kind: 'databaseEdited', actorId, authorName, createdAt: stamp, requireChange: true }),
+      db.prepare(`UPDATE pages_meta SET updated_at=MAX(updated_at,?) WHERE id=? AND ${didCommit}`)
+        .bind(stamp, databaseId, ...committed),
+      recordPageEditor(db, databaseId, actorId, stamp, true),
+    ]);
+    if (saved?.results[0]?.page_id === databaseId) return result;
+  } catch (error) {
+    if (!String(error).includes('malformed JSON')) throw error;
+  }
+  const replay = await db.prepare('SELECT version,last_request_id AS requestId FROM library_row_import_history WHERE id=?')
+    .bind(id).first<{ version: number; requestId: string }>();
+  if (replay?.version === version + 1 && replay.requestId === requestId) return result;
+  throw rowImportConflict();
 }
