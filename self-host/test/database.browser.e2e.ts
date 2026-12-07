@@ -3355,20 +3355,29 @@ try {
       workflowDropRequests.push(request.postDataJSON() as DbMutation);
   };
   statusPage.on('request', recordWorkflowDrop);
-  const movedWorkflowCard = await statusAction('row.update', () =>
-    workflowCard(categoryLabels[0], 'wf-move-row').dragTo(workflowColumn(categoryLabels[1])),
+  const workflowDestination = workflowColumn(categoryLabels[1]);
+  const workflowTarget = workflowCard(categoryLabels[1], 'wf-review-row');
+  const destinationBounds = await workflowDestination.boundingBox();
+  const targetBounds = await workflowTarget.boundingBox();
+  assert.ok(destinationBounds && targetBounds);
+  const movedWorkflowCard = await statusAction('view.row.boardMove', () =>
+    workflowCard(categoryLabels[0], 'wf-move-row').dragTo(workflowDestination, {
+      targetPosition: { x: 50, y: targetBounds.y - destinationBounds.y - 4 },
+    }),
   );
-  const workflowDrop = {
-    type: 'row.update', id: 'wf-move-row', cells: { workflowStatus: reviewStatus.id },
-  };
-  assert.deepEqual(trackedRowUpdate(movedWorkflowCard.action), workflowDrop);
+  assert.equal(movedWorkflowCard.action.type, 'view.row.boardMove');
+  const { expectedRevision: statusBoardRevision, historyId: statusBoardHistory, ...workflowDrop } = movedWorkflowCard.action;
+  assert.equal(typeof statusBoardRevision, 'number');
+  assert.equal(typeof statusBoardHistory, 'string');
+  assert.deepEqual(workflowDrop, { type: 'view.row.boardMove', id: statusBoardId,
+    rowId: 'wf-move-row', beforeId: 'wf-review-row', cells: { workflowStatus: reviewStatus.id } });
   assert.equal(
     movedWorkflowCard.data.rows.find(({ id }) => id === 'wf-move-row')?.cells.workflowStatus,
     reviewStatus.id,
   );
   await workflowCard(categoryLabels[1], 'wf-move-row').waitFor();
   statusPage.off('request', recordWorkflowDrop);
-  assert.deepEqual(workflowDropRequests.map(trackedRowUpdate), [workflowDrop]);
+  assert.deepEqual(workflowDropRequests, [movedWorkflowCard.action]);
 
   await saveBoardStatusMode('exact');
   await workflowCard(reviewStatusName, 'wf-move-row').waitFor();
