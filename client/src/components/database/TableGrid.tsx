@@ -389,11 +389,11 @@ export function TableGrid({
   const grouped = !!groupProperty;
   const transferView = sidebarDocumentTarget?.rowTransferView;
   const hasTransferFilters = !!(view.filters.length || transferView?.saved.filters.length);
-  const canTransferIntoTitleFilter = transferView && !transferView.hasLocalChanges &&
-    !view.sorts.length && !!databaseRowTransferTitleFilter(data, transferView.saved);
+  const transferTitleContains = transferView && !transferView.hasLocalChanges && !view.sorts.length
+    ? databaseRowTransferTitleFilter(data, transferView.saved) : undefined;
   const transferTarget = !readOnly && databaseId && sidebarDocumentTarget &&
     !view.groupBy && !view.subGroupBy && view.subItemsFilter !== 'children' &&
-    (!hasTransferFilters || canTransferIntoTitleFilter) && !view.chartSlices?.length && !quickSearchActive
+    (!hasTransferFilters || transferTitleContains) && !view.chartSlices?.length && !quickSearchActive
     ? { databaseId, ...sidebarDocumentTarget } : undefined;
   const canInsertSidebarPage = !groupProperty || canImportIntoDatabaseGroup(groupProperty);
   const sidebarImport = useSidebarDocumentImport(databaseId, view.id, readOnly ? undefined : sidebarDocumentTarget);
@@ -652,7 +652,10 @@ export function TableGrid({
       const placement = transferIntoEmpty
         ? { position: 'last' } as const
         : position?.edge && !position.target.row.parentRowId
-          ? { position: position.edge, rowId: position.target.row.id }
+          ? {
+              position: position.edge, rowId: position.target.row.id,
+              ...(transferTitleContains && { titleContains: transferTitleContains }),
+            }
           : undefined;
       if (!transferTarget || !placement) {
         if (rowDrop?.kind === 'transfer') setRowDrop(undefined);
