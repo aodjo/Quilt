@@ -1476,6 +1476,7 @@
   "dbx.timeline.previous": "이전 기간",
   "dbx.timeline.next": "다음 기간",
   "dbx.timeline.jump": "{title} 일정으로 이동",
+  "dbx.timeline.scheduleRow": "{title} 일정 추가",
   "dbx.timeline.resize.start": "{title} 시작 조정",
   "dbx.timeline.resize.end": "{title} 종료 조정",
   "dbx.openPagesIn": "행 페이지 열기 방식",

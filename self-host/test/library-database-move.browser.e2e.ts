@@ -940,6 +940,73 @@ try {
   await page.clock.setFixedTime(new Date(now));
   console.log('Verified timed bars move and resize by a quarter hour, preserve offset and seconds, and keep date-only keyboard resizing at one day.');
 
+  stage = 'scheduling existing undated timeline rows directly on chart tracks';
+  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00+09:00'));
+  await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
+  await saveTimelineScale(`${timelineApi}/mutate`, 'POST', 'day');
+  const todayTimelineButton = page.locator('.qdb-timeline-controls').getByRole('button', { name: '오늘', exact: true });
+  await todayTimelineButton.click();
+  const trackPoint = async (track: Locator, offset: number) => track.evaluate((element, delta) => {
+    const scroller = element.closest('.qdb-timeline-scroll')!;
+    const table = scroller.querySelector('.qdb-timeline-table');
+    const scroll = scroller.getBoundingClientRect();
+    const row = element.getBoundingClientRect();
+    return { x: scroll.left + scroller.clientLeft + (scroller.clientWidth + (table?.clientWidth ?? 0)) / 2 + delta,
+      y: row.top + row.height / 2 };
+  }, offset);
+  const clickTrack = timelineTrack(timelineAfter.rowId);
+  const clickPoint = await trackPoint(clickTrack, -20);
+  const clickPreview = clickTrack.locator('.qdb-timeline-schedule-preview');
+  await page.mouse.move(clickPoint.x, clickPoint.y);
+  await clickPreview.waitFor();
+  assert.equal(await clickTrack.evaluate((track) => getComputedStyle(track).cursor), 'crosshair');
+  await timelineTrigger(2).waitFor();
+  const [directSchedule] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${timelineApi}/mutate` &&
+      entry.request().postDataJSON()?.type === 'row.update'),
+    page.mouse.click(clickPoint.x, clickPoint.y),
+  ]);
+  assert.ok(directSchedule.ok(), await directSchedule.text());
+  const directSaved = await request<DbData>(timelineApi);
+  const directRow = directSaved.rows.find(({ id }) => id === timelineAfter.rowId);
+  assert.equal(directRow?.pageId, timelineTableAfterDoc.id);
+  assert.equal(directRow?.cells[timelineStart.id], '2026-12-07T11:30');
+  assert.equal(directRow?.cells[timelineEnd.id], '2026-12-07T14:30');
+  await clickTrack.locator('.qdb-timeline-bar').waitFor();
+  await timelineTrigger(1).waitFor();
+
+  await page.goto(timelineLinkUrl);
+  await saveTimelineScale(timelineLinkApi, 'PATCH', 'day');
+  await todayTimelineButton.click();
+  const dragTrack = timelineTrack(timelineBefore.rowId);
+  const dragPoint = await trackPoint(dragTrack, -32);
+  const dragPreview = dragTrack.locator('.qdb-timeline-schedule-preview');
+  await page.mouse.move(dragPoint.x, dragPoint.y);
+  await dragPreview.waitFor();
+  const initialPreview = await dragPreview.boundingBox();
+  assert.ok(initialPreview && initialPreview.width > 145 && initialPreview.width < 165);
+  await page.mouse.down();
+  await page.mouse.move(dragPoint.x + 220, dragPoint.y, { steps: 6 });
+  assert.deepEqual(await dragPreview.boundingBox(), initialPreview);
+  await timelineTrigger(1).waitFor();
+  const [dragSchedule] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${timelineApi}/mutate` &&
+      entry.request().postDataJSON()?.type === 'row.update'),
+    page.mouse.up(),
+  ]);
+  assert.ok(dragSchedule.ok(), await dragSchedule.text());
+  await dragTrack.locator('.qdb-timeline-bar').waitFor();
+  await timelineTrigger(1).waitFor({ state: 'hidden' });
+  const dragSaved = await request<DbData>(timelineApi);
+  assert.equal(dragSaved.rows.length, directSaved.rows.length);
+  const dragRow = dragSaved.rows.find(({ id }) => id === timelineBefore.rowId);
+  assert.equal(dragRow?.pageId, timelineTableBeforeDoc.id);
+  assert.equal(dragRow?.cells[timelineStart.id], '2026-12-07T11:15/2026-12-07T14:15');
+  await page.reload();
+  assert.equal(await dragTrack.locator('.qdb-timeline-bar').getAttribute('data-start'), '2026-12-07T11:15');
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified direct timeline scheduling previews, existing page identity, and a fixed range anchored to the press even when the pointer moves.');
+
   stage = 'dropping sidebar documents at grouped list row edges';
   const listDatabase = await makePage('목록에서 문서를 옮길 데이터베이스', { type: 'database' });
   const listApi = `/api/database/${listDatabase.id}`;

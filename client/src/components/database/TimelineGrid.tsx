@@ -37,6 +37,7 @@ import {
   type TimelineRow,
 } from './TimelineTable';
 import { TimelineDependencyEdges } from './TimelineDependencyEdges';
+import { TimelineTrack } from './TimelineTrack';
 import { DatabaseUnscheduledPicker } from './DatabaseUnscheduledPicker';
 import { useTimelineDependencies, type DependencyChange } from './useTimelineDependencies';
 import type { DatabaseRowDiscussions } from './rowDiscussions';
@@ -208,6 +209,8 @@ export function TimelineGrid({
     return () => document.removeEventListener('dragend', clear);
   }, [canReceiveDocument]);
   const [activePlacementId, setActivePlacementId] = useState<string>();
+  const [schedulingRows, setSchedulingRows] = useState<Set<string>>(() => new Set());
+  const [scheduleError, setScheduleError] = useState('');
   const [viewport, setViewport] = useState<{ left: number; right: number; width: number }>();
   const [draft, setDraft] = useState<{ placementId: string; start: string; end: string }>();
   const scroll = useRef<HTMLDivElement>(null);
@@ -594,17 +597,40 @@ export function TimelineGrid({
   const visibleEnd = viewport ? first + (viewport.right / axisWidth) * (last - first) : last;
   const heading = dateFormat.formatRange(new Date(visibleStart), new Date(visibleEnd - 1));
   const undated = startProperty ? summaryRows.filter((row) => !splitDatabaseDate(rowValue(data, row, startProperty))[0]) : [];
-  const scheduleRow = onScheduleRow && startProperty?.type === 'date' && (!endProperty || endProperty.type === 'date')
-    ? (row: DbRow) => {
-        const [, rangeEnd] = splitDatabaseDate(rowValue(data, row, startProperty));
+  const scheduleAt = onScheduleRow && startProperty?.type === 'date' && (!endProperty || endProperty.type === 'date')
+    ? async (row: DbRow, position: number) => {
+        const [start, rangeEnd] = splitDatabaseDate(rowValue(data, row, startProperty));
+        if (start || schedulingRows.has(row.id)) return;
         const [separateEnd] = splitDatabaseDate(endProperty && rowValue(data, row, endProperty));
-        const offset = (PICKER_START_OFFSET / axisWidth) * (last - first);
-        const position = Math.max(visibleStart, (visibleStart + visibleEnd) / 2 - offset);
         const range = initialScheduleRange(scale, position, first, last);
         const cells = dateCells(row, range, '', endProperty ? separateEnd : rangeEnd);
-        return cells ? onScheduleRow(row, cells) : Promise.resolve();
+        if (!cells) return;
+        setSchedulingRows((current) => new Set(current).add(row.id));
+        try {
+          await onScheduleRow(row, cells);
+        } finally {
+          setSchedulingRows((current) => {
+            const next = new Set(current);
+            next.delete(row.id);
+            return next;
+          });
+        }
       }
     : undefined;
+  const scheduleRow = scheduleAt
+    ? (row: DbRow) => {
+        const offset = (PICKER_START_OFFSET / axisWidth) * (last - first);
+        const position = Math.max(visibleStart, (visibleStart + visibleEnd) / 2 - offset);
+        return scheduleAt(row, position);
+      }
+    : undefined;
+  const trackScheduleStyle = (position: number) => {
+    const { start, end } = initialScheduleRange(scale, position, first, last);
+    const endDate = end || start;
+    const left = percentage(sourceCoordinate(start));
+    const right = percentage(sourceCoordinate(endDate) + (endDate.length === 10 ? DAY : 1));
+    return { left: `${left}%`, width: `${right - left}%` };
+  };
   const visiblePositions = lines.map((line) => {
     if (line.kind === 'group') return line;
     const position = positionById.get(line.row.id)!;
@@ -720,6 +746,7 @@ export function TimelineGrid({
       )}
       {dependency.error && <p className="qdb-dependency-status" role="alert">{dependency.error}</p>}
       {sidebarImport.error && <p className="qdb-error" role="alert">{sidebarImport.error}</p>}
+      {scheduleError && <p className="qdb-error" role="alert">{scheduleError}</p>}
       {!startProperty && <p className="qdb-empty">{t('dbx.chooseDateProperty')}</p>}
       {
         <div
@@ -917,7 +944,20 @@ export function TimelineGrid({
                     data-subitem-depth={outline?.entries.get(row.id)?.depth}
                     data-insert={rowDrop?.placementId === placementId ? rowDrop.side : undefined}
                   >
-                    <div className="qdb-timeline-track" data-document-drop={chartDocumentDrop === placementId || undefined}>
+                    <TimelineTrack documentDrop={chartDocumentDrop === placementId}
+                      schedule={!start && scheduleAt && !selectingDependency && !activePlacementId && !schedulingRows.has(row.id) ? {
+                        label: t('dbx.timeline.scheduleRow', { title }),
+                        first,
+                        last,
+                        center: (visibleStart + visibleEnd) / 2,
+                        preview: trackScheduleStyle,
+                        save: (time) => {
+                          setScheduleError('');
+                          void scheduleAt(row, time).catch((cause) => {
+                            setScheduleError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
+                          });
+                        },
+                      } : undefined}>
                       {!plotted ? (
                         <span
                           className="qdb-timeline-no-date"
@@ -1005,7 +1045,7 @@ export function TimelineGrid({
                           )}
                         </div>
                       )}
-                    </div>
+                    </TimelineTrack>
                   </div>
                 );
               })}
