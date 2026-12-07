@@ -2281,6 +2281,7 @@ try {
   const rollupCalendarSource = await makePage('달력의 롤업 날짜 원본', { type: 'database' });
   const rollupCalendarApi = `/api/database/${rollupCalendarSource.id}`;
   const rollupCalendarRowId = 'calendar-rollup-origin';
+  const lateRollupCalendarRowId = 'calendar-rollup-later-origin';
   await request(`${rollupCalendarApi}/mutate`, 'POST', {
     type: 'property.add', property: { id: 'rollup-origin-date', name: '연결된 날짜', type: 'date' },
   });
@@ -2288,10 +2289,13 @@ try {
     { id: 'rollup-origin-formula', name: '수식 날짜', type: 'formula', formula: 'dateStart(prop("연결된 날짜"))' },
     { id: 'rollup-origin-text', name: '날짜 모양 텍스트', type: 'formula', formula: 'formatDate(dateStart(prop("연결된 날짜")), "YYYY-MM-DD")' },
   ]) await request(`${rollupCalendarApi}/mutate`, 'POST', { type: 'property.add', property });
-  await request(`${rollupCalendarApi}/mutate`, 'POST', { type: 'row.add', row: {
-    id: rollupCalendarRowId, cells: { title: '원본 일정', 'rollup-origin-date': '2026-12-18/2026-12-20' },
-    createdAt: now, updatedAt: now,
-  } });
+  for (const [id, value] of [
+    [rollupCalendarRowId, '2026-12-03/2026-12-10'], [lateRollupCalendarRowId, '2026-12-17/2026-12-17'],
+  ]) {
+    await request(`${rollupCalendarApi}/mutate`, 'POST', { type: 'row.add', row: {
+      id, cells: { title: id, 'rollup-origin-date': value }, createdAt: now, updatedAt: now,
+    } });
+  }
   for (const property of [
     { id: formulaCalendarDateId, name: '기준 날짜', type: 'date' },
     { id: formulaCalendarPropertyId, name: '계산된 날짜', type: 'formula', formula: 'dateAdd(prop("기준 날짜"), 1, "days")' },
@@ -2317,7 +2321,7 @@ try {
   ]) {
     await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'row.add', row: {
       id, cells: { title, [formulaCalendarDateId]: date,
-        ...(id === formulaCalendarRowId && { 'formula-calendar-relation': [rollupCalendarRowId] }) },
+        ...(id === formulaCalendarRowId && { 'formula-calendar-relation': [rollupCalendarRowId, lateRollupCalendarRowId] }) },
       createdAt: now, updatedAt: now,
     } });
   }
@@ -2377,7 +2381,7 @@ try {
   const selectFormulaSource = async (id: string) => {
     const formulaLayout = await openCalendarLayout();
     const formulaSource = formulaLayout.getByRole('combobox', { name: '날짜 속성', exact: true });
-    for (const allowed of [formulaCalendarPropertyId, 'calendar-earliest', 'calendar-latest'])
+    for (const allowed of [formulaCalendarPropertyId, 'calendar-earliest', 'calendar-latest', rangeRollupId])
       assert.equal(await formulaSource.locator(`option[value="${allowed}"]`).count(), 1);
     for (const excluded of [formulaCalendarTextId, 'calendar-list'])
       assert.equal(await formulaSource.locator(`option[value="${excluded}"]`).count(), 0);
@@ -2394,8 +2398,28 @@ try {
     assert.equal(await target.locator('.qdb-calendar .qdb-day > header button, .qdb-calendar .qdb-unscheduled-picker').count(), 0);
     assert.equal(await target.locator('[data-calendar-span-row="excluded-formula-row"]').count(), 0);
   };
+  const assertRangeCalendar = async (target = page) => {
+    const spans = formulaSpan(target);
+    await spans.nth(2).waitFor();
+    assert.deepEqual(await spans.evaluateAll((cards) => cards.map((card) => [
+      card.getAttribute('data-calendar-span-start'), card.getAttribute('data-calendar-span-end'),
+      card.querySelector('time')?.textContent ?? null,
+    ])), [
+      ['2026-12-03', '2026-12-05', '오전 12:00'],
+      ['2026-12-06', '2026-12-12', null],
+      ['2026-12-13', '2026-12-17', null],
+    ]);
+    assert.equal(await spans.locator('[draggable="true"], .qdb-calendar-resize-handle').count(), 0);
+    assert.equal(await target.locator('.qdb-calendar .qdb-day > header button, .qdb-calendar .qdb-unscheduled-picker').count(), 0);
+  };
   await selectFormulaSource('calendar-earliest');
-  await assertFormulaCalendar(page, '2026-12-18');
+  await assertFormulaCalendar(page, '2026-12-03');
+  await selectFormulaSource('calendar-latest');
+  await assertFormulaCalendar(page, '2026-12-17');
+  await selectFormulaSource(rangeRollupId);
+  await assertRangeCalendar();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await assertRangeCalendar();
   await selectFormulaSource(formulaCalendarPropertyId);
   await assertFormulaCalendar();
   await page.reload();
@@ -2418,8 +2442,19 @@ try {
   await request(formulaLinkApi, 'PATCH', { viewRevision: formulaLink.viewRevision, view: { ...formulaView, id: formulaLinkId } });
   await page.goto(`${origin}/${linkHost.id}?view=${formulaLinkId}`);
   await assertFormulaCalendar();
-  assert.equal((await request<{ data: DbData }>(formulaLinkApi)).data.views[0]?.dateProperty, formulaCalendarPropertyId);
+  const linkedFormula = await request<{ data: DbData; viewRevision: string }>(formulaLinkApi);
+  assert.equal(linkedFormula.data.views[0]?.dateProperty, formulaCalendarPropertyId);
+  await request(formulaLinkApi, 'PATCH', { viewRevision: linkedFormula.viewRevision,
+    view: { ...linkedFormula.data.views[0], dateProperty: rangeRollupId } });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await assertRangeCalendar();
+  assert.equal((await request<DbData>(formulaCalendarApi)).views.find(({ id }) => id === formulaCalendarViewId)?.dateProperty, formulaCalendarPropertyId);
 
+  const publicRangeViewId = 'calendar-date-range-rollup';
+  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.add', view: {
+    ...formulaView, id: publicRangeViewId, name: '기간 롤업 달력', dateProperty: rangeRollupId,
+  } });
+  await request(`${pageApi(rollupCalendarSource.id)}/sharing`, 'PUT', { access: 'link', permission: 'view' });
   const { publication: { slug: formulaSlug } } = await request<{ publication: { slug: string } }>(
     `/api/hosting/pages/${formulaCalendar.id}/publication`, 'PUT', { title: '공개 계산 달력', content: '{}' },
   );
@@ -2428,9 +2463,11 @@ try {
   await publicFormulaPage.clock.setFixedTime(formulaCalendarClock);
   await publicFormulaPage.goto(`${origin}/s/${formulaSlug}?view=${formulaCalendarViewId}`);
   await assertFormulaCalendar(publicFormulaPage);
+  await publicFormulaPage.goto(`${origin}/s/${formulaSlug}?view=${publicRangeViewId}`);
+  await assertRangeCalendar(publicFormulaPage);
   await publicFormulaContext.close();
   await page.clock.setFixedTime(new Date(now));
-  console.log('Verified date formulas and scalar date rollups drive Calendar placement without write affordances, including linked and published formulas.');
+  console.log('Verified date formulas and rollups drive read-only Calendar placement, with a multiweek range in native, linked and published views.');
 
   stage = 'creating a calendar event from the date header action';
   await page.goto(nativeCalendarUrl);

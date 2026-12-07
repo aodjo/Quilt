@@ -720,6 +720,7 @@ export function DatabaseSurface({
     const goToPeriod = (direction: -1 | 1) => setCalendarAnchor((current) =>
       weekly ? shiftCalendarDays(current, direction * 7) : new Date(year, month + direction, 1));
     const computedDateSource = date?.type === 'formula' || date?.type === 'rollup';
+    const durationDateSource = date?.type === 'rollup' && date.rollup?.aggregation === 'date_range';
     const dated = rows.map((row) => {
       const [rawStart, end] = splitDatabaseDate(date ? rowValue(data, row, date) : null);
       let start = rawStart;
@@ -778,7 +779,8 @@ export function DatabaseSurface({
       const movable = canSchedule && typeof current === 'string' && !!current;
       const [startDate] = splitDatabaseDate(current);
       const hasTime = startDate.includes('T') && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startDate.slice(11, 16));
-      const instant = hasTime ? Date.parse(systemClock ? startDate : `${startDate.slice(0, 16)}:00Z`) : NaN;
+      const wallTime = hasTime ? `${startDate.slice(0, 16)}:00Z` : `${startDate}T00:00:00Z`;
+      const instant = hasTime || durationDateSource ? Date.parse(systemClock ? startDate : wallTime) : NaN;
       const eventTime = rangeStartsHere && Number.isFinite(instant) ? eventTimeFormat.format(instant) : undefined;
       const values = cardProperties.flatMap((property) => {
         const value = rowValue(data, row, property);
