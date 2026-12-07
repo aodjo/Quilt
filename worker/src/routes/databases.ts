@@ -4727,7 +4727,7 @@ databaseRouter.post('/:id/rows/move', async (c) => {
       case 'notFound': return c.json({ error: t('errors.notFound') }, 404);
       case 'destinationUnavailable': return c.json({ error: t('api.libraryMoveDestinationUnavailable'), code: error.code }, 404);
       case 'rowStructure': return c.json({ error: t('api.databaseRowMoveStructure'), code: error.code }, 409);
-      case 'reciprocalRelation': return c.json({ error: 'This move cannot synchronize the two-way relation', code: error.code }, 409);
+      case 'reciprocalRelation': return c.json({ error: t('api.databaseReciprocalMoveUnsupported'), code: error.code }, 409);
       case 'moveChanged': return c.json({ error: t('api.libraryMoveDatabaseChanged'), code: error.code }, 409);
       case 'databaseCapacity': return c.json({ error: t('api.libraryMoveDatabaseCapacity'), code: error.code }, 409);
       case 'propertyLoss': return c.json({ error: t('api.databaseRowMovePropertyLoss'), code: error.code,

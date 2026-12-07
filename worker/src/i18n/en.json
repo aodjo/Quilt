@@ -103,6 +103,7 @@
     "databaseRowMovePropertyLoss": "Some values or row links cannot move to this destination.",
     "libraryNestedMoveChanged": "The page location or access changed. This move cannot be undone or redone.",
     "libraryMoveDatabaseChanged": "The destination database changed. Reload and try again.",
+    "databaseReciprocalMoveUnsupported": "This move cannot synchronize the two-way relation.",
     "libraryMoveDatabaseCapacity": "The destination database does not have room for these pages.",
     "libraryMoveOwnership": "You can move pages into Private when you own all the pages being moved.",
     "libraryWorkspaceRequired": "Select a workspace to open Library.",
