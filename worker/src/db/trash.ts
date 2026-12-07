@@ -29,6 +29,7 @@ import { trashWindowSql } from './trash-retention';
 import type { WorkspaceRestoreDestination } from '../lib/workspace-content-types';
 import { workspaceTrashOriginalSql, workspaceTrashOwnerSql, workspaceTrashPrivateSql, type WorkspaceTrashActor } from './workspace-trash-access';
 import { ownedDatabaseSourceHost } from './database-owned-sources';
+import { reconcileDatabaseRowTrashRelations, type DatabaseRowTrashRelationGuard } from './database-row-trash-relations';
 
 export { canAccessTrashMeta } from './access';
 
@@ -819,7 +820,9 @@ async function restoreTrashSnapshot(
   if (primary && (toPrivate || !activeHost || activeHost.type !== 'database' || activeHost.wrappedKey ||
       activeHost.createdAt !== meta.createdAt || activeHost.workspaceId !== meta.workspaceId || activeHostContent?.type !== 'database'))
     throw new DatabaseRowRestoreConflict('Restore the containing database before restoring this data source.');
-  let databaseRestore: { id: string; createdAt: number; before: string; after: string } | undefined;
+  let databaseRestore: {
+    id: string; createdAt: number; before: string; after: string; guards: DatabaseRowTrashRelationGuard[]; reciprocalWrites: D1PreparedStatement[];
+  } | undefined;
   if (metadata._databaseRow != null) {
     try {
       if (typeof metadata._databaseId !== 'string' || metadata._databaseId !== meta.parentId)
@@ -854,6 +857,7 @@ async function restoreTrashSnapshot(
         Array.isArray(saved.cells)
       )
         throw new Error('Invalid row snapshot');
+      const dormantAtDeletion = new Set<string>();
       if (Array.isArray(metadata._databaseProperties)) {
         const oldSchema = normalizeDatabase({
           title: '',
@@ -863,11 +867,14 @@ async function restoreTrashSnapshot(
         for (const propertyId of Object.keys(saved.cells)) {
           const oldProperty = oldSchema.properties.find((property) => property.id === propertyId),
             currentProperty = data.schema.properties.find((property) => property.id === propertyId);
+          const { inverseArchiveId: oldArchiveId, ...oldRelation } = oldProperty?.relation ?? {};
+          const { inverseArchiveId: _currentArchiveId, ...currentRelation } = currentProperty?.relation ?? {};
+          if (oldArchiveId) dormantAtDeletion.add(propertyId);
           if (
             !oldProperty ||
             !currentProperty ||
             oldProperty.type !== currentProperty.type ||
-            JSON.stringify(oldProperty.relation) !== JSON.stringify(currentProperty.relation)
+            JSON.stringify(oldRelation) !== JSON.stringify(currentRelation)
           )
             throw new Error(
               'The database schema changed. Restore the property before restoring this row.',
@@ -877,9 +884,11 @@ async function restoreTrashSnapshot(
       if (data.rows.some((row) => row.id === saved.id || row.pageId === pageId))
         throw new Error('A row with this identifier already exists');
       const title = data.schema.properties.find((property) => property.type === 'title')!;
+      const relations = await reconcileDatabaseRowTrashRelations(db, parent, data, saved.id,
+        saved.cells as Record<string, unknown>, dormantAtDeletion, restoringActorId ?? workspace?.actorId);
       const row: Record<string, unknown> = {
         ...saved,
-        cells: { ...(saved.cells as Record<string, unknown>), [title.id]: meta.title },
+        cells: { ...relations.cells, [title.id]: meta.title },
         pageId,
       };
       // Database row pages can be restored separately and in any order.
@@ -892,13 +901,15 @@ async function restoreTrashSnapshot(
         ...data,
         title: parent.title,
         revision: data.revision + 1,
-        rows: [...data.rows, row],
+        rows: [...relations.rows, row],
       });
       databaseRestore = {
         id: parent.id,
         createdAt: parent.createdAt,
         before: content.content,
         after: JSON.stringify({ ...next, _commit: crypto.randomUUID() }),
+        guards: relations.guards,
+        reciprocalWrites: relations.writes,
       };
     } catch (error) {
       throw new DatabaseRowRestoreConflict(
@@ -1007,6 +1018,7 @@ async function restoreTrashSnapshot(
       .bind(JSON.stringify(expected), item.deletedAt, primary ? 1 : 0, id, id, ...(subtree.token ? [subtree.token] : [])));
   }
   if (databaseRestore) {
+    statements.push(...databaseRestore.guards.map(({ require }) => require));
     const now = Date.now(),
       token = crypto.randomUUID();
     statements.push(
@@ -1022,6 +1034,7 @@ async function restoreTrashSnapshot(
       db.prepare(
         "SELECT CASE WHEN changes()=1 THEN 1 ELSE json('database_row_restore_conflict') END AS database_restore_guard",
       ),
+      ...databaseRestore.reciprocalWrites,
     );
     statements.push(
       db.prepare('UPDATE pages_meta SET updated_at=? WHERE id=?').bind(now, databaseRestore.id),
@@ -1104,7 +1117,9 @@ async function restoreTrashSnapshot(
         db.prepare('SELECT page_meta_json FROM trash_meta WHERE trash_id=?').bind(id).first<string>('page_meta_json'),
       ]);
       if (!trash) return null;
-      if (current?.content !== databaseRestore.before || trash !== metadataRow.page_meta_json) {
+      const peerChanged = String(error).includes('malformed JSON') && databaseRestore.guards.length > 0 &&
+        (await db.batch(databaseRestore.guards.map(({ check }) => check))).some(({ results }) => !results.length);
+      if (current?.content !== databaseRestore.before || trash !== metadataRow.page_meta_json || peerChanged) {
         if (databaseAttempt < 7) return restoreTrashSnapshot(db, id, window, workspace, databaseAttempt + 1, restoringActorId, additionalGuard);
         throw new DatabaseRowRestoreConflict(
           'The database changed repeatedly. Retry restoring the row.',

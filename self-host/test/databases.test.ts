@@ -6083,6 +6083,211 @@ test('restoring an inverse property reconciles the back-links of rows still in T
   }
 });
 
+test('restoring a trashed row uses its active same-database backlinks and preserves its original body', async () => {
+  const f = await fixture();
+  try {
+    const setup = await f.mutate({ type: 'property.add', inverseName: 'Inverse', property: {
+      id: 'forward', name: 'Forward', type: 'relation', relation: { databaseId: f.page.id },
+    } });
+    const inverse = setup.schema.properties.find(({ id }) => id === 'forward')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    await f.addRow('remove');
+    await f.addRow('trashed');
+    await f.addRow('retain');
+    await f.mutate({ type: 'row.update', id: 'remove', cells: { forward: ['trashed'] } });
+    await f.mutate({ type: 'row.update', id: 'trashed', cells: { forward: ['retain', 'trashed'] } });
+    const page = await f.req('owner', f.endpoint + '/row/trashed/page');
+    assert.equal(page.status, 200, await page.clone().text());
+    const { pageId } = await page.json() as { pageId: string };
+    const body = templateBody('Original body after two-way relation trash');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: body })).status, 200);
+    await f.mutate({ type: 'row.delete', id: 'trashed' });
+    await f.mutate({ type: 'row.update', id: 'remove', cells: { forward: [] } });
+    const trash = f.db.sqlite.prepare('SELECT trash_id FROM trash_meta WHERE page_id=?').get(pageId);
+    assert.ok(trash?.trash_id);
+    const restore = await f.req('owner', `/api/trash/${String(trash.trash_id)}/restore`, 'POST');
+    assert.equal(restore.status, 200, await restore.clone().text());
+    const data = await f.get();
+    const row = data.rows.find(({ id }) => id === 'trashed');
+    assert.equal(row?.pageId, pageId);
+    assert.deepEqual(row?.cells.forward, ['retain', 'trashed']);
+    assert.deepEqual(row?.cells[inverse], ['trashed']);
+    assert.deepEqual(data.rows.find(({ id }) => id === 'retain')?.cells[inverse], ['trashed']);
+    assert.deepEqual(data.rows.find(({ id }) => id === 'remove')?.cells.forward, []);
+    assert.equal(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(pageId)?.content, body);
+  } finally {
+    await f.close();
+  }
+});
+
+test('row Trash restore preserves links to other trashed rows and rechecks changed external peers atomically', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const peer = await f.create('External restore peer');
+    const endpoint = `/api/database/${peer.id}`;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    const stamp = new Date().toISOString();
+    for (const id of ['keep', 'clear']) await save({ type: 'row.add', row: {
+      id, cells: { title: id }, createdAt: stamp, updatedAt: stamp,
+    } });
+    const pair = await f.mutate({ type: 'property.add', inverseName: 'External back-link', property: {
+      id: 'related', name: 'Related', type: 'relation', relation: { databaseId: peer.id },
+    } });
+    const inverse = pair.schema.properties.find(({ id }) => id === 'related')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    await f.addRow('source');
+    await f.mutate({ type: 'row.update', id: 'source', cells: { related: ['keep', 'clear'] } });
+    await f.mutate({ type: 'row.delete', id: 'source' });
+    await save({ type: 'row.delete', id: 'keep' });
+    const deleted = (id: string) => f.db.sqlite.prepare(`SELECT trash_id,page_id FROM trash_meta
+      WHERE page_meta_json ->> '$._databaseRow.id'=?`).get(id);
+    const source = deleted('source'), keep = deleted('keep');
+    assert.ok(source?.trash_id && keep?.trash_id);
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('database_row_restore_peer_changed'))) {
+        raced = true;
+        f.db.sqlite.prepare(`UPDATE page_content SET content=json_set(content, ?, json('[]')) WHERE page_id=?`)
+          .run(`$.rows[0].cells."${inverse}"`, peer.id);
+      }
+      return batch(statements);
+    };
+    const restored = await f.req('owner', `/api/trash/${String(source.trash_id)}/restore`, 'POST');
+    assert.equal(restored.status, 200, await restored.clone().text());
+    assert.equal(raced, true);
+    f.db.batch = batch;
+    const sourceRow = (await f.get()).rows.find(({ id }) => id === 'source');
+    assert.equal(sourceRow?.pageId, source.page_id);
+    assert.deepEqual(sourceRow?.cells.related, ['keep']);
+    const restorePeer = await f.req('owner', `/api/trash/${String(keep.trash_id)}/restore`, 'POST');
+    assert.equal(restorePeer.status, 200, await restorePeer.clone().text());
+    const data = await (await f.req('owner', endpoint)).json() as DbData;
+    assert.deepEqual(data.rows.find(({ id }) => id === 'clear')?.cells[inverse], []);
+    assert.deepEqual(data.rows.find(({ id }) => id === 'keep')?.cells[inverse], ['source']);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
+test('reconstructing a newly paired Trash backlink requires readable peer access through commit', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    f.db.sqlite.prepare("INSERT INTO workspace_members VALUES (?,'member','member',1)").run(f.workspace.id);
+    const created = await f.req('member', '/api/pages', 'POST', { title: 'Private reciprocal peer', type: 'database' },
+      { 'X-Workspace-Id': f.workspace.id });
+    assert.equal(created.status, 200, await created.clone().text());
+    const peer = await created.json() as Page;
+    const endpoint = `/api/database/${peer.id}`;
+    const grant = async (permission: 'view' | 'edit') => {
+      const response = await f.req('member', `/api/pages/${peer.id}/sharing/people`, 'POST', {
+        email: 'owner@example.test', permission,
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await grant('edit');
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    await f.addRow('former');
+    await save({ type: 'property.add', property: { id: 'forward', name: 'Forward', type: 'relation', relation: { databaseId: f.page.id } } });
+    const stamp = new Date().toISOString();
+    await save({ type: 'row.add', row: { id: 'incoming', cells: { title: 'Incoming', forward: ['former'] }, createdAt: stamp, updatedAt: stamp } });
+    await f.mutate({ type: 'row.delete', id: 'former' });
+    const pair = await save({ type: 'property.relationInverse', id: 'forward', databaseId: f.page.id, inverseName: 'Backlink' });
+    const inverse = pair.schema.properties.find(({ id }) => id === 'forward')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    const trashed = f.db.sqlite.prepare(`SELECT trash_id FROM trash_meta WHERE page_meta_json ->> '$._databaseRow.id'='former'`).get();
+    assert.ok(trashed?.trash_id);
+    const restore = () => f.req('owner', `/api/trash/${String(trashed.trash_id)}/restore`, 'POST');
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('database_row_restore_peer_changed'))) {
+        raced = true;
+        f.db.sqlite.prepare('DELETE FROM page_permissions WHERE page_id=? AND user_id=?').run(peer.id, 'owner');
+      }
+      return batch(statements);
+    };
+    const denied = await restore();
+    assert.equal(denied.status, 409, await denied.clone().text());
+    assert.equal(raced, true);
+    assert.equal((await f.get()).rows.length, 0);
+    assert.ok(f.db.sqlite.prepare('SELECT 1 FROM trash_meta WHERE trash_id=?').get(trashed.trash_id));
+    f.db.batch = batch;
+    await grant('view');
+    const restored = await restore();
+    assert.equal(restored.status, 200, await restored.clone().text());
+    assert.deepEqual((await f.get()).rows[0]?.cells[inverse], ['incoming']);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});
+
+test('restoring a row deleted while its inverse was dormant mirrors the saved link without displacing a one-page selection', async () => {
+  const f = await fixture();
+  try {
+    const peer = await f.create('Previously dormant inverse');
+    const endpoint = `/api/database/${peer.id}`;
+    const save = async (action: DbMutation) => {
+      const response = await f.req('owner', endpoint + '/mutate', 'POST', action);
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json() as DbData;
+    };
+    const stamp = new Date().toISOString();
+    await save({ type: 'row.add', row: { id: 'related', cells: { title: 'Related' }, createdAt: stamp, updatedAt: stamp } });
+    const pair = await f.mutate({ type: 'property.add', inverseName: 'Inverse', property: {
+      id: 'forward', name: 'Forward', type: 'relation', relation: { databaseId: peer.id },
+    } });
+    const inverse = pair.schema.properties.find(({ id }) => id === 'forward')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    await save({ type: 'property.update', id: inverse, patch: { relation: { databaseId: f.page.id, limit: 1 } } });
+    await f.addRow('source');
+    await f.addRow('another');
+    await f.mutate({ type: 'property.delete', id: 'forward' });
+    const restoreProperty = async (url: string, propertyId: string) => {
+      const archive = url + '/deleted-properties';
+      const { properties } = await (await f.req('owner', archive)).json() as { properties: DbDeletedProperty[] };
+      const record = properties.find(({ id }) => id === propertyId);
+      assert.ok(record);
+      const response = await f.req('owner', `${archive}/${record.deletionId}/restore`, 'POST');
+      assert.equal(response.status, 200, await response.clone().text());
+    };
+    await restoreProperty(f.endpoint, 'forward');
+    await f.mutate({ type: 'row.update', id: 'source', cells: { forward: ['related'] } });
+    await f.mutate({ type: 'row.delete', id: 'source' });
+    await f.mutate({ type: 'row.update', id: 'another', cells: { forward: ['related'] } });
+    await restoreProperty(endpoint, inverse);
+    const trashed = f.db.sqlite.prepare(`SELECT trash_id,page_id FROM trash_meta WHERE page_meta_json ->> '$._databaseRow.id'='source'`).get();
+    assert.ok(trashed?.trash_id);
+    const restore = () => f.req('owner', `/api/trash/${String(trashed.trash_id)}/restore`, 'POST');
+    const rejected = await restore();
+    assert.equal(rejected.status, 409, await rejected.clone().text());
+    const readPeer = async () => await (await f.req('owner', endpoint)).json() as DbData;
+    assert.deepEqual((await readPeer()).rows[0]?.cells[inverse], ['another']);
+    assert.equal((await f.get()).rows.find(({ id }) => id === 'source'), undefined);
+    await f.mutate({ type: 'row.update', id: 'another', cells: { forward: [] } });
+    const restored = await restore();
+    assert.equal(restored.status, 200, await restored.clone().text());
+    const data = await f.get();
+    assert.equal(data.rows.find(({ id }) => id === 'source')?.pageId, trashed.page_id);
+    assert.deepEqual(data.rows.find(({ id }) => id === 'source')?.cells.forward, ['related']);
+    assert.deepEqual((await readPeer()).rows[0]?.cells[inverse], ['source']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('cross-database paired archive and restore roll back on permission drift and retry a peer content change safely', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);

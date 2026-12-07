@@ -119,7 +119,8 @@ import {
 import { projectPublicDatabaseView } from '../lib/database-public-view';
 import { projectDatabaseRelationDisplay } from '../lib/database-relation-display';
 import {
-  DatabaseReciprocalRelationConflict, planReciprocalRelationEdits, reciprocalRelationCellsChanged, reciprocalRelationSchemaUnchanged,
+  DatabaseReciprocalRelationConflict, planReciprocalRelationEdits, reconcileReciprocalRelationValues,
+  reciprocalRelationCellsChanged, reciprocalRelationSchemaUnchanged,
   type ReciprocalRelationDataset,
 } from '../lib/database-reciprocal-relations';
 import { copyDatabaseRelation } from '../lib/database-relation-copy';
@@ -4744,7 +4745,7 @@ function restoredReciprocalSelection(source: DbData, inverseId: string, limit?: 
     const archived = Array.isArray(saved) ? saved.filter((value): value is string => typeof value === 'string') : [];
     const added = incoming.get(id);
     if (!archived.length && !added?.size) return;
-    const values = [...new Set([...archived.filter((value) => !activeSources.has(value) || added?.has(value)), ...added ?? []])];
+    const values = reconcileReciprocalRelationValues(archived, activeSources, added ?? new Set());
     if (limit === 1 && values.length > 1 && values.some((value) => !archived.includes(value)))
       return deny('Resolve the conflicting links before restoring the one-page relation', 409);
     return values;

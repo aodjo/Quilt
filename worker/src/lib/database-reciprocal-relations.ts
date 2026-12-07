@@ -6,6 +6,12 @@ export interface ReciprocalRelationDataset {
   data: DbData;
 }
 
+export function reconcileReciprocalRelationValues(
+  saved: readonly string[], active: ReadonlySet<string>, incoming: ReadonlySet<string>,
+) {
+  return [...new Set([...saved.filter((id) => !active.has(id) || incoming.has(id)), ...incoming])];
+}
+
 export class DatabaseReciprocalRelationConflict extends Error {}
 
 type Endpoint = { databaseId: string; propertyId: string; rowId: string };
