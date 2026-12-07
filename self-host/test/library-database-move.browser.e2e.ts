@@ -2608,9 +2608,13 @@ try {
   await page.clock.setFixedTime(new Date(now));
   console.log('Verified empty and populated Date range rollups default to this week, with Start/End matching and persisted edits.');
 
-  stage = 'choosing default filters for dates, typed formulas and creation timestamps';
-  const filterTimestamp = { id: 'date-filter-created-time', name: '필터용 생성 일시', type: 'created_time' };
-  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'property.add', property: filterTimestamp });
+  stage = 'choosing default filters for dates, typed formulas and system timestamps';
+  const filterTimestamps = [
+    { id: 'date-filter-created-time', name: '필터용 생성 일시', type: 'created_time' },
+    { id: 'date-filter-edited-time', name: '필터용 최종 편집 일시', type: 'last_edited_time' },
+  ];
+  for (const property of filterTimestamps)
+    await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'property.add', property });
   const openDefaultFilter = async (name: string) => {
     await page.getByRole('button', { name: '필터', exact: true }).click();
     await page.getByRole('dialog', { name: '필터 기준', exact: true }).getByRole('option', { name, exact: true }).click();
@@ -2627,7 +2631,7 @@ try {
     assert.equal(await filter.getByRole('textbox', { name: '필터 값', exact: true }).inputValue(), '');
     assert.equal(await filter.locator('[data-database-date-filter]').count(), 0);
   };
-  const assertCreatedTimeFilter = async (filter: Locator) => {
+  const assertBlankTimestampFilter = async (filter: Locator) => {
     assert.equal(await filter.getByRole('combobox', { name: '조건', exact: true }).inputValue(), 'equals');
     assert.equal(await filter.locator('input[type="date"]').inputValue(), '');
     assert.equal(await rollupEndpoint(filter).count(), 0);
@@ -2660,9 +2664,11 @@ try {
   const ordinaryDate = await openDefaultFilter('기준 날짜');
   await assertRollupFilterDefaults(ordinaryDate);
   await removeDefaultFilter(ordinaryDate);
-  const createdTime = await openDefaultFilter(filterTimestamp.name);
-  await assertCreatedTimeFilter(createdTime);
-  await removeDefaultFilter(createdTime);
+  for (const { name } of filterTimestamps) {
+    const timestamp = await openDefaultFilter(name);
+    await assertBlankTimestampFilter(timestamp);
+    await removeDefaultFilter(timestamp);
+  }
 
   await page.getByRole('button', { name: '보기 설정', exact: true }).click();
   await advancedRollupSettings.locator('[data-view-settings-section="filters"]').click();
@@ -2674,8 +2680,10 @@ try {
   await assertRollupFilterDefaults(advancedRollupRule);
   await advancedDateProperty.selectOption(formulaCalendarTextId);
   await assertTextFormulaFilter(advancedRollupRule);
-  await advancedDateProperty.selectOption(filterTimestamp.id);
-  await assertCreatedTimeFilter(advancedRollupRule);
+  for (const { id } of filterTimestamps) {
+    await advancedDateProperty.selectOption(id);
+    await assertBlankTimestampFilter(advancedRollupRule);
+  }
   await page.keyboard.press('Escape');
   await advancedRollupSettings.waitFor({ state: 'hidden' });
 
@@ -2691,7 +2699,7 @@ try {
   await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.update', id: rangeTable.id,
     patch: { filters: rangeTable.filters } });
   await page.clock.setFixedTime(new Date(now));
-  console.log('Verified Date and typed date formulas default to this week, text formulas stay textual, creation time starts blank, and saved Today filters persist.');
+  console.log('Verified Date and typed date formulas default to this week, text formulas stay textual, both system timestamps start blank, and saved Today filters persist.');
 
   stage = 'displaying computed rollup ranges as localized durations';
   const daysSourceId = 'duration-days-source';

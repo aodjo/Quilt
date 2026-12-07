@@ -19,7 +19,7 @@ export function defaultDatabaseDateFilter(property: DbProperty | undefined, comp
   Pick<DbFilter, 'operator' | 'relativeDate' | 'dateEndpoint'> | undefined {
   if (isDateRangeRollup(property) || property?.type === 'date' || (property?.type === 'formula' && computedDate))
     return { operator: 'is_relative', relativeDate: { kind: 'current', unit: 'week' }, dateEndpoint: 'start' };
-  if (property?.type === 'created_time') return { operator: 'equals' };
+  if (property?.type === 'created_time' || property?.type === 'last_edited_time') return { operator: 'equals' };
   if (isDatabaseDateProperty(property) || computedDate)
     return { operator: 'equals', relativeDate: { kind: 'point', unit: 'day', offset: 0 } };
 }
