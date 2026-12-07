@@ -1658,6 +1658,87 @@ try {
   assert.equal((await visibleWeekDays()).length, 42);
   console.log('Verified native and linked Calendar display settings, weekly navigation, and dated drops without changing undated rows.');
 
+  stage = 'calendar peek shortcuts follow displayed date occurrences across weeks';
+  const peekCalendar = await makePage('캘린더 단축키 탐색', { type: 'database' });
+  const peekCalendarApi = `/api/database/${peekCalendar.id}`;
+  const peekCalendarDate = { id: 'peek-calendar-date', name: '일정 날짜', type: 'date' as const };
+  const peekCalendarViewId = 'calendar-keys-month';
+  const peekCalendarUrl = `${origin}/${peekCalendar.id}?view=${peekCalendarViewId}`;
+  await request(`${peekCalendarApi}/mutate`, 'POST', { type: 'property.add', property: peekCalendarDate });
+  const lastCalendarEvent = { id: 'calendar-keys-next-week', title: '탐색 다음 주' };
+  const laterCalendarEvent = { id: 'calendar-keys-late', title: '탐색 늦은 일정' };
+  const earlierCalendarEvent = { id: 'calendar-keys-early', title: '탐색 이른 일정' };
+  const spanningCalendarEvent = { id: 'calendar-keys-range', title: '탐색 여러 주 일정' };
+  const firstCalendarEvent = { id: 'calendar-keys-first', title: '탐색 첫 주' };
+  const undatedCalendarEvent = { id: 'calendar-keys-undated', title: '탐색 날짜 없는 일정' };
+  const calendarKeyEvents = [
+    [lastCalendarEvent, '2026-12-15'],
+    [laterCalendarEvent, '2026-12-07T15:00'],
+    [earlierCalendarEvent, '2026-12-07T09:00'],
+    [spanningCalendarEvent, '2026-12-06/2026-12-14'],
+    [firstCalendarEvent, '2026-12-05'],
+    [undatedCalendarEvent, null],
+    [{ id: 'calendar-keys-filtered', title: '필터에서 제외할 일정' }, '2026-12-07T12:00'],
+    [{ id: 'calendar-keys-outside', title: '탐색 먼 일정' }, '2027-01-28'],
+  ] as const;
+  for (const [{ id, title }, date] of calendarKeyEvents) {
+    await request(`${peekCalendarApi}/mutate`, 'POST', { type: 'row.add', row: {
+      id, cells: { title, [peekCalendarDate.id]: date }, createdAt: now, updatedAt: now,
+    } });
+  }
+  const calendarKeysFilter = [{ id: 'calendar-keys-filter', propertyId: titleProperty.id, operator: 'contains', value: '탐색' }];
+  await request(`${peekCalendarApi}/mutate`, 'POST', { type: 'view.add', view: {
+    id: peekCalendarViewId, name: '탐색 월간', type: 'calendar', dateProperty: peekCalendarDate.id,
+    filters: calendarKeysFilter, sorts: [],
+  } });
+  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00+09:00'));
+  await page.goto(peekCalendarUrl);
+  const openCalendarKeyEvent = (event: { id: string }, day: string) =>
+    calendarSpanAt(day, event.id).locator('button.qdb-calendar-row').click();
+  const stepCalendarPeek = async (direction: 'J' | 'K', event: { title: string }) => {
+    await page.keyboard.press(`${peekShortcut}${direction}`);
+    await peekHeading(event.title).waitFor();
+  };
+  await openCalendarKeyEvent(spanningCalendarEvent, '2026-12-13');
+  await peekHeading(spanningCalendarEvent.title).waitFor();
+  assert.equal(await page.locator('.qdb-row-overlay').getAttribute('data-mode'), 'center');
+  await stepCalendarPeek('J', earlierCalendarEvent);
+  await stepCalendarPeek('J', laterCalendarEvent);
+  await stepCalendarPeek('J', spanningCalendarEvent);
+  await stepCalendarPeek('K', firstCalendarEvent);
+  assert.equal(new URL(page.url()).searchParams.get('view'), peekCalendarViewId);
+  await stepCalendarPeek('K', firstCalendarEvent);
+  await peekClose.click();
+  await peekPanel.waitFor({ state: 'hidden' });
+  await openCalendarKeyEvent(lastCalendarEvent, '2026-12-15');
+  await peekHeading(lastCalendarEvent.title).waitFor();
+  await stepCalendarPeek('J', lastCalendarEvent);
+  await peekClose.click();
+  await peekPanel.waitFor({ state: 'hidden' });
+  await clickUndated(1);
+  await pickerPanel.getByRole('button', { name: `${undatedCalendarEvent.title} 열기`, exact: true }).click();
+  await peekHeading(undatedCalendarEvent.title).waitFor();
+  await stepCalendarPeek('J', undatedCalendarEvent);
+  const weeklyCalendarKeysId = crypto.randomUUID();
+  await request(`/api/database/${linkHost.id}/linked-sources`, 'POST', { id: weeklyCalendarKeysId, sourceId: peekCalendar.id });
+  const weeklyCalendarKeysApi = `/api/database/linked/${weeklyCalendarKeysId}`;
+  const weeklyCalendarKeysLink = await request<{ data: DbData; viewRevision: string }>(weeklyCalendarKeysApi);
+  await request(weeklyCalendarKeysApi, 'PATCH', { viewRevision: weeklyCalendarKeysLink.viewRevision,
+    view: { ...weeklyCalendarKeysLink.data.views[0], type: 'calendar', calendarDisplayUnit: 'week',
+      dateProperty: peekCalendarDate.id, filters: calendarKeysFilter } });
+  const weeklyCalendarKeysUrl = `${origin}/${linkHost.id}?view=${weeklyCalendarKeysId}`;
+  await page.goto(weeklyCalendarKeysUrl);
+  await openCalendarKeyEvent(earlierCalendarEvent, '2026-12-07');
+  await peekHeading(earlierCalendarEvent.title).waitFor();
+  await stepCalendarPeek('J', laterCalendarEvent);
+  await stepCalendarPeek('J', laterCalendarEvent);
+  await stepCalendarPeek('K', earlierCalendarEvent);
+  await stepCalendarPeek('K', spanningCalendarEvent);
+  await stepCalendarPeek('K', spanningCalendarEvent);
+  assert.equal(page.url(), weeklyCalendarKeysUrl);
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified Calendar month and linked week peek chronology, repeated range fragments, and the separate undated picker.');
+
   stage = 'rendering selected Calendar card properties on every weekly segment';
   const freshCalendar = await request<Page>('/api/pages', 'POST', {
     title: '새 캘린더의 기본 표시 속성', type: 'database', databaseView: 'calendar',

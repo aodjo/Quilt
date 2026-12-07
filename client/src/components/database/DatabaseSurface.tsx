@@ -1,9 +1,9 @@
 import { lazy, Suspense, useState, useRef, useId, useMemo, type DragEvent, type ReactNode, type RefObject } from 'react';
-import type { DatabasePeekOrder } from './useDatabasePeekOrder';
+import { useDatabasePeekOrder, type DatabasePeekOrder } from './useDatabasePeekOrder';
 import { useSearchParams } from 'react-router-dom';
 import type { DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import { calendarDayAtPoint } from '../../lib/calendarDayHit';
-import { formatCalendarWeekLabel, packCalendarWeeks, type CalendarWeekSpan } from '../../lib/calendarWeeks';
+import { formatCalendarWeekLabel, packCalendarWeeks, type CalendarWeek, type CalendarWeekSpan } from '../../lib/calendarWeeks';
 import type { SidebarDocumentTarget } from './useSidebarDocumentImport';
 import { useListSidebarDocumentDrop } from './useListSidebarDocumentDrop';
 import { useCalendarSidebarDocumentDrop } from './useCalendarSidebarDocumentDrop';
@@ -81,6 +81,16 @@ const DatabaseFeed = lazy(() => import('./DatabaseFeed').then(({ DatabaseFeed })
 const DatabaseDashboard = lazy(() => import('./DatabaseDashboard').then(({ DatabaseDashboard }) => ({ default: DatabaseDashboard })));
 
 export type { DatabaseRowDiscussions } from './rowDiscussions';
+
+function CalendarPeekRows({ weeks, peekOrder }: {
+  weeks: readonly CalendarWeek<DbRow>[];
+  peekOrder: RefObject<DatabasePeekOrder | undefined>;
+}) {
+  // A range contributes one occurrence per displayed week. RowDetail starts at the first occurrence of the open row.
+  const rows = weeks.flatMap(({ spans }) => spans.map(({ row }) => row));
+  useDatabasePeekOrder(peekOrder, { sections: [{ id: 'calendar', rows }] });
+  return null;
+}
 
 interface Props {
   databaseId?: string;
@@ -318,6 +328,7 @@ export function DatabaseSurface({
   const [calendarScheduleError, setCalendarScheduleError] = useState<{ scope: string; message: string }>();
   const [limit, setLimit] = useState(100);
   const [calendarAnchor, setCalendarAnchor] = useState(() => new Date());
+  const [calendarPeekScope, setCalendarPeekScope] = useState<string>();
   const [subItemExpansion, setSubItemExpansion] = useState<{ context: string; rows: Map<string, boolean> }>();
   const frozenDate = data.dateFilterSnapshot;
   useDatabaseDayClock(!frozenDate && (filterConditions(view.filters).some((filter) => !!filter.relativeDate) ||
@@ -823,7 +834,10 @@ export function DatabaseSurface({
           data-row-id={hasCard ? undefined : row.id}
           data-conditional-color={hasCard ? undefined : color}
           disabled={!onOpenRow}
-          onClick={() => onOpenRow?.(row)}
+          onClick={() => {
+            setCalendarPeekScope(scheduleScope);
+            onOpenRow?.(row);
+          }}
           draggable={movable}
           onPointerDown={movable ? (event) => {
             const day = calendarDayAtPoint(event.currentTarget, event.clientX, event.clientY);
@@ -928,9 +942,13 @@ export function DatabaseSurface({
     };
     return (
       <div className="qdb-calendar" data-calendar-display-unit={weekly ? 'week' : 'month'} data-show-weekends={showWeekends}>
+        {peekOrder && calendarPeekScope === scheduleScope && <CalendarPeekRows weeks={weeks} peekOrder={peekOrder} />}
         <header>
           <strong>{calendarPeriodLabel}</strong>
-          {date?.type === 'date' && <DatabaseUnscheduledPicker rows={unscheduled} rowTitle={rowTitle} onOpenRow={onOpenRow}
+          {date?.type === 'date' && <DatabaseUnscheduledPicker rows={unscheduled} rowTitle={rowTitle} onOpenRow={onOpenRow && ((row) => {
+            setCalendarPeekScope(undefined);
+            onOpenRow(row);
+          })}
             onScheduleRow={canSchedule ? (row) => schedule(row, dayKey(defaultScheduleDay)) : undefined}
             onDragStart={canSchedule ? (event, row) => calendarScheduleDrag.start(event, scheduleScope, row.id) : undefined}
             onDragEnd={calendarScheduleDrag.clear} />}
