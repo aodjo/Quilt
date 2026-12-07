@@ -174,9 +174,9 @@ export async function undoDatabaseRowMove(
     new Map(currentPages.results.map(({ id, title }) => [id, title])), actorId, stamp);
   const nextDestination = target ? await removeFromDestination(target, undo) : null;
 
-  const reciprocalPeers = target && nextDestination ? await planRowMoveReciprocalPeers(db, workspaceId, actorId,
-    { id: target.page.id, data: target.data, rows: nextDestination.removed },
-    { id: source.page.id, data: sourceData, rows: restored }, stamp, undo.reciprocal ?? [], true) : [];
+  const departed = target && nextDestination ? { id: target.page.id, data: target.data, rows: nextDestination.removed } : null;
+  const reciprocalPeers = await planRowMoveReciprocalPeers(db, workspaceId, actorId, departed,
+    { id: source.page.id, data: sourceData, rows: restored }, stamp, undo.reciprocal ?? [], true);
 
   const sourceToken = crypto.randomUUID();
   const sourceGuard: [string, string] = [databaseId, sourceToken];

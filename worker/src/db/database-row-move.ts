@@ -471,16 +471,12 @@ export async function moveDatabaseRows(
     views: targetStartCount ? target.data.views.map((view) => view.rowOrder
       ? { ...view, rowOrder: [...incomingIds, ...view.rowOrder] } : view) : target.data.views,
     subItemsEnabled } : null;
-  let reciprocalPeers: Awaited<ReturnType<typeof planRowMoveReciprocalPeers>> = [];
-  let selfRelations: ReturnType<typeof rowMoveLocalSelfPropertyShapes> = [];
-  if (target && nextTarget) {
-    const departed = { id: source.page.id, data: source.data, rows: selected };
-    const arriving = { id: target.page.id, data: nextTarget, rows: added };
-    if (!replay) guardRowMoveReciprocalMapping(departed, arriving, propertyMappings);
-    reciprocalPeers = await planRowMoveReciprocalPeers(db, workspaceId, actorId, departed, arriving, stamp,
-      replay ? replay.snapshot.reciprocal ?? [] : undefined);
-    selfRelations = rowMoveLocalSelfPropertyShapes(arriving);
-  }
+  const departed = { id: source.page.id, data: source.data, rows: selected };
+  const arriving = target && nextTarget ? { id: target.page.id, data: nextTarget, rows: added } : null;
+  if (arriving && !replay) guardRowMoveReciprocalMapping(departed, arriving, propertyMappings);
+  const reciprocalPeers = await planRowMoveReciprocalPeers(db, workspaceId, actorId, departed, arriving, stamp,
+    replay ? replay.snapshot.reciprocal ?? [] : undefined);
+  const selfRelations = arriving ? rowMoveLocalSelfPropertyShapes(arriving) : [];
   if (target && targetToken && nextTarget) {
     if (!databaseRelationLimitsAllowChanges(target.data, nextTarget)) return redoConflict();
     if (replay) {

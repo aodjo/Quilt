@@ -11418,3 +11418,132 @@ test('row transfer remaps a complete self-relation pair and restores both ends t
     await f.close();
   }
 });
+
+test('confirmed row moves into a plain folder clean and replay external reciprocal links atomically', async () => {
+  const f = await fixture();
+  const batch = f.db.batch.bind(f.db);
+  try {
+    const peer = await f.create('External peer');
+    const folder = await f.create('Ordinary folder', 'doc');
+    const peerApi = `/api/database/${peer.id}`;
+    const stamp = new Date().toISOString();
+    const peerRow = await f.req('owner', `${peerApi}/mutate`, 'POST', { type: 'row.add', row: {
+      id: 'peer-row', cells: { title: 'Outside row' }, createdAt: stamp, updatedAt: stamp,
+    } });
+    assert.equal(peerRow.status, 200, await peerRow.clone().text());
+    assert.equal((await f.req('owner', `${peerApi}/row/peer-row/page`)).status, 200);
+    const data = await f.mutate({ type: 'property.add', inverseName: 'Linked inward', property: {
+      id: 'outgoing', name: 'External', type: 'relation', relation: { databaseId: peer.id },
+    } });
+    const inverse = data.schema.properties.find(({ id }) => id === 'outgoing')?.relation?.inversePropertyId;
+    assert.ok(inverse);
+    await f.addRow('retained');
+    await f.addRow('departing');
+    for (const id of ['retained', 'departing'])
+      await f.mutate({ type: 'row.update', id, cells: { outgoing: ['peer-row'] } });
+    const pageResponse = await f.req('owner', f.endpoint + '/row/departing/page');
+    assert.equal(pageResponse.status, 200);
+    const { pageId } = await pageResponse.json() as { pageId: string };
+    const original = templateBody('Document body before standalone move');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: original })).status, 200);
+
+    const raw = (id: string) => String(f.db.sqlite.prepare('SELECT content FROM page_content WHERE page_id=?').get(id)?.content);
+    const backlink = () => (JSON.parse(raw(peer.id)) as DbData).rows[0]?.cells[inverse];
+    const location = () => f.db.sqlite.prepare('SELECT parent_id FROM pages_meta WHERE id=?').get(pageId)?.parent_id;
+    const headers = { 'X-Workspace-Id': f.workspace.id };
+    const send = (body: unknown, suffix = '') => f.req('owner', `${f.endpoint}/rows/move${suffix}`, 'POST', body, headers);
+    const confirmedRequest = async (rowIds: string[]) => {
+      const request = { rowIds, destination: { kind: 'page', pageId: folder.id } };
+      const proposed = await send(request);
+      assert.equal(proposed.status, 409, await proposed.clone().text());
+      const response = await proposed.json() as { code: string; confirmation?: string };
+      assert.equal(response.code, 'propertyLoss');
+      assert.ok(response.confirmation);
+      return { ...request, confirmation: response.confirmation };
+    };
+    assert.deepEqual(backlink(), ['retained', 'departing']);
+    const move = await confirmedRequest(['departing']);
+    const before = raw(f.page.id);
+    let raced = false;
+    f.db.batch = async (statements) => {
+      if (!raced && statements.some((statement) =>
+        (statement as unknown as { sql: string }).sql.includes('database_row_move_reciprocal_changed'))) {
+        raced = true;
+        f.db.sqlite.prepare(`UPDATE page_content SET content=json_set(content,'$.rows[0].cells.title','Concurrent peer edit') WHERE page_id=?`)
+          .run(peer.id);
+      }
+      return batch(statements);
+    };
+    const conflicted = await send(move);
+    f.db.batch = batch;
+    assert.equal(conflicted.status, 409, await conflicted.clone().text());
+    assert.ok(raced);
+    assert.equal(raw(f.page.id), before);
+    assert.equal(location(), f.page.id);
+    assert.deepEqual(backlink(), ['retained', 'departing']);
+
+    const response = await send(move);
+    assert.equal(response.status, 200, await response.clone().text());
+    const moved = await response.json() as { movedIds: string[]; undoId?: string };
+    assert.deepEqual(moved.movedIds, [pageId]);
+    const undoId = moved.undoId;
+    assert.ok(undoId);
+    assert.equal(location(), folder.id);
+    assert.equal(raw(pageId), original);
+    assert.deepEqual(backlink(), ['retained']);
+    const edited = templateBody('Document edited as a standalone page');
+    assert.equal((await f.req('owner', `/api/pages/${pageId}/content`, 'PUT', { content: edited })).status, 200);
+
+    const saved = String(f.db.sqlite.prepare('SELECT snapshot_json FROM database_row_move_undo WHERE id=?').get(undoId)?.snapshot_json);
+    const legacy = JSON.parse(saved) as { reciprocal?: unknown };
+    assert.ok(Array.isArray(legacy.reciprocal) && legacy.reciprocal.length === 1);
+    delete legacy.reciprocal;
+    const writeUndo = (snapshot: string) => f.db.sqlite.prepare('UPDATE database_row_move_undo SET snapshot_json=? WHERE id=?')
+      .run(snapshot, undoId);
+    writeUndo(JSON.stringify(legacy));
+    const beforeLegacy = [raw(f.page.id), raw(peer.id), location()];
+    assert.equal((await send({ undoId }, '/undo')).status, 409);
+    assert.deepEqual([raw(f.page.id), raw(peer.id), location()], beforeLegacy);
+    writeUndo(saved);
+
+    const undone = await send({ undoId }, '/undo');
+    assert.equal(undone.status, 200, await undone.clone().text());
+    const { redoId } = await undone.json() as { redoId?: string };
+    assert.ok(redoId);
+    assert.equal(location(), f.page.id);
+    assert.equal(raw(pageId), edited);
+    assert.deepEqual((await f.get()).rows.find(({ id }) => id === 'departing')?.cells.outgoing, ['peer-row']);
+    assert.deepEqual(backlink(), ['retained', 'departing']);
+    const redone = await send({ redoId }, '/redo');
+    assert.equal(redone.status, 200, await redone.clone().text());
+    assert.equal(location(), folder.id);
+    assert.equal(raw(pageId), edited);
+    assert.deepEqual(backlink(), ['retained']);
+
+    const local = await f.mutate({ type: 'property.add', inverseName: 'Local inverse', property: {
+      id: 'local', name: 'Local pair', type: 'relation', relation: { databaseId: f.page.id },
+    } });
+    const localInverse = local.schema.properties.find(({ id }) => id === 'local')?.relation?.inversePropertyId;
+    assert.ok(localInverse);
+    await f.addRow('local-one');
+    await f.addRow('local-two');
+    await f.mutate({ type: 'row.update', id: 'local-one', cells: { local: ['local-two'] } });
+    const partial = await confirmedRequest(['local-one']);
+    const split = raw(f.page.id);
+    const refused = await send(partial);
+    assert.equal(refused.status, 409, await refused.clone().text());
+    assert.equal((await refused.json() as { code: string }).code, 'reciprocalRelation');
+    assert.equal(raw(f.page.id), split);
+    const localMove = await send(await confirmedRequest(['local-one', 'local-two']));
+    assert.equal(localMove.status, 200, await localMove.clone().text());
+    const localReceipt = await localMove.json() as { undoId?: string };
+    assert.ok(localReceipt.undoId);
+    assert.equal((await send({ undoId: localReceipt.undoId }, '/undo')).status, 200);
+    const restored = await f.get();
+    assert.deepEqual(restored.rows.find(({ id }) => id === 'local-one')?.cells.local, ['local-two']);
+    assert.deepEqual(restored.rows.find(({ id }) => id === 'local-two')?.cells[localInverse], ['local-one']);
+  } finally {
+    f.db.batch = batch;
+    await f.close();
+  }
+});

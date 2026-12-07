@@ -132,11 +132,11 @@ export function guardRowMoveReciprocalMapping(
 
 /** A row transfer is not Trash. Its departed side must remove live backlinks. */
 export async function planRowMoveReciprocalPeers(
-  db: D1Database, workspaceId: string, actorId: string, departed: TransitionSide, arriving: TransitionSide,
+  db: D1Database, workspaceId: string, actorId: string, departed: TransitionSide | null, arriving: TransitionSide | null,
   stamp: number, expected?: readonly RowMoveReciprocalDelta[], undo = false,
 ): Promise<PeerWrite[]> {
-  validateClosedLocalLinks(departed, expected ? conflict : unsupported);
-  validateClosedLocalLinks(arriving, expected ? conflict : unsupported, true);
+  if (departed) validateClosedLocalLinks(departed, expected ? conflict : unsupported);
+  if (arriving) validateClosedLocalLinks(arriving, expected ? conflict : unsupported, true);
   const peers = new Map<string, PeerDraft>();
   const past = new Map(expected?.map((delta) => [delta.databaseId, delta]));
   const editedAt = new Date(stamp).toISOString();
@@ -148,13 +148,14 @@ export async function planRowMoveReciprocalPeers(
       const peerId = relation.databaseId;
       if (peerId === side.id) continue;
       for (const row of side.rows) for (const relatedId of values(row, property.id) ?? []) {
-        if (peerId === departed.id || peerId === arriving.id) unsupported();
+        if (peerId === departed?.id || peerId === arriving?.id) unsupported();
         let peer = peers.get(peerId);
         if (!peer) {
+          const generation = past.get(peerId)?.databaseCreatedAt;
+          if (expected && generation === undefined) conflict();
           const previous = await snapshot(db, peerId, workspaceId, actorId);
           if (!await canCreateDatabaseRelation(db, previous.page, actorId))
             throw new DatabaseRowMoveError('forbidden');
-          const generation = past.get(peerId)?.databaseCreatedAt;
           if (expected && generation !== previous.page.createdAt) conflict();
           peer = { previous, data: previous.data, rows: new Map(previous.data.rows.map((item) => [item.id, item])),
             cells: new Map(), delta: { databaseId: peerId, databaseCreatedAt: previous.page.createdAt, cells: [] } };
@@ -179,8 +180,8 @@ export async function planRowMoveReciprocalPeers(
       }
     }
   };
-  await planSide(departed, false);
-  await planSide(arriving, true);
+  if (departed) await planSide(departed, false);
+  if (arriving) await planSide(arriving, true);
 
   if (expected && past.size !== peers.size) conflict();
   for (const peer of peers.values()) {
