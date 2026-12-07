@@ -394,7 +394,8 @@ export function TableGrid({
   const grouped = !!groupProperty;
   const transferView = sidebarDocumentTarget?.rowTransferView;
   const hasTransferFilters = !!(view.filters.length || transferView?.saved.filters.length);
-  const savedFilterView = transferView && !transferView.hasLocalChanges && !view.sorts.length ? transferView.saved : undefined;
+  const savedFilterView = transferView && !transferView.hasLocalChanges &&
+    !view.groupBy && !transferView.saved.groupBy && !view.sorts.length ? transferView.saved : undefined;
   const transferTitleContains = savedFilterView && databaseRowTransferTitleFilter(data, savedFilterView);
   const transferStatusFilter = savedFilterView && databaseRowTransferStatusFilter(data, savedFilterView);
   const savedTransferGroup = transferView && !transferView.hasLocalChanges
