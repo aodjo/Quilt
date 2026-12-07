@@ -285,11 +285,14 @@ export function LinkedDatabaseBlock({
   const canEditHierarchy = canEdit && !!data.subItemsEnabled;
   const hierarchyRow = data.rows.find((row) => row.id === hierarchyRowId);
   const mutate = history.record;
+  const saveCells = async (row: DbRow, cells: Record<string, DbValue>) => {
+    await mutate({ type: 'row.update', id: row.id, cells });
+    await refresh.current();
+  };
   const update = async (row: DbRow, cells: Record<string, DbValue>) => {
     setError('');
     try {
-      await mutate({ type: 'row.update', id: row.id, cells });
-      await refresh.current();
+      await saveCells(row, cells);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
       await refresh.current();
@@ -599,6 +602,7 @@ export function LinkedDatabaseBlock({
           canEdit ? (row, property, value) => void update(row, { [property.id]: value }) : undefined
         }
         onUpdateCells={canEdit ? (row, cells) => void update(row, cells) : undefined}
+        onScheduleRow={canEdit ? saveCells : undefined}
         onRunButton={canEdit ? runButton : undefined}
         onBulkMutate={canEdit && actorId ? async (action) => {
           const updated = await mutate(action);

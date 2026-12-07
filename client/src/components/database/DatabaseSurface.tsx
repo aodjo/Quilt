@@ -96,6 +96,7 @@ interface Props {
   onUpdate?: (row: DbRow, property: DbProperty, value: DbValue) => void;
   onRunButton?: RunDatabaseRowButton;
   onUpdateCells?: (row: DbRow, cells: Record<string, DbValue>) => void;
+  onScheduleRow?: (row: DbRow, cells: Record<string, DbValue>) => Promise<unknown>;
   onBulkMutate?: (action: DbBulkRowMutation) => Promise<DbData>;
   onMoveRows?: (items: DbRow[], target?: DatabaseRowSidebarTarget) => void;
   canMoveRow?: (row: DbRow) => boolean;
@@ -249,6 +250,7 @@ export function DatabaseSurface({
   onUpdate,
   onRunButton,
   onUpdateCells,
+  onScheduleRow,
   onBulkMutate,
   onMoveRows,
   canMoveRow,
@@ -666,6 +668,7 @@ export function DatabaseSurface({
         onOpenRow={onOpenRow}
         onAddInGroup={addInGroup}
         onUpdate={readOnly ? undefined : onUpdateCells}
+        onScheduleRow={readOnly ? undefined : onScheduleRow}
         onDependencyChange={readOnly ? undefined : onDependencyChange}
         onTableVisibility={readOnly ? undefined : onTimelineTableVisibility}
         onMoveRow={readOnly ? undefined : onMoveTimelineRow}

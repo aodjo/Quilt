@@ -1422,6 +1422,8 @@ function DatabasePanel({
         onUpdate={updateCell}
         onRunButton={canEdit && !publicLink && !archivedOnly ? runButton : undefined}
         onUpdateCells={(row, cells) => perform({ type: 'row.update', id: row.id, cells })}
+        onScheduleRow={canEdit && !publicLink && !archivedOnly
+          ? (row, cells) => mutate({ type: 'row.update', id: row.id, cells }) : undefined}
         onBulkMutate={canEdit && actorId && !publicLink && !readOnly ? (action) => {
           if (action.type !== 'row.paste' || !action.append?.length) return mutate(action);
           if (!rowRelationScope || !scopeProperty) return mutate({ ...action, viewId: view.id });

@@ -1459,6 +1459,8 @@
   "dbx.timeline.endProperty": "Timeline end property",
   "dbx.timeline.useRange": "Use the range in the start property",
   "dbx.timeline.rows": "Row list",
+  "dbx.unscheduled.count": "No date ({count})",
+  "dbx.unscheduled.search": "Search pages",
   "dbx.timeline.tableColumns": "Timeline table columns",
   "dbx.timeline.loadLimit": "Initial row limit",
   "dbx.timeline.reorderRow": "Reorder {title}",

@@ -36,6 +36,7 @@ import {
   type TimelineRow,
 } from './TimelineTable';
 import { TimelineDependencyEdges } from './TimelineDependencyEdges';
+import { DatabaseUnscheduledPicker } from './DatabaseUnscheduledPicker';
 import { useTimelineDependencies, type DependencyChange } from './useTimelineDependencies';
 import type { DatabaseRowDiscussions } from './rowDiscussions';
 import { useSidebarDocumentImport, type SidebarDocumentTarget } from './useSidebarDocumentImport';
@@ -48,10 +49,13 @@ const ROW_HEIGHT = 38;
 const BAR_TOP = 5;
 const BAR_HEIGHT = 27;
 const MIN_BAR_WIDTH = 16;
+const INITIAL_SCHEDULE_WIDTH = 200;
 const SCALES = ['hours', 'day', 'week', 'biweek', 'month', 'quarter', 'year', 'fiveYears'] as const;
 type Scale = (typeof SCALES)[number];
 type EditMode = 'start' | 'end' | 'move';
 type TimelineDocumentDrop = { surface: 'chart'; key: string } | { surface: 'table'; target: TimelinePlacement };
+
+const INITIAL_SCHEDULE_DAYS = { week: 1, biweek: 3, month: 5, quarter: 14, year: 28, fiveYears: 140 };
 
 const placementKey = (rowId: string, groupKey?: string) => JSON.stringify([rowId, groupKey ?? null]);
 
@@ -126,6 +130,25 @@ function timelineWindow(anchor: number, scale: Scale) {
   });
 }
 
+function initialScheduleRange(scale: Scale, position: number, first: number, last: number) {
+  if (scale === 'hours' || scale === 'day') {
+    const duration = scale === 'hours' ? HOUR : 3 * HOUR;
+    const start = Math.floor(Math.min(last - duration, position) / QUARTER_HOUR) * QUARTER_HOUR;
+    return {
+      start: new Date(start).toISOString().slice(0, 16),
+      end: new Date(start + duration).toISOString().slice(0, 16),
+    };
+  }
+  const days = INITIAL_SCHEDULE_DAYS[scale];
+  const firstDay = Math.floor(first / DAY);
+  const lastStartDay = Math.floor((last - 1) / DAY) - days + 1;
+  const start = Math.max(firstDay, Math.min(lastStartDay, Math.floor(position / DAY)));
+  return {
+    start: new Date(start * DAY).toISOString().slice(0, 10),
+    end: days > 1 ? new Date((start + days - 1) * DAY).toISOString().slice(0, 10) : '',
+  };
+}
+
 interface Props {
   databaseId?: string;
   sidebarDocumentTarget?: SidebarDocumentTarget;
@@ -143,6 +166,7 @@ interface Props {
   onOpenRow?: (row: DbRow) => void;
   onAddInGroup?: (cells: Record<string, DbValue>) => void;
   onUpdate?: (row: DbRow, cells: Record<string, DbValue>) => void;
+  onScheduleRow?: (row: DbRow, cells: Record<string, DbValue>) => Promise<unknown>;
   onTableVisibility?: (visible: boolean) => void;
   onMoveRow?: (rowId: string, beforeId: string | null) => void;
   onMoveColumn?: (propertyId: string, targetId: string, side: 'before' | 'after') => void;
@@ -167,6 +191,7 @@ export function TimelineGrid({
   onOpenRow,
   onAddInGroup,
   onUpdate,
+  onScheduleRow,
   onTableVisibility,
   onMoveRow,
   onMoveColumn,
@@ -270,12 +295,9 @@ export function TimelineGrid({
       until: complete ? Math.max(from + 1, until + ((end || start).length === 10 ? DAY : 0)) : NaN,
     };
   });
-  const update = (row: DbRow, next: { start: string; end: string }, start: string, end: string) => {
-    if (!onUpdate || !startProperty || (next.start === start && next.end === end)) return;
-    if (!endProperty) {
-      onUpdate(row, { [startProperty.id]: next.end ? `${next.start}/${next.end}` : next.start });
-      return;
-    }
+  const dateCells = (row: DbRow, next: { start: string; end: string }, start: string, end: string) => {
+    if (!startProperty || (next.start === start && next.end === end)) return;
+    if (!endProperty) return { [startProperty.id]: next.end ? `${next.start}/${next.end}` : next.start };
     const retainRange = (property: typeof startProperty, oldStart: string, newStart: string) => {
       if (!property || !oldStart) return newStart;
       const [, oldEnd] = splitDatabaseDate(rowValue(data, row, property));
@@ -283,12 +305,16 @@ export function TimelineGrid({
       const shiftedEnd = shiftDate(oldEnd, Date.parse(newStart) - Date.parse(oldStart));
       return `${newStart}/${shiftedEnd}`;
     };
-    onUpdate(row, {
+    return {
       ...(next.start !== start && {
         [startProperty.id]: retainRange(startProperty, start, next.start),
       }),
-      ...(next.end !== end && { [endProperty.id]: retainRange(endProperty, end, next.end) }),
-    });
+      ...(next.end !== end && { [endProperty.id]: next.end ? retainRange(endProperty, end, next.end) : null }),
+    };
+  };
+  const update = (row: DbRow, next: { start: string; end: string }, start: string, end: string) => {
+    const cells = onUpdate && dateCells(row, next, start, end);
+    if (cells) onUpdate(row, cells);
   };
   const editableStart = !!onUpdate && startProperty?.type === 'date';
   const editableEnd = !!onUpdate && (endProperty ? endProperty.type === 'date' : editableStart);
@@ -546,8 +572,21 @@ export function TimelineGrid({
       ? Math.max(0, axis.clientWidth * offset - (container.clientWidth - listWidth) / 2)
       : 0;
   }, [period, first, last]);
-  const visibleStart = viewport ? first + (viewport.left / viewport.width) * (last - first) : first;
-  const visibleEnd = viewport ? first + (viewport.right / viewport.width) * (last - first) : last;
+  const axisWidth = viewport?.width || minWidth;
+  const visibleStart = viewport ? first + (viewport.left / axisWidth) * (last - first) : first;
+  const visibleEnd = viewport ? first + (viewport.right / axisWidth) * (last - first) : last;
+  const undated = startProperty ? summaryRows.filter((row) => !splitDatabaseDate(rowValue(data, row, startProperty))[0]) : [];
+  const scheduleRow = onScheduleRow && startProperty?.type === 'date' && (!endProperty || endProperty.type === 'date')
+    ? (row: DbRow) => {
+        const [, rangeEnd] = splitDatabaseDate(rowValue(data, row, startProperty));
+        const [separateEnd] = splitDatabaseDate(endProperty && rowValue(data, row, endProperty));
+        const span = (INITIAL_SCHEDULE_WIDTH / axisWidth) * (last - first);
+        const position = Math.max(visibleStart, (visibleStart + visibleEnd - span) / 2);
+        const range = initialScheduleRange(scale, position, first, last);
+        const cells = dateCells(row, range, '', endProperty ? separateEnd : rangeEnd);
+        return cells ? onScheduleRow(row, cells) : Promise.resolve();
+      }
+    : undefined;
   const visiblePositions = lines.map((line) => {
     if (line.kind === 'group') return line;
     const position = positionById.get(line.row.id)!;
@@ -599,6 +638,8 @@ export function TimelineGrid({
     >
       <header className="qdb-timeline-controls">
         <strong>{heading}</strong>
+        <DatabaseUnscheduledPicker key={view.id} rows={undated} rowTitle={rowTitle}
+          onOpenRow={onOpenRow} onScheduleRow={scheduleRow} />
         <button
           type="button"
           aria-pressed={showRows}

@@ -15,7 +15,7 @@
   font-size: 14px;
 }
 
-.qdb-timeline-controls :is(button, select) {
+.qdb-timeline-controls > :is(button, select) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -30,7 +30,7 @@
   cursor: pointer;
 }
 
-.qdb-timeline-controls button:hover {
+.qdb-timeline-controls > button:hover {
   background: var(--bg-hover);
 }
 

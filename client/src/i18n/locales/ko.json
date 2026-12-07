@@ -1459,6 +1459,8 @@
   "dbx.timeline.endProperty": "타임라인 종료 속성",
   "dbx.timeline.useRange": "시작 속성의 날짜 범위 사용",
   "dbx.timeline.rows": "항목 목록",
+  "dbx.unscheduled.count": "날짜 없음({count})",
+  "dbx.unscheduled.search": "페이지를 검색하세요",
   "dbx.timeline.tableColumns": "타임라인 표 열",
   "dbx.timeline.loadLimit": "처음 불러올 행 수",
   "dbx.timeline.reorderRow": "{title} 순서 변경",

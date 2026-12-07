@@ -688,9 +688,91 @@ try {
   }
   assert.equal(await bar.getAttribute('data-start'), timelineToday);
   assert.equal(await bar.getAttribute('data-end'), timelineToday);
+
+  stage = 'finding, opening and scheduling undated timeline rows';
+  const timelinePicker = page.locator('.qdb-unscheduled-picker');
+  const timelineSearch = timelinePicker.getByRole('searchbox', { name: '페이지를 검색하세요' });
+  const timelineTrigger = (count: number) => page.getByRole('button', { name: `날짜 없음(${count})`, exact: true });
+  await timelineTrigger(3).click();
+  await timelinePicker.waitFor();
+  assert.equal(await timelineSearch.evaluate((input) => input === document.activeElement), true);
+  assert.equal(await timelinePicker.getByRole('listitem').count(), 3);
+  assert.equal(await timelinePicker.getByText('타임라인 날짜가 있는 행', { exact: true }).count(), 0);
+  await timelineSearch.fill('날짜 막대');
+  assert.equal(await timelinePicker.getByRole('listitem').count(), 1);
+  await timelinePicker.getByRole('button', { name: `${timelineBarDoc.title} 열기`, exact: true }).click();
+  await page.locator('.qdb-row-detail').getByText(timelineBarBody, { exact: true }).waitFor();
+  await timelinePicker.waitFor({ state: 'hidden' });
+  const openedTimelineRow = (await request<DbData>(timelineApi)).rows.find(({ id }) => id === timelineBarRow.rowId);
+  assert.equal(openedTimelineRow?.cells[timelineStart.id] ?? null, null);
+
+  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00+09:00'));
+  await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
+  await page.locator('.qdb-timeline-scroll').evaluate((element) => { element.style.width = '730px'; });
+  const scheduleTimelineRow = async (document: Page, id: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((entry) => new URL(entry.url()).pathname === `${timelineApi}/mutate` &&
+        entry.request().postDataJSON()?.type === 'row.update'),
+      timelinePicker.getByRole('button', { name: document.title, exact: true }).click(),
+    ]);
+    assert.ok(response.ok(), await response.text());
+    const scheduled = (await request<DbData>(timelineApi)).rows.find((row) => row.id === id);
+    assert.ok(scheduled);
+    assert.equal(scheduled.pageId, document.id);
+    return scheduled.cells;
+  };
+
+  await page.getByRole('button', { name: '다음 기간', exact: true }).click();
+  await timelineTrigger(3).click();
+  await timelineSearch.fill('빈 트랙');
+  await timelinePicker.getByRole('listitem').filter({ hasText: timelineTrackDoc.title }).waitFor();
+  assert.equal(await timelinePicker.getByRole('listitem').count(), 1);
+  const scheduledWeek = await scheduleTimelineRow(timelineTrackDoc, timelineTrackRow.rowId);
+  assert.equal(scheduledWeek[status.id], 'drop-active');
+  assert.equal(scheduledWeek[timelineStart.id], '2026-12-16');
+  assert.equal(scheduledWeek[timelineEnd.id] ?? null, null);
+  await timelineTrack(timelineTrackRow.rowId).locator('.qdb-timeline-bar').waitFor();
+  await timelineTrigger(2).waitFor();
+  await timelinePicker.getByRole('status').getByText('일치하는 페이지가 없습니다', { exact: true }).waitFor();
+  await timelineSearch.fill('');
+  assert.equal(await timelinePicker.getByRole('listitem').count(), 2);
+  await timelineSearch.press('Escape');
+  await timelinePicker.waitFor({ state: 'hidden' });
+
+  await page.getByRole('combobox', { name: '시간 단위' }).selectOption('month');
+  await page.locator('.qdb-timeline-controls').getByRole('button', { name: '오늘', exact: true }).click();
+  await timelineTrigger(2).click();
+  const scheduledMonth = await scheduleTimelineRow(timelineGroupDoc, timelineGroupRow.rowId);
+  assert.equal(scheduledMonth[status.id], 'drop-ready');
+  assert.equal(scheduledMonth[timelineStart.id], '2026-12-05');
+  assert.equal(scheduledMonth[timelineEnd.id], '2026-12-09');
+  await timelinePicker.waitFor();
+  await timelineTrigger(1).waitFor();
+  await page.reload();
+  await timelineTrigger(1).waitFor();
+
+  const timelineRangeView = 'import-timeline-range';
+  await request(`${timelineApi}/mutate`, 'POST', { type: 'view.add', view: {
+    id: timelineRangeView, name: '날짜 범위 타임라인', type: 'timeline', filters: [], sorts: [], dateProperty: timelineStart.id,
+  } });
+  await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineRangeView}`);
+  await page.locator('.qdb-timeline-scroll').evaluate((element) => { element.style.width = '730px'; });
+  await page.getByRole('combobox', { name: '시간 단위' }).selectOption('day');
+  await page.locator('.qdb-timeline-controls').getByRole('button', { name: '오늘', exact: true }).click();
+  await timelineTrigger(1).click();
+  const scheduledDay = await scheduleTimelineRow(timelineBarDoc, timelineBarRow.rowId);
+  assert.equal(scheduledDay[timelineStart.id], '2026-12-07T09:30/2026-12-07T12:30');
+  assert.equal(scheduledDay[timelineEnd.id] ?? null, null);
+  await timelinePicker.getByRole('status').getByText('표시할 항목이 없습니다.', { exact: true }).waitFor();
+  await timelineSearch.press('Escape');
+  await timelinePicker.waitFor({ state: 'hidden' });
+  await timelineTrigger(0).waitFor({ state: 'hidden' });
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified the Timeline no-date picker filters results, opens without changes, and saves date-only and timed ranges for existing rows.');
   console.log('Verified timeline imports on tracks and scheduled bars preserve page identity, adopt the group, and leave dates empty.');
 
   stage = 'importing sidebar documents on timeline table rows without setting dates';
+  await page.goto(`${origin}/${timelineDatabase.id}?view=${timelineViewId}`);
   const timelineTableRows = page.locator(`.qdb-timeline-table-row[data-row-id][data-group-key='${groupKey('drop-active')}']`);
   const timelineTableRow = (id: string) => timelineTableRows.and(page.locator(`[data-row-id="${id}"]`));
   const activeTimelineOrder = () => timelineTableRows.evaluateAll((rows) => rows.map((row) => row.getAttribute('data-row-id')));
