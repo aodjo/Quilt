@@ -43,6 +43,7 @@ import './view-settings-panel.css';
 import './row-hierarchy.css';
 
 const ROW_OPEN_MODES = ['side', 'center', 'page'] as const;
+type CalendarLayoutChange = Partial<Pick<DbView, 'calendarDisplayUnit' | 'calendarShowWeekends'>>;
 
 export interface DatabaseViewSettingsChanges {
   subItemsEnabled?: boolean;
@@ -70,7 +71,7 @@ export function ViewSettings({
   onManageSources,
   databaseLock,
   onConditionalColorsChange,
-  onCalendarWeekendsChange,
+  onCalendarLayoutChange,
   onSave,
   onDelete,
   onClose,
@@ -94,7 +95,7 @@ export function ViewSettings({
   onManageSources?: () => void;
   databaseLock?: ViewSettingsLock<Promise<unknown>>;
   onConditionalColorsChange?: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => Promise<DbConditionalColorRule[]>;
-  onCalendarWeekendsChange?: (showWeekends: boolean) => Promise<void>;
+  onCalendarLayoutChange?: (change: CalendarLayoutChange) => Promise<void>;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
@@ -155,17 +156,16 @@ export function ViewSettings({
     );
   });
   const patch = (fields: Partial<DbView>) => setDraft((current) => ({ ...current, ...fields }));
-  const toggleCalendarWeekends = async () => {
-    const calendarShowWeekends = draft.calendarShowWeekends === false;
-    if (creating || view.type !== 'calendar' || !onCalendarWeekendsChange) {
-      patch({ calendarShowWeekends });
+  const persistCalendarLayout = async (change: CalendarLayoutChange) => {
+    if (creating || view.type !== 'calendar' || !onCalendarLayoutChange) {
+      patch(change);
       return;
     }
     setBusy(true);
     setError('');
     try {
-      await onCalendarWeekendsChange(calendarShowWeekends);
-      patch({ calendarShowWeekends });
+      await onCalendarLayoutChange(change);
+      patch(change);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
     } finally {
@@ -538,6 +538,16 @@ export function ViewSettings({
                 </select>
               </label>
             </>}
+            {draft.type === 'calendar' && <label>
+              {t('dbx.calendar.displayUnit')}
+              <select value={draft.calendarDisplayUnit ?? 'month'} disabled={readOnly || busy}
+                onChange={(event) => void persistCalendarLayout({
+                  calendarDisplayUnit: event.currentTarget.value === 'week' ? 'week' : 'month',
+                })}>
+                <option value="month">{t('dbx.calendar.unit.month')}</option>
+                <option value="week">{t('dbx.calendar.unit.week')}</option>
+              </select>
+            </label>}
             {(draft.type === 'calendar' || draft.type === 'timeline') && (
               <label>
                 {t(draft.type === 'timeline' ? 'dbx.timeline.startProperty' : 'dbx.dateProperty')}
@@ -558,7 +568,7 @@ export function ViewSettings({
             {draft.type === 'calendar' && (
               <button type="button" className="qdb-column-action" role="switch"
                 aria-checked={draft.calendarShowWeekends !== false} disabled={readOnly || busy}
-                onClick={() => void toggleCalendarWeekends()}>
+                onClick={() => void persistCalendarLayout({ calendarShowWeekends: draft.calendarShowWeekends === false })}>
                 {t('dbx.calendar.showWeekends')}
                 <span className="qdb-column-switch" aria-hidden="true" />
               </button>

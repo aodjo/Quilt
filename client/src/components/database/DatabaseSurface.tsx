@@ -294,10 +294,8 @@ export function DatabaseSurface({
   const calendarScheduleDrag = useCalendarScheduleDrag();
   const calendarSchedulePending = useRef(false);
   const [calendarScheduleError, setCalendarScheduleError] = useState<{ scope: string; message: string }>();
-  const [limit, setLimit] = useState(100),
-    [month, setMonth] = useState(
-      () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-    );
+  const [limit, setLimit] = useState(100);
+  const [calendarAnchor, setCalendarAnchor] = useState(() => new Date());
   const [subItemExpansion, setSubItemExpansion] = useState<{ context: string; rows: Map<string, boolean> }>();
   const frozenDate = data.dateFilterSnapshot;
   useDatabaseDayClock(!frozenDate && (filterConditions(view.filters).some((filter) => !!filter.relativeDate) ||
@@ -687,21 +685,33 @@ export function DatabaseSurface({
   }
   if (view.type === 'calendar') {
     const date = viewDateProperty(data, view);
-    const leadingDays = (month.getDay() - dateContext.weekStartsOn + 7) % 7;
-    const start = new Date(month.getFullYear(), month.getMonth(), 1 - leadingDays);
+    const weekly = view.calendarDisplayUnit === 'week';
+    const year = calendarAnchor.getFullYear();
+    const month = calendarAnchor.getMonth();
+    const monthStart = new Date(year, month, 1);
+    const boundary = weekly ? calendarAnchor : monthStart;
+    const leadingDays = (boundary.getDay() - dateContext.weekStartsOn + 7) % 7;
+    const start = new Date(year, month, boundary.getDate() - leadingDays);
     const days = Array.from(
-      { length: 42 },
-      (_, index) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + index),
+      { length: weekly ? 7 : 42 },
+      (_, index) => new Date(year, month, boundary.getDate() - leadingDays + index),
     );
     const showWeekends = view.calendarShowWeekends !== false;
     const visibleDays = showWeekends ? days : days.filter((day) => day.getDay() !== 0 && day.getDay() !== 6);
+    const calendarPeriodLabel = weekly
+      ? new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long', day: 'numeric' }).formatRange(start, days[6]!)
+      : new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(monthStart);
+    const goToPeriod = (direction: -1 | 1) => setCalendarAnchor((current) =>
+      weekly ? new Date(current.getFullYear(), current.getMonth(), current.getDate() + direction * 7)
+        : new Date(current.getFullYear(), current.getMonth() + direction, 1));
     const dated = rows.map((row) => {
       const [start, end] = splitDatabaseDate(date ? rowValue(data, row, date) : null);
       return { row, start: start.slice(0, 10), end: (end || start).slice(0, 10) };
     });
     const unscheduled = dated.filter(({ start }) => !start).map(({ row }) => row);
     const today = new Date();
-    const monthIncludesToday = today.getFullYear() === month.getFullYear() && today.getMonth() === month.getMonth();
+    const todayKey = dayKey(today);
+    const monthIncludesToday = today.getFullYear() === year && today.getMonth() === month;
     const scheduleScope = JSON.stringify([databaseId, view.id, date?.id]);
     const canSchedule = !readOnly && date?.type === 'date' && !!onScheduleRow;
     const schedule = async (row: DbRow, day: string) => {
@@ -759,32 +769,30 @@ export function DatabaseSurface({
       );
     };
     return (
-      <div className="qdb-calendar" data-show-weekends={showWeekends}>
+      <div className="qdb-calendar" data-calendar-display-unit={weekly ? 'week' : 'month'} data-show-weekends={showWeekends}>
         <header>
-          <strong>
-            {new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(month)}
-          </strong>
+          <strong>{calendarPeriodLabel}</strong>
           {date && <DatabaseUnscheduledPicker rows={unscheduled} rowTitle={rowTitle} onOpenRow={onOpenRow}
             onScheduleRow={canSchedule ? (row) => schedule(row, dayKey(monthIncludesToday ? today : days[0]!)) : undefined}
             onDragStart={canSchedule ? (event, row) => calendarScheduleDrag.start(event, scheduleScope, row.id) : undefined}
             onDragEnd={calendarScheduleDrag.clear} />}
           <button
             type="button"
-            onClick={() => setMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1))}
+            onClick={() => setCalendarAnchor(new Date())}
           >
             {t('dbx.today')}
           </button>
           <button
             type="button"
-            aria-label={t('dbx.previousMonth')}
-            onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}
+            aria-label={t(weekly ? 'dbx.calendar.previousWeek' : 'dbx.previousMonth')}
+            onClick={() => goToPeriod(-1)}
           >
             <ChevronLeft size={16} />
           </button>
           <button
             type="button"
-            aria-label={t('dbx.nextMonth')}
-            onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}
+            aria-label={t(weekly ? 'dbx.calendar.nextWeek' : 'dbx.nextMonth')}
+            onClick={() => goToPeriod(1)}
           >
             <ChevronRight size={16} />
           </button>
@@ -812,7 +820,7 @@ export function DatabaseSurface({
                 return (
                   <div
                     key={key}
-                    className={`qdb-day${day.getMonth() !== month.getMonth() ? ' muted' : ''}${key === dayKey(today) ? ' today' : ''}`}
+                    className={`qdb-day${!weekly && day.getMonth() !== month ? ' muted' : ''}${key === todayKey ? ' today' : ''}`}
                     data-calendar-date={key}
                     {...sidebarDrop}
                     data-calendar-schedule-drop={calendarScheduleDrag.isHighlighted(scheduleScope, key) || undefined}

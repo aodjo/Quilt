@@ -1947,6 +1947,10 @@ function view(
     if (typeof value.calendarShowWeekends !== 'boolean') fail('Invalid calendar weekend visibility');
     result.calendarShowWeekends = value.calendarShowWeekends as boolean;
   }
+  if (result.type === 'calendar' && value.calendarDisplayUnit !== undefined) {
+    if (value.calendarDisplayUnit !== 'month' && value.calendarDisplayUnit !== 'week') fail('Invalid calendar display unit');
+    result.calendarDisplayUnit = value.calendarDisplayUnit as DbView['calendarDisplayUnit'];
+  }
   if (result.type === 'map' && value.mapBy !== undefined && value.mapBy !== '') {
     const propertyId = id(value.mapBy);
     if (properties.some(({ id, type }) => id === propertyId && type === 'place')) result.mapBy = propertyId;

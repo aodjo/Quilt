@@ -567,6 +567,7 @@ export interface DbView {
   subGroupBy?: string;
   subGroupSettings?: DbGroupSettings | null;
   dateProperty?: string;
+  calendarDisplayUnit?: 'month' | 'week';
   mapBy?: string;
   calendarShowWeekends?: boolean;
   timelineEndProperty?: string;

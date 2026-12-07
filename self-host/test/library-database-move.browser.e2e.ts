@@ -712,7 +712,7 @@ try {
   const timelineTrigger = (count: number) => page.getByRole('button', { name: `날짜 없음(${count})`, exact: true });
   await timelineTrigger(3).click();
   await timelinePicker.waitFor();
-  assert.equal(await timelineSearch.evaluate((input) => input === document.activeElement), true);
+  await page.waitForFunction(() => document.activeElement?.matches('.qdb-timeline .qdb-unscheduled-picker input'));
   assert.equal(await timelinePicker.getByRole('listitem').count(), 3);
   assert.equal(await timelinePicker.getByText('타임라인 날짜가 있는 행', { exact: true }).count(), 0);
   await timelineSearch.fill('날짜 막대');
@@ -1107,7 +1107,7 @@ try {
     await page.waitForFunction(() => document.activeElement?.matches('.qdb-calendar .qdb-unscheduled-picker input'));
   };
   const calendarValue = async (rowId: string) => (await request<DbData>(calendarApi)).rows.find(({ id }) => id === rowId)?.cells;
-  const recordSchedule = async (rowId: string, day: string, interaction: () => Promise<void>) => {
+  const recordSchedule = async (rowId: string, day: string, interaction: () => Promise<void>, visible = true) => {
     const [response] = await Promise.all([
       page.waitForResponse((entry) => new URL(entry.url()).pathname === `${calendarApi}/mutate` &&
         entry.request().postDataJSON()?.type === 'row.update' && entry.request().postDataJSON()?.id === rowId),
@@ -1115,7 +1115,7 @@ try {
     ]);
     assert.ok(response.ok(), await response.text());
     assert.deepEqual(response.request().postDataJSON()?.cells, { [activeDateId]: day });
-    await page.locator(`.qdb-day[data-calendar-date="${day}"] [data-row-id="${rowId}"]`).waitFor();
+    if (visible) await page.locator(`.qdb-day[data-calendar-date="${day}"] [data-row-id="${rowId}"]`).waitFor();
     assert.equal((await calendarValue(rowId))?.[activeDateId], day);
   };
 
@@ -1170,6 +1170,147 @@ try {
   await calendarToolbar.getByRole('button', { name: '날짜 없음(0)', exact: true }).waitFor();
   assert.equal((await calendarValue(calendarUndatedOpenId))?.[previousDateId], calendarDate);
   console.log('Verified searchable undated rows in native and linked calendars open separately or schedule by click or drag.');
+
+  stage = 'selecting Calendar Week in layout settings and preserving date interactions';
+  const weekClickRow = 'week-click-undated', weekDragRow = 'week-drag-undated', stillUndatedRow = 'week-still-undated';
+  const weekNextMonthRow = 'week-next-month-undated';
+  for (const [id, title] of [[weekClickRow, '주간 보기에서 선택할 항목'], [weekDragRow, '주간 보기에서 끌어놓을 항목'],
+    [weekNextMonthRow, '다른 달의 주에 배치할 항목'], [stillUndatedRow, '날짜 없이 남겨둘 항목']]) {
+    await request(`${calendarApi}/mutate`, 'POST', {
+      type: 'row.add', row: { id, cells: { title, [previousDateId]: calendarDate }, createdAt: now, updatedAt: now },
+    });
+  }
+  const weekSidebarDoc = await makePage('주간 보기의 날짜에 놓을 문서');
+  const unitDialog = page.getByRole('dialog', { name: '보기 설정', exact: true });
+  const openCalendarLayout = async () => {
+    await page.getByRole('button', { name: '보기 설정', exact: true }).click();
+    await unitDialog.locator('[data-view-settings-section="layout"]').click();
+    return unitDialog;
+  };
+  const setCalendarDisplayUnit = async (previous: 'month' | 'week', next: 'month' | 'week') => {
+    await openCalendarLayout();
+    const unit = unitDialog.getByRole('combobox', { name: '캘린더 표시 단위', exact: true });
+    assert.equal(await unit.inputValue(), previous);
+    const dateProperty = unitDialog.getByRole('combobox', { name: '날짜 속성', exact: true });
+    await dateProperty.selectOption(previousDateId);
+    await unit.selectOption(next);
+    await page.locator(`.qdb-calendar[data-calendar-display-unit="${next}"]`).waitFor();
+    await unit.and(page.locator('select:enabled')).waitFor();
+    assert.equal(await dateProperty.inputValue(), previousDateId);
+    await page.keyboard.press('Escape');
+    await unitDialog.waitFor({ state: 'hidden' });
+  };
+  const visibleWeekDays = () => page.locator('.qdb-calendar-grid > .qdb-day').evaluateAll((days) =>
+    days.map((day) => day.getAttribute('data-calendar-date')!));
+  const weekHeading = calendarToolbar.locator('strong');
+  const weekDate = (day: string) => page.locator(`.qdb-day[data-calendar-date="${day}"]`);
+  await page.goto(calendarUrl);
+  await page.locator('.qdb-calendar[data-calendar-display-unit="month"]').waitFor();
+  assert.equal((await visibleWeekDays()).length, 42);
+  await setCalendarDisplayUnit('month', 'week');
+  const thisWeekDates = await visibleWeekDays();
+  assert.equal(thisWeekDates.length, 7);
+  assert.ok(thisWeekDates.includes(todayDate));
+  assert.equal(new Date(`${thisWeekDates[0]}T00:00:00Z`).getUTCDay(), 0);
+  const weekHeadingText = await weekHeading.innerText();
+  const nextWeek = calendarToolbar.getByRole('button', { name: '다음 주', exact: true });
+  await nextWeek.click();
+  const nextWeekDates = await visibleWeekDays();
+  assert.equal(Date.parse(nextWeekDates[0]) - Date.parse(thisWeekDates[0]), 7 * 86_400_000);
+  assert.notEqual(await weekHeading.innerText(), weekHeadingText);
+  const previousWeek = calendarToolbar.getByRole('button', { name: '이전 주', exact: true });
+  await previousWeek.click();
+  assert.deepEqual(await visibleWeekDays(), thisWeekDates);
+  await nextWeek.click();
+  await calendarToolbar.getByRole('button', { name: '오늘', exact: true }).click();
+  assert.deepEqual(await visibleWeekDays(), thisWeekDates);
+
+  const todayInWeek = new Date(`${todayDate}T00:00:00Z`);
+  await (todayInWeek.getUTCDate() <= 24 ? nextWeek : previousWeek).click();
+  assert.ok(!(await visibleWeekDays()).includes(todayDate));
+  await clickUndated(4);
+  await recordSchedule(weekClickRow, todayDate, () =>
+    pickerPanel.getByRole('button', { name: '주간 보기에서 선택할 항목', exact: true }).click(), false);
+  await calendarToolbar.getByRole('button', { name: '날짜 없음(3)', exact: true }).click();
+
+  await calendarToolbar.getByRole('button', { name: '오늘', exact: true }).click();
+  const weekAnchor = new Date(todayInWeek);
+  while (weekAnchor.getUTCMonth() === todayInWeek.getUTCMonth()) {
+    await nextWeek.click();
+    weekAnchor.setUTCDate(weekAnchor.getUTCDate() + 7);
+  }
+  const [newMonthWeekStart] = await visibleWeekDays();
+  const setWeekends = async (show: boolean) => {
+    await openCalendarLayout();
+    const weekendToggle = unitDialog.getByRole('switch', { name: '주말 표시', exact: true });
+    await weekendToggle.click();
+    await page.locator(`.qdb-calendar[data-show-weekends="${show}"]`).waitFor();
+    await weekendToggle.and(page.locator('button:enabled')).waitFor();
+    await page.keyboard.press('Escape');
+    await unitDialog.waitFor({ state: 'hidden' });
+  };
+  await setWeekends(false);
+  assert.equal((await visibleWeekDays()).length, 5);
+  assert.ok(!(await visibleWeekDays()).includes(newMonthWeekStart));
+  await clickUndated(3);
+  await recordSchedule(weekNextMonthRow, newMonthWeekStart, () =>
+    pickerPanel.getByRole('button', { name: '다른 달의 주에 배치할 항목', exact: true }).click(), false);
+  await calendarToolbar.getByRole('button', { name: '날짜 없음(2)', exact: true }).click();
+  await setWeekends(true);
+  await weekDate(newMonthWeekStart).locator(`[data-row-id="${weekNextMonthRow}"]`).waitFor();
+
+  await calendarToolbar.getByRole('button', { name: '오늘', exact: true }).click();
+  await nextWeek.click();
+  const targetWeekDay = nextWeekDates[2];
+  await clickUndated(2);
+  await recordSchedule(weekDragRow, targetWeekDay, () => pickerPanel.getByRole('button', {
+    name: '주간 보기에서 끌어놓을 항목', exact: true,
+  }).dragTo(weekDate(targetWeekDay), { targetPosition: { x: 12, y: 45 } }));
+  await calendarToolbar.getByRole('button', { name: '날짜 없음(1)', exact: true }).click();
+  const unoccupiedWeekDate = await page.locator('.qdb-calendar-grid > .qdb-day').filter({
+    hasNot: page.locator('[data-row-id]'),
+  }).first().getAttribute('data-calendar-date');
+  assert.ok(unoccupiedWeekDate);
+  const weekSidebarResponse = await dragDocumentTo(weekSidebarDoc, weekDate(unoccupiedWeekDate), undefined, 16);
+  assert.deepEqual(weekSidebarResponse.request().postDataJSON(), {
+    ids: [weekSidebarDoc.id], destination: { kind: 'database', databaseId: calendarDatabase.id },
+    placement: { ...calendarPlacement, date: unoccupiedWeekDate },
+  });
+  const weekImport = ((await weekSidebarResponse.json()) as LibraryMoveResult).rows?.[0];
+  assert.equal(weekImport?.pageId, weekSidebarDoc.id);
+  assert.ok(weekImport);
+  assert.equal((await calendarValue(weekImport.rowId))?.[activeDateId], unoccupiedWeekDate);
+  assert.equal((await calendarValue(weekDragRow))?.[previousDateId], calendarDate);
+  assert.equal((await calendarValue(stillUndatedRow))?.[activeDateId] ?? null, null);
+  await page.reload();
+  await page.locator('.qdb-calendar[data-calendar-display-unit="week"]').waitFor();
+  assert.deepEqual(await visibleWeekDays(), thisWeekDates);
+  const savedWeek = (await request<DbData>(calendarApi)).views.find(({ id }) => id === calendarViewId);
+  assert.equal(savedWeek?.calendarDisplayUnit, 'week');
+  assert.equal(savedWeek?.dateProperty, activeDateId);
+  const invalidUnit = await owner.request.post(`${origin}${calendarApi}/mutate`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+    data: { type: 'view.update', id: calendarViewId, patch: { calendarDisplayUnit: 'day' } },
+  });
+  assert.equal(invalidUnit.status(), 400);
+
+  stage = 'saving the linked calendar unit independently';
+  await page.goto(`${origin}/${linkHost.id}?view=${calendarLinkId}`);
+  await page.locator('.qdb-calendar[data-calendar-display-unit="month"]').waitFor();
+  await setCalendarDisplayUnit('month', 'week');
+  await page.reload();
+  await page.locator('.qdb-calendar[data-calendar-display-unit="week"]').waitFor();
+  assert.deepEqual(await visibleWeekDays(), thisWeekDates);
+  assert.equal((await request<{ data: DbData }>(calendarLinkApi)).data.views[0]?.calendarDisplayUnit, 'week');
+  await setCalendarDisplayUnit('week', 'month');
+  const savedLinkedCalendarView = (await request<{ data: DbData }>(calendarLinkApi)).data.views[0];
+  assert.equal(savedLinkedCalendarView?.calendarDisplayUnit, 'month');
+  assert.equal(savedLinkedCalendarView?.dateProperty, activeDateId);
+  assert.equal((await request<DbData>(calendarApi)).views.find(({ id }) => id === calendarViewId)?.calendarDisplayUnit, 'week');
+  await page.goto(calendarUrl);
+  await setCalendarDisplayUnit('week', 'month');
+  assert.equal((await visibleWeekDays()).length, 42);
+  console.log('Verified native and linked Calendar display settings, weekly navigation, and dated drops without changing undated rows.');
 
   stage = 'dropping a sidebar document between cards in a grouped board';
   const boardId = 'import-board';
@@ -1416,12 +1557,6 @@ try {
     assert.equal(days.length, columns * 6);
     assert.equal(days.some(isWeekend), showWeekends);
     return days;
-  };
-  const openCalendarLayout = async () => {
-    await page.getByRole('button', { name: '보기 설정', exact: true }).click();
-    const settings = page.locator('dialog[data-view-settings-panel]');
-    await settings.locator('[data-view-settings-section="layout"]').click();
-    return settings;
   };
   await page.goto(nativeCalendarUrl);
   const allMonthDays = await assertCalendarColumns(true);

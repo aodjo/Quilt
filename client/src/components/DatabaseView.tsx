@@ -1773,11 +1773,11 @@ function DatabasePanel({
             const updated = await mutate({ type: 'view.conditionalColor', id: viewDialog.view.id, operation });
             return updated.views.find(({ id }) => id === viewDialog.view.id)?.conditionalColors ?? [];
           } : undefined}
-          onCalendarWeekendsChange={canConfigure && !viewDialog.creating ? async (calendarShowWeekends) => {
+          onCalendarLayoutChange={canConfigure && !viewDialog.creating ? async (patch) => {
             const id = viewDialog.view.id;
-            await mutate({ type: 'view.update', id, patch: { calendarShowWeekends } });
+            await mutate({ type: 'view.update', id, patch });
             setViewDialog((current) => current?.view.id === id ? {
-              ...current, savedView: { ...(current.savedView ?? current.view), calendarShowWeekends },
+              ...current, savedView: { ...(current.savedView ?? current.view), ...patch },
             } : current);
           } : undefined}
           onSave={saveView}

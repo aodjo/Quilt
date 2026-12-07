@@ -780,16 +780,16 @@ export function LinkedDatabaseBlock({
             void refresh.current();
             return conditionalColors;
           }}
-          onCalendarWeekendsChange={async (calendarShowWeekends) => {
-            const view = { ...settings.data.views[0], calendarShowWeekends, conditionalColors: undefined };
+          onCalendarLayoutChange={async (patch) => {
+            const view = { ...settings.data.views[0], ...patch, conditionalColors: undefined };
             const { viewRevision } = await api.updateLinkedDatabaseView(linkId, view, settings.viewRevision);
-            const updateWeekends = <Snapshot extends LinkedResult>(snapshot: Snapshot): Snapshot =>
+            const updateCalendarLayout = <Snapshot extends LinkedResult>(snapshot: Snapshot): Snapshot =>
               snapshot.viewRevision === settings.viewRevision ? {
                 ...snapshot, viewRevision, data: { ...snapshot.data,
-                  views: [{ ...snapshot.data.views[0], calendarShowWeekends }] },
+                  views: [{ ...snapshot.data.views[0], ...patch }] },
               } : snapshot;
-            setSettings((current) => current && updateWeekends(current));
-            setResult((current) => current && updateWeekends(current));
+            setSettings((current) => current && updateCalendarLayout(current));
+            setResult((current) => current && updateCalendarLayout(current));
             void refresh.current();
           }}
           onSave={async (view) => {
