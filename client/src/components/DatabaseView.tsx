@@ -398,6 +398,7 @@ function DatabasePanel({
       if (action.type === 'database.propertyVisibility' ||
           action.type === 'database.rowProperty.move' || action.type === 'database.rowProperty.pin' ||
           action.type === 'database.rowProperty.section' || action.type === 'database.rowProperty.placement' ||
+          action.type === 'property.relationDisplay' ||
           action.type === 'database.rowPage.options' || action.type === 'row.pageWidth' ||
           action.type === 'database.rowProperty.module' || action.type === 'database.rowLayout.reset') continue;
       try {

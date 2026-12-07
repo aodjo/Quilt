@@ -3187,7 +3187,7 @@ try {
     const [saved] = await Promise.all([
       page.waitForResponse((entry) => new URL(entry.url()).pathname === `${relationPickerApi}/mutate` &&
         entry.request().method() === 'POST' && entry.request().postDataJSON()?.type === 'property.relationDisplay'),
-      displayStatus.setChecked(checked),
+      displayStatus.click(),
     ]);
     assert.ok(saved.ok(), await saved.text());
     assert.deepEqual(saved.request().postDataJSON(), {
@@ -3195,6 +3195,7 @@ try {
       displayPropertyIds: checked ? [previewStatus.id] : [],
     });
     assert.deepEqual((await readRelationSettings())?.displayPropertyIds, checked ? [previewStatus.id] : undefined);
+    await displayStatus.and(page.locator(`input:${checked ? 'checked' : 'not(:checked)'}:enabled`)).waitFor();
   };
   await page.reload();
   await openRelationCell();

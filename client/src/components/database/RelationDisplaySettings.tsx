@@ -19,8 +19,9 @@ export function RelationDisplaySettings({ anchor, relation, onChange, onClose }:
   const [properties, setProperties] = useState<DbProperty[]>();
   const [loadingError, setLoadingError] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const [pending, setPending] = useState(false);
+  const [pendingSelection, setPendingSelection] = useState<string[]>();
   const { databaseId, displayPropertyIds = [] } = relation;
+  const visiblePropertyIds = pendingSelection ?? displayPropertyIds;
 
   useLayoutEffect(() => { close.current = onClose; }, [onClose]);
   useLayoutEffect(() => {
@@ -72,14 +73,14 @@ export function RelationDisplaySettings({ anchor, relation, onChange, onClose }:
 
   const toggle = async (id: string, checked: boolean) => {
     const next = checked ? [...displayPropertyIds, id] : displayPropertyIds.filter((value) => value !== id);
-    setPending(true);
+    setPendingSelection(next);
     setSaveError('');
     try {
       await onChange(databaseId, next);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : t('dbx.property.saveFailed'));
     } finally {
-      setPending(false);
+      setPendingSelection(undefined);
     }
   };
 
@@ -99,7 +100,7 @@ export function RelationDisplaySettings({ anchor, relation, onChange, onClose }:
         }
       }
     }}>
-      <div className="qdb-cell-choice-list" aria-busy={pending}>
+      <div className="qdb-cell-choice-list" aria-busy={!!pendingSelection}>
         {loadingError ? <p className="qdb-cell-picker-empty" role="alert">{t('dbx.property.targetFailed')}</p>
           : !properties ? <p className="qdb-cell-picker-empty" role="status">{t('common.loading')}</p>
             : properties.length === 0 ? <p className="qdb-cell-picker-empty">{t('dbx.cell.noChoices')}</p>
@@ -108,7 +109,8 @@ export function RelationDisplaySettings({ anchor, relation, onChange, onClose }:
                   <span aria-hidden="true" className="qdb-relation-display-property-icon">{propertyTypeIcon(property.type)}</span>
                   <span>{property.name}</span>
                   <input type="checkbox" data-relation-focus
-                    checked={property.type === 'title' || displayPropertyIds.includes(property.id)} disabled={pending || property.type === 'title'}
+                    checked={property.type === 'title' || visiblePropertyIds.includes(property.id)}
+                    disabled={!!pendingSelection || property.type === 'title'}
                     onChange={(event) => void toggle(property.id, event.target.checked)} />
                 </label>
               ))}
