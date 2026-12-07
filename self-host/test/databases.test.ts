@@ -6208,7 +6208,7 @@ test('Status category drops preserve mapped member statuses and replay the adopt
     const review = { id: 'target-review', name: 'Under review', color: 'blue', statusCategory: 'inProgress' } as const;
     const working = { id: 'target-working', name: 'Working', color: 'blue', statusCategory: 'inProgress' } as const;
     await save({ type: 'property.add', property: {
-      id: 'target-phase', name: 'Phase', type: 'status', statusDefaultOptionId: waiting.id,
+      id: 'target-phase', name: 'Phase', type: 'status', statusDefaultOptionId: verified.id,
       options: [done, verified, approved, accepted, waiting, review, working],
     } });
     for (const rowId of ['heading-incoming', 'tail-incoming', 'edge-incoming', 'empty-incoming']) {
