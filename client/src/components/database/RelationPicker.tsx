@@ -20,6 +20,8 @@ interface RelationPickerProps {
   renderPageLabel: (choice: CellChoice | undefined, title: string) => ReactNode;
 }
 
+interface CreateAttempt { body: DbRelationCreateRequest; outcomeUnknown: boolean }
+
 export function RelationPicker({
   relation, value, choices = [], onChange, onClose, onOpen, onUpdateDisplay, onCreatePage, renderPageLabel,
 }: RelationPickerProps) {
@@ -29,7 +31,7 @@ export function RelationPicker({
   const optionList = useRef<HTMLDivElement>(null);
   const displayTrigger = useRef<HTMLButtonElement>(null);
   const selectionWrite = useRef<Promise<unknown>>(undefined);
-  const createAttempt = useRef<{ body: DbRelationCreateRequest; outcomeUnknown: boolean }>(undefined);
+  const createAttempt = useRef<CreateAttempt>(undefined);
   const [optimisticSelection, setOptimisticSelection] = useState<string[]>();
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>();
@@ -74,6 +76,7 @@ export function RelationPicker({
     if (!canCreate || !relation || !onCreatePage || creating) return;
     setCreating(true);
     setCreateError('');
+    let submitted: CreateAttempt | undefined;
     try {
       await selectionWrite.current;
       const previous = createAttempt.current;
@@ -84,14 +87,15 @@ export function RelationPicker({
         outcomeUnknown: false,
       };
       createAttempt.current = attempt;
+      submitted = attempt;
       await onCreatePage(attempt.body);
       createAttempt.current = undefined;
       setQuery('');
       setActiveId(undefined);
       search.current?.focus({ preventScroll: true });
     } catch (error) {
-      if (createAttempt.current && (!(error instanceof ApiError) || error.status >= 500))
-        createAttempt.current.outcomeUnknown = true;
+      if (submitted && (!(error instanceof ApiError) || error.status === 408 || error.status >= 500))
+        submitted.outcomeUnknown = true;
       setCreateError(error instanceof Error ? error.message : t('dbx.cell.relationCreateFailed'));
     } finally {
       setCreating(false);
