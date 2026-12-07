@@ -253,10 +253,13 @@ export function CellDisplay({
         })}
       </span>
     );
-  if (property.type === 'relation')
+  if (property.type === 'relation') {
+    const hidden = new Set(property.relation?.hiddenRowIds);
+    const references = listValue(value).filter((id) => !hidden.has(id));
+    if (!references.length) return <span className="qdb-cell-empty" />;
     return (
       <span className="qdb-cell-chips">
-        {listValue(value).map((id) => {
+        {references.map((id) => {
           const choice = choices.find((item) => item.id === id);
           const title = choice ? choice.title || t('common.untitled') : t('dbx.cell.unavailableRelation');
           return (
@@ -277,6 +280,7 @@ export function CellDisplay({
         })}
       </span>
     );
+  }
   if (['person', 'created_by', 'last_edited_by'].includes(property.type))
     return (
       <span className="qdb-cell-chips">

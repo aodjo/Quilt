@@ -40,11 +40,14 @@ export function RelationPicker({
   const [createError, setCreateError] = useState('');
   const selected = optimisticSelection ?? value;
   const single = relation?.limit === 1;
+  const hidden = new Set(relation?.hiddenRowIds);
+  const visibleSelected = selected.filter((id) => !hidden.has(id));
   // A limit change preserves prior links. The first link occupies the one-page picker slot.
-  const linked = single ? selected.slice(0, 1) : selected;
+  const linked = single ? visibleSelected.slice(0, 1) : visibleSelected;
   const choicesById = new Map(choices.map((choice) => [choice.id, choice]));
   const normalizedQuery = normalizeSearch(query);
-  const available = choices.filter((choice) => !linked.includes(choice.id) && normalizeSearch(choice.title).includes(normalizedQuery));
+  const available = choices.filter(({ id, title }) => !hidden.has(id) &&
+    !linked.includes(id) && normalizeSearch(title).includes(normalizedQuery));
   const title = query.trim();
   const canCreate = !!(onCreatePage && relation && title && title.length <= 1000);
   const count = available.length + (canCreate ? 1 : 0);
