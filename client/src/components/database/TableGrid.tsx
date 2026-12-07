@@ -119,7 +119,7 @@ interface RowPlacement {
 type RowDropSide = 'before' | 'after';
 type RowDropPosition = { target: RowPlacement; side: RowDropSide; edge?: RowDropSide };
 type TableBoundaryTransfer =
-  | { position: 'last'; statusFilter?: DatabaseRowTransferStatusFilter }
+  | { position: 'last'; titleContains?: string; statusFilter?: DatabaseRowTransferStatusFilter }
   | { position: 'first' | 'last'; group: LibraryDatabaseDropGroup };
 const tableEdgeKey = (groupKey: string | undefined, edge: RowDropSide) => JSON.stringify(['edge', groupKey, edge]);
 interface CellInteraction {
@@ -399,12 +399,14 @@ export function TableGrid({
     !view.groupBy && !transferView.saved.groupBy && !view.sorts.length ? transferView.saved : undefined;
   const transferTitleContains = savedFilterView && databaseRowTransferTitleFilter(data, savedFilterView);
   const transferStatusFilter = savedFilterView && databaseRowTransferStatusFilter(data, savedFilterView);
+  const transferFilter = transferTitleContains ? { titleContains: transferTitleContains }
+    : transferStatusFilter ? { statusFilter: transferStatusFilter } : undefined;
   const savedTransferGroup = transferView && !transferView.hasLocalChanges
     ? databaseRowTransferGroup(data, transferView.saved) : undefined;
   const canTransferIntoGroup = savedTransferGroup && savedTransferGroup.id === databaseRowTransferGroup(data, view)?.id;
   const transferTarget = !readOnly && databaseId && sidebarDocumentTarget &&
     (!view.groupBy || canTransferIntoGroup) && !view.subGroupBy && view.subItemsFilter !== 'children' &&
-    (!hasTransferFilters || transferTitleContains || transferStatusFilter) && !view.chartSlices?.length && !quickSearchActive
+    (!hasTransferFilters || transferFilter) && !view.chartSlices?.length && !quickSearchActive
     ? { databaseId, ...sidebarDocumentTarget } : undefined;
   const canInsertSidebarPage = !groupProperty || canImportIntoDatabaseGroup(groupProperty);
   const sidebarImport = useSidebarDocumentImport(databaseId, view.id, readOnly ? undefined : sidebarDocumentTarget);
@@ -673,8 +675,7 @@ export function TableGrid({
       const placement = boundaryTransfer ?? (
         position?.edge && !position.target.row.parentRowId && (!grouped || group) ? {
           position: position.edge, rowId: position.target.row.id,
-          ...(transferTitleContains && { titleContains: transferTitleContains }),
-          ...(transferStatusFilter && { statusFilter: transferStatusFilter }),
+          ...transferFilter,
           ...(group && { group }),
         } : undefined
       );
@@ -742,10 +743,10 @@ export function TableGrid({
     return target ? { target, side: edge } : undefined;
   };
   const tableEdgeDropProps = (groupKey: string | undefined, edge: RowDropSide) => {
-    const emptyView = transferStatusFilter ? selectableRows.length === 0 : !hasTransferFilters && data.rows.length === 0;
+    const emptyView = transferFilter ? selectableRows.length === 0 : !hasTransferFilters && data.rows.length === 0;
     const emptyTable = !grouped && groupKey === undefined && emptyView && !view.sorts.length && !confirmReorderSorts;
     const boundaryTransfer = edge === 'after' ? (emptyTable
-      ? { position: 'last', ...(transferStatusFilter && { statusFilter: transferStatusFilter }) } as const
+      ? { position: 'last', ...transferFilter } as const
       : groupBoundaryTransfer('last', groupKey)) : undefined;
     return rowDropProps(tableEdgeKey(groupKey, edge), () => tableEdgePosition(
       groupKey === undefined ? placements : groupsByKey.get(groupKey)?.placements ?? [], edge,
