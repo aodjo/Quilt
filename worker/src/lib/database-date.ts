@@ -51,6 +51,27 @@ export function moveDatabaseCalendarDate(value: string, fromDay: string, toDay: 
   return `${movedStart}/${movedEnd}`;
 }
 
+export type CalendarResizeEdge = 'start' | 'end';
+
+export function resizeDatabaseCalendarDate(value: string, edge: CalendarResizeEdge, day: string): string | undefined {
+  if (!validDatabaseDay(day)) return;
+  const [start, end] = splitDatabaseDate(value);
+  if (!validDatabaseDate(start) || (value.includes('/') &&
+      (!validDatabaseDate(end) || Date.parse(end) < Date.parse(start)))) return;
+  const last = end || start;
+  const firstDay = start.slice(0, 10);
+  const lastDay = last.slice(0, 10);
+  const endpoint = edge === 'start' ? start : last;
+  const capped = edge === 'start' && day > lastDay ? lastDay : edge === 'end' && day < firstDay ? firstDay : day;
+  if (capped === endpoint.slice(0, 10)) return;
+  const moved = capped + endpoint.slice(10);
+  const nextStart = edge === 'start' ? moved : start;
+  const nextEnd = edge === 'end' ? moved : last;
+  if (!validDatabaseDate(moved) || nextEnd.slice(0, 10) < nextStart.slice(0, 10) ||
+      Date.parse(nextEnd) < Date.parse(nextStart)) return;
+  return `${nextStart}/${nextEnd}`;
+}
+
 export function databaseCalendarDay(year: number, month: number, day: number): number {
   // Unlike Date.UTC(), setUTCFullYear() preserves years 0 through 99.
   return new Date(0).setUTCFullYear(year, month, day);

@@ -8,6 +8,7 @@ import { useListSidebarDocumentDrop } from './useListSidebarDocumentDrop';
 import { useCalendarSidebarDocumentDrop } from './useCalendarSidebarDocumentDrop';
 import { DatabaseUnscheduledPicker } from './DatabaseUnscheduledPicker';
 import { useCalendarScheduleDrag, type CalendarEventSource } from './useCalendarScheduleDrag';
+import { CalendarResizeHandles } from './CalendarResizeHandles';
 import {
   Archive,
   ChevronLeft,
@@ -48,7 +49,7 @@ import {
 } from '../../lib/databaseSubItems';
 import type { DbBulkRowMutation, DbChartSlice, DbDashboardFilter, DbDashboardRow, DbGroupSettings, DbTimelineScale } from '../../../../worker/src/lib/database-types';
 import type { DashboardViewMutation } from './DashboardWidgetViewSettings';
-import { moveDatabaseCalendarDate, splitDatabaseDate } from '../../../../worker/src/lib/database-date';
+import { moveDatabaseCalendarDate, resizeDatabaseCalendarDate, splitDatabaseDate, type CalendarResizeEdge } from '../../../../worker/src/lib/database-date';
 import { createDatabaseDateFilterContext } from '../../../../worker/src/lib/database-date-filter';
 import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import { useDatabaseDayClock } from '../../hooks/useDatabaseDayClock';
@@ -719,11 +720,13 @@ export function DatabaseSurface({
     const monthIncludesToday = today.getFullYear() === year && today.getMonth() === month;
     const scheduleScope = JSON.stringify([databaseId, view.id, date?.id]);
     const canSchedule = !readOnly && date?.type === 'date' && !!onScheduleRow;
-    const schedule = async (row: DbRow, day: string, scheduled?: CalendarEventSource) => {
+    const schedule = async (row: DbRow, day: string, scheduled?: CalendarEventSource, edge?: CalendarResizeEdge) => {
       if (!canSchedule || calendarSchedulePending.current) return;
       const current = rowValue(data, row, date);
       if (scheduled ? current !== scheduled.value : !!current) return;
-      const value = scheduled ? moveDatabaseCalendarDate(scheduled.value, scheduled.day, day) : day;
+      const value = !scheduled ? day : edge
+        ? resizeDatabaseCalendarDate(scheduled.value, edge, day)
+        : moveDatabaseCalendarDate(scheduled.value, scheduled.day, day);
       if (!value) return;
       calendarSchedulePending.current = true;
       setCalendarScheduleError(undefined);
@@ -733,16 +736,15 @@ export function DatabaseSurface({
         calendarSchedulePending.current = false;
       }
     };
-    const scheduleDrop = (rowId: string, day: string, scheduled?: CalendarEventSource) => {
+    const scheduleDrop = (rowId: string, day: string, scheduled?: CalendarEventSource, edge?: CalendarResizeEdge) => {
       const row = rows.find(({ id }) => id === rowId);
-      if (row) void schedule(row, day, scheduled).catch((error: unknown) => setCalendarScheduleError({
+      if (row) void schedule(row, day, scheduled, edge).catch((error: unknown) => setCalendarScheduleError({
         scope: scheduleScope, message: error instanceof Error ? error.message : t('dbx.saveFailed'),
       }));
     };
-    const calendarRow = (row: DbRow, dates: readonly string[], rangeStartsHere: boolean) => {
+    const calendarRow = (row: DbRow, dates: readonly string[], rangeStartsHere: boolean, current: DbValue | undefined) => {
       const hasCard = data.subItemsEnabled || rowDiscussions?.canComment || rowDiscussionCount(row, rowDiscussions) > 0;
       const color = conditionalColor?.(row)?.row;
-      const current = date && rowValue(data, row, date);
       const movable = canSchedule && typeof current === 'string' && !!current;
       const [startDate] = splitDatabaseDate(current);
       const eventTime = rangeStartsHere && startDate.includes('T') &&
@@ -802,6 +804,15 @@ export function DatabaseSurface({
     const calendarSpan = (span: CalendarWeekSpan<DbRow>, weekDays: readonly string[]) => {
       const { row, firstDayIndex, lastDayIndex, lane, rangeStartsHere, rangeEndsHere } = span;
       const dates = weekDays.slice(firstDayIndex, lastDayIndex + 1);
+      const current = date && rowValue(data, row, date);
+      const resizeStart = rangeStartsHere ? dates[0] : undefined;
+      const resizeEnd = rangeEndsHere ? dates.at(-1) : undefined;
+      const resize = canSchedule && typeof current === 'string' && (resizeStart || resizeEnd)
+        ? <CalendarResizeHandles title={rowTitle(row)} start={resizeStart} end={resizeEnd} onResize={(edge, day) => {
+            const endpoint = edge === 'start' ? resizeStart : resizeEnd;
+            if (endpoint) scheduleDrop(row.id, day, { day: endpoint, value: current }, edge);
+          }} />
+        : null;
       const range = dates.length > 1 || !rangeStartsHere || !rangeEndsHere;
       const drop = date?.type === 'date' ? calendarDocumentDrop.dropProps(date.id, dates, row.id) : {};
       const receive = (event: DragEvent<HTMLDivElement>) => {
@@ -821,6 +832,7 @@ export function DatabaseSurface({
           data-calendar-range={range || undefined}
           data-range-start={rangeStartsHere}
           data-range-end={rangeEndsHere}
+          data-calendar-resizable={!!resize || undefined}
           style={{ gridColumn: dates.length > 1 ? `${firstDayIndex + 1} / span ${dates.length}` : undefined, gridRow: lane + 2 }}
           data-calendar-document-drop={drop['data-calendar-document-drop']}
           onDragOver={receive}
@@ -830,7 +842,8 @@ export function DatabaseSurface({
             drop.onDragLeave?.(event);
           }}
         >
-          {calendarRow(row, dates, rangeStartsHere)}
+          {calendarRow(row, dates, rangeStartsHere, current)}
+          {resize}
         </div>
       );
     };

@@ -1532,6 +1532,66 @@ try {
   await movedTimedSpan.waitFor();
   assert.equal(await movedTimedSpan.locator('time').innerText(), '오전 9:30');
   assert.equal((await calendarValue(timedEventId))?.[previousDateId], calendarDate);
+  stage = 'resizing true linked calendar endpoints while keeping their original times';
+  const resizeHandle = (title: string, day: string, edge: 'start' | 'end') => page.getByRole('button', {
+    name: `${title} ${edge === 'start' ? '시작일' : '종료일'} 조정`, exact: true,
+  }).and(page.locator(`.qdb-calendar-resize-handle[data-date="${day}"]`));
+  const dragCalendarEdge = async (handle: Locator, day: string) => {
+    await handle.locator('xpath=ancestor::*[@data-calendar-resizable][1]').hover();
+    const [edge, cell] = await Promise.all([handle.boundingBox(), weekDate(day).boundingBox()]);
+    assert.ok(edge && cell);
+    await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(cell.x + cell.width / 2, cell.y + cell.height / 2, { steps: 6 });
+    const outline = weekDate(day).and(page.locator('[data-calendar-resize-preview]'));
+    await outline.waitFor();
+    await page.mouse.up();
+    await outline.waitFor({ state: 'hidden' });
+  };
+  const timedTitle = '시간과 기간을 유지하는 기존 일정';
+  const linkedStart = resizeHandle(timedTitle, calendarWednesday, 'start');
+  const linkedEnd = resizeHandle(timedTitle, calendarFriday, 'end');
+  await linkedStart.waitFor();
+  await linkedEnd.waitFor();
+  assert.equal(await resizeHandle(timedTitle, calendarThursday, 'start').count(), 0);
+  assert.equal(await resizeHandle(timedTitle, calendarThursday, 'end').count(), 0);
+  await recordSchedule(timedEventId, rangeValue(calendarTuesday, calendarFriday),
+    () => dragCalendarEdge(linkedStart, calendarTuesday), false);
+  await resizeHandle(timedTitle, calendarTuesday, 'start').waitFor();
+  await recordSchedule(timedEventId, rangeValue(calendarTuesday, calendarThursday),
+    () => dragCalendarEdge(linkedEnd, calendarThursday), false);
+  await resizeHandle(timedTitle, calendarThursday, 'end').waitFor();
+  await recordSchedule(timedEventId, rangeValue(calendarTuesday, calendarTuesday),
+    () => dragCalendarEdge(resizeHandle(timedTitle, calendarThursday, 'end'), calendarMonday), false);
+  const clampedEnd = resizeHandle(timedTitle, calendarTuesday, 'end');
+  await clampedEnd.waitFor();
+  const beforeRepeatedClamp = (await request<DbData>(calendarApi)).revision;
+  await dragCalendarEdge(clampedEnd, calendarMonday);
+  assert.equal((await request<DbData>(calendarApi)).revision, beforeRepeatedClamp);
+  await page.reload();
+  await resizeHandle(timedTitle, calendarTuesday, 'start').waitFor();
+  await clampedEnd.waitFor();
+  assert.equal((await calendarValue(timedEventId))?.[activeDateId], rangeValue(calendarTuesday, calendarTuesday));
+  assert.equal((await calendarValue(timedEventId))?.[previousDateId], calendarDate);
+
+  stage = 'extending a single-date calendar event into a range and undoing it';
+  await page.goto(calendarUrl);
+  const singleTitle = '주간 보기에서 옮기는 기존 일정';
+  await resizeHandle(singleTitle, calendarWednesday, 'start').waitFor();
+  const nativeEnd = resizeHandle(singleTitle, calendarWednesday, 'end');
+  await recordSchedule(singleEventId, `${calendarWednesday}/${calendarThursday}`,
+    () => dragCalendarEdge(nativeEnd, calendarThursday), false);
+  await resizeHandle(singleTitle, calendarThursday, 'end').waitFor();
+  assert.equal(await nativeEnd.count(), 0);
+  assert.equal((await request<DbData>(calendarApi)).rows.find(({ id }) => id === singleEventId)?.pageId, eventPageId);
+  await readBody(eventPage, existingEventBody);
+  await restoreRescheduledEvent('undo', calendarWednesday);
+  await resizeHandle(singleTitle, calendarWednesday, 'end').waitFor();
+  await recordSchedule(singleEventId, `${calendarTuesday}/${calendarWednesday}`,
+    () => resizeHandle(singleTitle, calendarWednesday, 'start').press('ArrowLeft'), false);
+  await resizeHandle(singleTitle, calendarTuesday, 'start').waitFor();
+  console.log('Verified actual calendar range endpoints preview and resize independently, preserve timed values and original pages, and support undo and keyboard controls.');
+
   const currentEventLink = await request<{ viewRevision: string; data: DbData }>(calendarLinkApi);
   await request(calendarLinkApi, 'PATCH', { viewRevision: currentEventLink.viewRevision, view: originalEventLink.data.views[0] });
   await request(`${calendarApi}/mutate`, 'POST', { type: 'view.update', id: calendarViewId, patch: {

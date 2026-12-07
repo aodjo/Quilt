@@ -1582,6 +1582,8 @@
   "dbx.calendar.unit.week": "Week",
   "dbx.calendar.previousWeek": "Previous week",
   "dbx.calendar.nextWeek": "Next week",
+  "dbx.calendar.resizeStart": "Move start of {title}",
+  "dbx.calendar.resizeEnd": "Move end of {title}",
   "dbx.today": "Today",
   "dbx.previousMonth": "Previous month",
   "dbx.nextMonth": "Next month",
