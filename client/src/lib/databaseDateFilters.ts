@@ -1,5 +1,6 @@
 import { DATABASE_DATE_TYPES, splitDatabaseDate } from '../../../worker/src/lib/database-date';
 import { isDatabaseDateFilterOperand } from '../../../worker/src/lib/database-date-filter';
+import { databaseCalendarDateProperties, databaseFormulaOutputType } from '../../../worker/src/lib/database-formula';
 import type { DbData, DbFilter, DbProperty, DbRelativeDate } from '../../../worker/src/lib/database-types';
 
 const POINT_OPERATORS = ['equals', 'not_equals', 'before', 'after', 'on_or_before', 'on_or_after'] as const;
@@ -16,10 +17,15 @@ export const isDatabaseDateProperty = (property?: DbProperty) =>
 
 export function defaultDatabaseDateFilter(property: DbProperty | undefined, computedDate: boolean):
   Pick<DbFilter, 'operator' | 'relativeDate' | 'dateEndpoint'> | undefined {
-  if (isDateRangeRollup(property))
+  if (isDateRangeRollup(property) || property?.type === 'date' || (property?.type === 'formula' && computedDate))
     return { operator: 'is_relative', relativeDate: { kind: 'current', unit: 'week' }, dateEndpoint: 'start' };
+  if (property?.type === 'created_time') return { operator: 'equals' };
   if (isDatabaseDateProperty(property) || computedDate)
     return { operator: 'equals', relativeDate: { kind: 'point', unit: 'day', offset: 0 } };
+}
+
+export function isTextDatabaseFormula(property?: DbProperty) {
+  return property?.type === 'formula' && databaseFormulaOutputType(property.formula ?? '') === 'text';
 }
 
 const isPointOperator = (operator: DbFilter['operator']) => POINT_OPERATORS.some((value) => value === operator);
@@ -27,10 +33,11 @@ export const isSpecialDateOperator = (operator: DbFilter['operator']) => SPECIAL
 
 export function computedDatabaseDateProperties(data: Pick<DbData, 'schema' | 'computed'>) {
   const candidates = new Set<string>();
-  const dates = new Set<string>();
+  const dates = new Set(databaseCalendarDateProperties(data.schema.properties)
+    .filter(({ type }) => type === 'formula').map(({ id }) => id));
   for (const property of data.schema.properties) {
     if (isDateRangeRollup(property)) dates.add(property.id);
-    else if (property.type === 'formula' || property.type === 'rollup') candidates.add(property.id);
+    else if (property.type === 'rollup') candidates.add(property.id);
   }
   if (!candidates.size) return dates;
   for (const cells of Object.values(data.computed ?? {})) {

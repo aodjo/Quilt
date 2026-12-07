@@ -2608,6 +2608,91 @@ try {
   await page.clock.setFixedTime(new Date(now));
   console.log('Verified empty and populated Date range rollups default to this week, with Start/End matching and persisted edits.');
 
+  stage = 'choosing default filters for dates, typed formulas and creation timestamps';
+  const filterTimestamp = { id: 'date-filter-created-time', name: '필터용 생성 일시', type: 'created_time' };
+  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'property.add', property: filterTimestamp });
+  const openDefaultFilter = async (name: string) => {
+    await page.getByRole('button', { name: '필터', exact: true }).click();
+    await page.getByRole('dialog', { name: '필터 기준', exact: true }).getByRole('option', { name, exact: true }).click();
+    const filter = page.getByRole('dialog', { name: `${name} 필터`, exact: true });
+    await filter.waitFor();
+    return filter;
+  };
+  const removeDefaultFilter = async (filter: Locator) => {
+    await filter.getByRole('button', { name: '필터 삭제', exact: true }).click();
+    await filter.waitFor({ state: 'hidden' });
+  };
+  const assertTextFormulaFilter = async (filter: Locator) => {
+    assert.equal(await filter.getByRole('combobox', { name: '조건', exact: true }).inputValue(), 'contains');
+    assert.equal(await filter.getByRole('textbox', { name: '필터 값', exact: true }).inputValue(), '');
+    assert.equal(await filter.locator('[data-database-date-filter]').count(), 0);
+  };
+  const assertCreatedTimeFilter = async (filter: Locator) => {
+    assert.equal(await filter.getByRole('combobox', { name: '조건', exact: true }).inputValue(), 'equals');
+    assert.equal(await filter.locator('input[type="date"]').inputValue(), '');
+    assert.equal(await rollupEndpoint(filter).count(), 0);
+  };
+  await page.clock.setFixedTime(formulaCalendarClock);
+  const populatedFormulaData = await request<DbData>(formulaCalendarApi);
+  assert.equal(populatedFormulaData.computed?.[formulaCalendarRowId]?.[formulaCalendarPropertyId], formulaDay);
+  assert.equal(populatedFormulaData.computed?.[formulaCalendarRowId]?.[formulaCalendarTextId], inputDay);
+  const formulaInputRows = populatedFormulaData.rows.filter(({ cells }) => cells[formulaCalendarDateId] != null);
+  const setFormulaInput = (id: string, value: string | null) => request(`${formulaCalendarApi}/mutate`, 'POST', {
+    type: 'row.update', id, cells: { [formulaCalendarDateId]: value },
+  });
+  for (const empty of [false, true]) {
+    if (empty) {
+      for (const { id } of formulaInputRows) await setFormulaInput(id, null);
+      const emptyFormulaData = await request<DbData>(formulaCalendarApi);
+      assert.ok(emptyFormulaData.rows.every(({ id }) => emptyFormulaData.computed?.[id]?.[formulaCalendarPropertyId] == null &&
+        emptyFormulaData.computed?.[id]?.[formulaCalendarTextId] == null));
+    }
+    await page.goto(rollupFilterUrl);
+    const typedDate = await openDefaultFilter('계산된 날짜');
+    await assertRollupFilterDefaults(typedDate);
+    await removeDefaultFilter(typedDate);
+    const typedText = await openDefaultFilter('날짜 모양 텍스트');
+    await assertTextFormulaFilter(typedText);
+    await removeDefaultFilter(typedText);
+  }
+  for (const { id, cells } of formulaInputRows) await setFormulaInput(id, String(cells[formulaCalendarDateId]));
+  await page.goto(rollupFilterUrl);
+  const ordinaryDate = await openDefaultFilter('기준 날짜');
+  await assertRollupFilterDefaults(ordinaryDate);
+  await removeDefaultFilter(ordinaryDate);
+  const createdTime = await openDefaultFilter(filterTimestamp.name);
+  await assertCreatedTimeFilter(createdTime);
+  await removeDefaultFilter(createdTime);
+
+  await page.getByRole('button', { name: '보기 설정', exact: true }).click();
+  await advancedRollupSettings.locator('[data-view-settings-section="filters"]').click();
+  await advancedRollupSettings.getByRole('button', { name: '필터 추가', exact: true }).click();
+  const advancedDateProperty = advancedRollupRule.getByRole('combobox', { name: '필터 속성', exact: true });
+  await advancedDateProperty.selectOption(formulaCalendarDateId);
+  await assertRollupFilterDefaults(advancedRollupRule);
+  await advancedDateProperty.selectOption(formulaCalendarPropertyId);
+  await assertRollupFilterDefaults(advancedRollupRule);
+  await advancedDateProperty.selectOption(formulaCalendarTextId);
+  await assertTextFormulaFilter(advancedRollupRule);
+  await advancedDateProperty.selectOption(filterTimestamp.id);
+  await assertCreatedTimeFilter(advancedRollupRule);
+  await page.keyboard.press('Escape');
+  await advancedRollupSettings.waitFor({ state: 'hidden' });
+
+  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.update', id: rangeTable.id, patch: { filters: [{
+    id: 'saved-date-equals-today', propertyId: formulaCalendarDateId, operator: 'equals',
+    relativeDate: { kind: 'point', unit: 'day', offset: 0 },
+  }] } });
+  await page.reload();
+  await page.locator('.qdb-quick-filter-chip').filter({ hasText: '기준 날짜' }).click();
+  const savedDateFilter = page.getByRole('dialog', { name: '기준 날짜 필터', exact: true });
+  assert.equal(await savedDateFilter.getByRole('combobox', { name: '조건', exact: true }).inputValue(), 'equals');
+  assert.equal(await savedDateFilter.getByRole('combobox', { name: '비교 날짜', exact: true }).inputValue(), 'today');
+  await request(`${formulaCalendarApi}/mutate`, 'POST', { type: 'view.update', id: rangeTable.id,
+    patch: { filters: rangeTable.filters } });
+  await page.clock.setFixedTime(new Date(now));
+  console.log('Verified Date and typed date formulas default to this week, text formulas stay textual, creation time starts blank, and saved Today filters persist.');
+
   stage = 'displaying computed rollup ranges as localized durations';
   const daysSourceId = 'duration-days-source';
   const singleSourceId = 'duration-single-source';

@@ -480,19 +480,23 @@ function formulaOutputType(expr: Expr, properties: readonly DbProperty[]): Formu
   }
 }
 
+export function databaseFormulaOutputType(source: string, properties: readonly DbProperty[] = []): FormulaOutput {
+  if (!source.trim()) return 'empty';
+  try {
+    return formulaOutputType(new Parser(source).parse(), properties);
+  } catch {
+    return 'unknown';
+  }
+}
+
 export function buttonFormulaOutputError(
   source: string, type: DbProperty['type'], properties: readonly DbProperty[] = [],
 ): boolean {
-  if (!source.trim()) return false;
-  try {
-    const output = formulaOutputType(new Parser(source).parse(), properties);
-    if (output === 'unknown' || output === 'empty') return false;
-    if (type === 'multi_select') return output !== 'list';
-    if (type === 'number' || type === 'checkbox') return output !== type;
-    return output !== 'text';
-  } catch {
-    return false;
-  }
+  const output = databaseFormulaOutputType(source, properties);
+  if (output === 'unknown' || output === 'empty') return false;
+  if (type === 'multi_select') return output !== 'list';
+  if (type === 'number' || type === 'checkbox') return output !== type;
+  return output !== 'text';
 }
 
 function valid(value: unknown): DbValue {

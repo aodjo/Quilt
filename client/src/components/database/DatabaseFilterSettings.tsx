@@ -26,7 +26,7 @@ import { normalizeSearch } from '../../lib/searchText';
 import type { CellChoice } from './CellValue';
 import {
   DATABASE_DATE_FILTER_OPERATORS, databaseDateFilterChange, defaultDatabaseDateFilter, isDatabaseDateFilterValue,
-  isDatabaseDateProperty, isSpecialDateOperator,
+  isDatabaseDateProperty, isSpecialDateOperator, isTextDatabaseFormula,
 } from '../../lib/databaseDateFilters';
 import { DatabaseDateFilterValue } from './DatabaseDateFilterValue';
 
@@ -299,7 +299,7 @@ function FilterRule({
     let operator = filter.operator;
     if (nextDate) operator = nextDate.operator;
     else if (nextStatus && !isStatusEquality(operator)) operator = 'equals';
-    else if (!nextStatus && (dateProperty || filter.relativeDate || filter.dateRange || isSpecialDateOperator(operator)))
+    else if (!nextStatus && (isTextDatabaseFormula(next) || dateProperty || filter.relativeDate || filter.dateRange || isSpecialDateOperator(operator)))
       operator = 'contains';
     update({
       propertyId, operator,
