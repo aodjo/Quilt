@@ -6,6 +6,7 @@ import type { LibraryDestinationPlacement } from './library-move';
 import { pagePermissionRankQuery } from './permissions';
 import type { RowMoveReciprocalDelta } from './database-row-move-reciprocal';
 import type { DatabaseRowMoveSiblingSnapshot } from './database-row-move-sibling';
+import type { StoredDatabaseRowViewPlacement } from './database-row-view-placement';
 
 export interface UndoMovedRow {
   source: DbRow;
@@ -19,6 +20,7 @@ export interface MoveUndoSnapshot {
   destination: LibraryMoveDestination;
   targetStartCount?: number;
   sibling?: DatabaseRowMoveSiblingSnapshot;
+  rowViewPlacement?: StoredDatabaseRowViewPlacement;
   placement: LibraryDestinationPlacement;
   moved: UndoMovedRow[];
   sourceOrder: string[];

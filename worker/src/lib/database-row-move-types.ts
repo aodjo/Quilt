@@ -1,9 +1,12 @@
-import type { LibraryMoveDestination } from './library-move-types';
+import type { LibraryDatabasePlacement, LibraryMoveDestination } from './library-move-types';
 
 export interface DatabaseRowMoveSibling {
   pageId: string;
   position: 'before' | 'after';
 }
+
+export type DatabaseRowViewPlacement = Pick<Extract<LibraryDatabasePlacement, { rowId: string }>,
+  'viewId' | 'linked' | 'rowId' | 'position'>;
 
 export interface DatabaseRowMoveRequest {
   rowIds: string[];
@@ -11,6 +14,7 @@ export interface DatabaseRowMoveRequest {
   confirmation?: string;
   insertAtStart?: true;
   sibling?: DatabaseRowMoveSibling;
+  placement?: DatabaseRowViewPlacement;
 }
 
 export interface DatabaseRowMovePlacement {

@@ -12,6 +12,7 @@ export interface MoveRedoSnapshot {
   destination: LibraryMoveDestination;
   targetStartCount?: number;
   sibling?: DatabaseRowMoveSiblingSnapshot;
+  rowViewPlacement?: StoredMoveUndo['rowViewPlacement'];
   placement: LibraryDestinationPlacement;
   moved: Array<{ sourceRowId: string; pageId: string; pageCreatedAt: number }>;
   sourceFingerprint: string;

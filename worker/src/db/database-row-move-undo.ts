@@ -11,6 +11,7 @@ import {
   rowMoveUndoImpact, rowUndoImpactBindings, undoRowsFingerprint, rowMoveRawFingerprint, type StoredMoveUndo,
 } from './database-row-move-undo-receipt';
 import { rowMoveSourceLinks, storeRowMoveRedo, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
+import { undoDatabaseRowViewPlacement } from './database-row-view-placement';
 import { guardRowMoveReciprocalPeer, planRowMoveReciprocalPeers, saveRowMoveReciprocalPeers } from './database-row-move-reciprocal';
 import { moveStatements, readLibraryDestination, rowPlacementGuard, type MoveParameters } from './library-move';
 import { workspaceActivityActor } from './workspace-activity';
@@ -173,6 +174,12 @@ export async function undoDatabaseRowMove(
   const { data: sourceData, restored } = restoreSource(source.data, undo,
     new Map(currentPages.results.map(({ id, title }) => [id, title])), actorId, stamp);
   const nextDestination = target ? await removeFromDestination(target, undo) : null;
+  const positioned = undo.rowViewPlacement && target && nextDestination ? await undoDatabaseRowViewPlacement(db, {
+    actorId, workspaceId, target, data: nextDestination.data, snapshot: undo.rowViewPlacement,
+    rowIds: nextDestination.removed.map(({ id }) => id), stamp,
+  }) : undefined;
+  if (undo.rowViewPlacement && !positioned) return conflict();
+  if (positioned && nextDestination) nextDestination.data = positioned.data;
 
   const departed = target && nextDestination ? { id: target.page.id, data: target.data, rows: nextDestination.removed } : null;
   const reciprocal = await planRowMoveReciprocalPeers(db, workspaceId, actorId, departed,
@@ -186,6 +193,7 @@ export async function undoDatabaseRowMove(
   const commit = { databaseId, token: sourceToken };
   const selectedPages = undo.moved.map(({ pageId, pageCreatedAt }) => ({ id: pageId, createdAt: pageCreatedAt }));
   const statements = [
+    ...(positioned?.preconditions ?? []),
     saveSnapshot(db, source, sourceData, sourceToken, stamp, actorId),
     db.prepare(`WITH RECURSIVE ${rowMoveUndoImpact}
       SELECT CASE WHEN NOT (${wasSaved}) OR (EXISTS(SELECT 1 FROM database_row_move_undo receipt
@@ -207,6 +215,7 @@ export async function undoDatabaseRowMove(
         .bind(...sourceGuard, target.page.id, token),
       ...(reciprocal.destination ? [guardRowMoveReciprocalPeer(db, reciprocal.destination, sourceGuard, token, actorId)] : []),
       ...snapshotSideEffects(db, target, token, stamp, actorId, authorName),
+      ...(positioned?.statements(sourceGuard, [target.page.id, token]) ?? []),
     );
   }
   statements.push(...saveRowMoveReciprocalPeers(db, reciprocal.peers, sourceGuard, actorId, authorName, stamp));
@@ -246,6 +255,7 @@ export async function undoDatabaseRowMove(
     destination, placement,
     ...(undo.targetStartCount && { targetStartCount: undo.targetStartCount }),
     ...(undo.sibling && { sibling: undo.sibling }),
+    ...(undo.rowViewPlacement && { rowViewPlacement: undo.rowViewPlacement }),
     moved: undo.moved.map(({ source, pageId, pageCreatedAt }) => ({ sourceRowId: source.id, pageId, pageCreatedAt })),
     sourceFingerprint: await undoRowsFingerprint(restored, sourceTitleId),
     sourceProperties: undo.sourceProperties,

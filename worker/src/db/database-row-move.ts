@@ -11,6 +11,7 @@ import {
 import { rowMoveRawFingerprint, storeRowMoveUndo, undoRowsFingerprint, type MoveUndoSnapshot } from './database-row-move-undo-receipt';
 import { placeDatabaseRowsBesideSibling, readDatabaseRowMoveSibling } from './database-row-move-sibling';
 import { guardRowMoveRedo, readRowMoveRedo, rowMoveSourceLinks, type MoveRedoSnapshot } from './database-row-move-redo-receipt';
+import { planDatabaseRowViewPlacement } from './database-row-view-placement';
 import {
   activeRowMovePairTo, guardRowMoveReciprocalMapping, guardRowMoveReciprocalPeer, mapRowMoveLocalSelfProperties,
   planRowMoveReciprocalPeers, rowMoveLocalSelfPropertyShapes, saveRowMoveReciprocalPeers,
@@ -32,9 +33,11 @@ export class DatabaseRowMoveError extends Error {
 
 export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { rowIds, destination, confirmation, insertAtStart, sibling } = raw as Record<string, unknown>;
-  const move = parseLibraryMove({ ids: rowIds, destination });
-  if (!move || (insertAtStart !== undefined && (insertAtStart !== true || move.destination.kind !== 'database')) ||
+  const { rowIds, destination, confirmation, insertAtStart, sibling, placement } = raw as Record<string, unknown>;
+  const move = parseLibraryMove({ ids: rowIds, destination, placement });
+  if (!move || (move.placement && (!('rowId' in move.placement) || move.placement.group || move.placement.subgroup ||
+      sibling !== undefined || insertAtStart !== undefined)) ||
+      (insertAtStart !== undefined && (insertAtStart !== true || move.destination.kind !== 'database')) ||
       (confirmation !== undefined && (typeof confirmation !== 'string' || !/^[a-f0-9]{64}$/.test(confirmation))))
     return null;
   let anchor: DatabaseRowMoveRequest['sibling'];
@@ -46,7 +49,8 @@ export function parseDatabaseRowMove(raw: unknown): DatabaseRowMoveRequest | nul
     anchor = { pageId, position };
   }
   return { rowIds: move.ids, destination: move.destination, ...(confirmation !== undefined && { confirmation }),
-    ...(insertAtStart === true && { insertAtStart }), ...(anchor && { sibling: anchor }) };
+    ...(insertAtStart === true && { insertAtStart }), ...(anchor && { sibling: anchor }),
+    ...(move.placement && 'rowId' in move.placement && { placement: move.placement }) };
 }
 
 async function fingerprint(input: unknown) {
@@ -323,7 +327,8 @@ export async function moveDatabaseRows(
   const source = await snapshot(db, databaseId, workspaceId, actorId);
   if (replay && source.page.createdAt !== replay.databaseCreatedAt) return redoConflict();
   const stamp = Date.now();
-  const placementKey = request.sibling ? [request.sibling] : request.insertAtStart ? [true] : [];
+  const rowViewPlacement = replay?.snapshot.rowViewPlacement?.request ?? request.placement;
+  const placementKey = request.sibling ? [request.sibling] : request.insertAtStart ? [true] : rowViewPlacement ? [rowViewPlacement] : [];
   const requestHash = await fingerprint([rowIds, destination, ...placementKey]);
   const guard: MoveParameters = [actorId, workspaceId, destination.kind, targetId, '[]', stamp, authorName, databaseId];
   const destinationPlacement = await readLibraryDestination(db, guard);
@@ -386,6 +391,7 @@ export async function moveDatabaseRows(
     })
   )) return redoConflict();
 
+  let propertyLoss: { fields: unknown[]; losses: string[]; structure?: DatabaseRowMoveStructureLoss } | undefined;
   let properties: DbProperty[];
   let added: DbRow[];
   let subItemsEnabled: true | undefined;
@@ -410,12 +416,11 @@ export async function moveDatabaseRows(
     } } : source.data;
     const { cellsByRow, losses } = rowTransferCells(ordinarySource, selected, ordinaryMappings, references);
     const structure = topology.losses.hierarchy || topology.losses.dependencies ? topology.losses : undefined;
-    if (losses.length || structure) {
-      const confirmation = await fingerprint([actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
-        destination, destinationPlacement, target?.raw, rowIds, movedRows, losses, structure,
-        topology.subItemsEnabled, [...topology.parents], [...cellsByRow], ...(sibling ? [sibling] : placementKey)]);
-      if (confirmation !== request.confirmation) throw new DatabaseRowMoveError('propertyLoss', losses, confirmation, structure);
-    }
+    if (losses.length || structure) propertyLoss = { losses, structure, fields: [
+      actorId, workspaceId, databaseId, source.page.createdAt, source.raw,
+      destination, destinationPlacement, target?.raw, rowIds, movedRows, losses, structure,
+      topology.subItemsEnabled, [...topology.parents], [...cellsByRow], ...(sibling ? [sibling] : placementKey),
+    ] };
     const placed = new Set(target?.data.rows.map(({ id }) => id));
     const targetRowIds = new Map<string, string>();
     if (target) for (const sourceId of movedRows) {
@@ -442,6 +447,20 @@ export async function moveDatabaseRows(
     }) : [];
     if (target) propertyChanges = [...propertyMappings].flatMap(([from, to]) => from === to.id ? [] : [[from, to.id]]);
   }
+  const targetBase = target ? { ...target.data, schema: { ...target.data.schema, properties }, subItemsEnabled } : null;
+  const positioned = rowViewPlacement && target && targetBase ? await planDatabaseRowViewPlacement(db, {
+    actorId, workspaceId, target, data: targetBase, added, placement: rowViewPlacement, stamp, expected: replay?.snapshot.rowViewPlacement,
+  }) : undefined;
+  if (rowViewPlacement && !positioned) {
+    if (replay) return redoConflict();
+    throw new DatabaseRowMoveError('destinationUnavailable');
+  }
+  if (positioned) added = positioned.added;
+  if (propertyLoss) {
+    const confirmation = await fingerprint(positioned ? [...propertyLoss.fields, positioned.confirmationKey] : propertyLoss.fields);
+    if (confirmation !== request.confirmation)
+      throw new DatabaseRowMoveError('propertyLoss', propertyLoss.losses, confirmation, propertyLoss.structure);
+  }
   const result: DatabaseRowMoveResult = { movedIds: pages.map(({ id }) => id), rows: pages.map((page, index) => ({
     sourceRowId: page.source.id, pageId: page.id, ...(added[index] && { rowId: added[index].id }),
   })) };
@@ -457,7 +476,10 @@ export async function moveDatabaseRows(
   guard[4] = items;
   // Unopened rows become provisional source children only inside this batch,
   // so any failed database or placement guard rolls back their creation.
+  const preconditions = positioned?.preconditions ?? [];
+  const sourceWriteIndex = preconditions.length;
   const statements = [
+    ...preconditions,
     saveSnapshot(db, source, { ...source.data, rows: topology.rows }, sourceToken, stamp, actorId),
     ...(replay ? [guardRowMoveRedo(db, source.page, actorId, replay.id, sourceToken, replay.snapshot,
       pages.map(({ id, title }) => ({ id, title })))] : []),
@@ -469,11 +491,11 @@ export async function moveDatabaseRows(
   // Sidebar drops insert each selected page at the start. Its implicit descendants retain their own order.
   const incoming = targetStartCount ? [...added.slice(0, targetStartCount).reverse(), ...added.slice(targetStartCount)] : added;
   const incomingIds = incoming.map(({ id }) => id);
-  const nextTarget: DbData | null = target ? { ...target.data, schema: { ...target.data.schema, properties },
+  const nextTarget: DbData | null = positioned?.data ?? (target && targetBase ? { ...targetBase,
     rows: targetStartCount ? [...incoming, ...target.data.rows] : [...target.data.rows, ...incoming],
     views: targetStartCount ? target.data.views.map((view) => view.rowOrder
       ? { ...view, rowOrder: [...incomingIds, ...view.rowOrder] } : view) : target.data.views,
-    subItemsEnabled } : null;
+  } : null);
   const departed = { id: source.page.id, data: source.data, rows: selected };
   const arriving = target && nextTarget ? { id: target.page.id, data: nextTarget, rows: added } : null;
   if (arriving && !replay) guardRowMoveReciprocalMapping(departed, arriving, propertyMappings);
@@ -500,6 +522,7 @@ export async function moveDatabaseRows(
       ...(reciprocal.destination ? [guardRowMoveReciprocalPeer(db, reciprocal.destination, guardKey, targetToken, actorId)] : []),
       ...verifyTransferReferences(db, target.page, added, properties, actorId, guardKey),
       ...snapshotSideEffects(db, target, targetToken, stamp, actorId, authorName),
+      ...(positioned?.statements(guardKey, [target.page.id, targetToken]) ?? []),
     );
   }
   statements.push(...saveRowMoveReciprocalPeers(db, reciprocal.peers, guardKey, actorId, authorName, stamp));
@@ -533,6 +556,7 @@ export async function moveDatabaseRows(
       destination, placement: destinationPlacement,
       ...(targetStartCount && { targetStartCount }),
       ...(sibling && { sibling }),
+      ...(positioned && { rowViewPlacement: positioned.snapshot }),
       ...(formSubmissions.length && { formSubmissions }),
       ...(reciprocalDeltas.length && { reciprocal: reciprocalDeltas }),
       moved: pages.map(({ source, id, createdAt, sortOrder, hydrate }, index) => ({
@@ -596,7 +620,7 @@ export async function moveDatabaseRows(
   }
   try {
     const writes = await db.batch<{ page_id?: string; id?: string; result?: string }>(statements);
-    if (writes[0]?.results[0]?.page_id === databaseId) {
+    if (writes[sourceWriteIndex]?.results[0]?.page_id === databaseId) {
       if (replay) {
         const acknowledged = writes.at(-1)?.results[0]?.result;
         if (!acknowledged) return redoConflict();
@@ -621,7 +645,8 @@ export async function redoDatabaseRowMove(
   const plan = JSON.parse(receipt.snapshot) as MoveRedoSnapshot;
   try {
     return await moveDatabaseRows(db, workspaceId, user, databaseId,
-      { rowIds: plan.moved.map(({ sourceRowId }) => sourceRowId), destination: plan.destination },
+      { rowIds: plan.moved.map(({ sourceRowId }) => sourceRowId), destination: plan.destination,
+        ...(plan.rowViewPlacement && { placement: plan.rowViewPlacement.request }) },
       { id: redoId, databaseCreatedAt: source.page.createdAt, snapshot: plan });
   } catch (error) {
     const settled = await readRowMoveRedo(db, source.page, user.id, redoId);
