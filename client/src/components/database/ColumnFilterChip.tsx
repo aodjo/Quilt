@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef } from 'react';
-import { ChevronDown, Filter, X } from 'lucide-react';
+import { useId, useLayoutEffect, useRef } from 'react';
+import { ChevronDown, Filter, Ellipsis, X } from 'lucide-react';
 import type { DbFilter, DbProperty } from '../../lib/api';
 import { isCompleteDatabaseFilter } from '../../lib/databaseView';
 import { columnFilterOperators } from '../../lib/databaseColumnFilters';
 import { databaseDateFilterChange, isDatabaseDateFilterValue, isDatabaseDateProperty } from '../../lib/databaseDateFilters';
 import { filterUsesValue } from '../../../../worker/src/lib/database-filters';
+import { propertyTypeIcon } from '../../lib/databaseCells';
 import { useI18n } from '../../i18n';
 import { DatabaseFilterValue } from './DatabaseFilterSettings';
 import type { CellChoice } from './CellValue';
@@ -17,6 +18,8 @@ export function ColumnFilterChip({
   groupStatusOptions,
   openRequest,
   onChange,
+  compact,
+  onAdvance,
   onRemove,
 }: {
   filter: DbFilter;
@@ -26,6 +29,8 @@ export function ColumnFilterChip({
   groupStatusOptions?: boolean;
   openRequest?: string;
   onChange: (filter: DbFilter) => void;
+  compact?: boolean;
+  onAdvance?: () => void;
   onRemove: () => void;
 }) {
   const { t } = useI18n();
@@ -66,10 +71,18 @@ export function ColumnFilterChip({
   };
   const selectedStatuses = filter.statusTargets?.map((target) => target.type === 'category' ? t(`dbx.statusCategory.${target.value}`)
     : property.options?.find(({ id }) => id === target.value)?.name ?? t('dbx.filter.statusUnavailable'));
-  const label = selectedStatuses?.length ? selectedStatuses.join(', ') : !noValue && typeof filter.value === 'string'
-    ? property.options?.find(({ id }) => id === filter.value)?.name ?? choices?.find(({ id }) => id === filter.value)?.title ?? filter.value
-    : t(`dbx.operator.${filter.operator}`);
-  const id = `qdb-filter-${filter.id}`;
+  const valueLabel = selectedStatuses?.length ? selectedStatuses.join(', ')
+    : !noValue && typeof filter.value === 'string'
+      ? property.options?.find(({ id }) => id === filter.value)?.name ?? choices?.find(({ id }) => id === filter.value)?.title ?? filter.value
+      : !noValue && typeof filter.value === 'number' ? String(filter.value) : '';
+  const label = valueLabel || t(`dbx.operator.${filter.operator}`);
+  const id = useId();
+  const menuId = useId();
+  const operatorLabel = compact && filter.operator === 'contains' ? t('dbx.filter.contains') : t(`dbx.operator.${filter.operator}`);
+  const filled = isCompleteDatabaseFilter(filter);
+  const textValue = !noValue && !property.options?.length && !choices && !filter.statusTargets &&
+    !isDatabaseDateFilterValue(filter, property, computedDate);
+  const summary = filled ? [operatorLabel, valueLabel].filter(Boolean).join(' ') : '';
   return (
     <>
       <button
@@ -79,11 +92,14 @@ export function ColumnFilterChip({
         popoverTarget={id}
         aria-haspopup="dialog"
       >
-        <Filter size={13} aria-hidden="true" />
-        {property.name}
-        {isCompleteDatabaseFilter(filter) && (
-          <span>{label}</span>
-        )}
+        {compact ? <>
+          <span aria-hidden="true">{property.icon || propertyTypeIcon(property.type)}</span>
+          <span>{property.name}{summary && `: ${summary}`}</span>
+        </> : <>
+          <Filter size={13} aria-hidden="true" />
+          {property.name}
+          {filled && <span>{label}</span>}
+        </>}
         <ChevronDown size={13} aria-hidden="true" />
       </button>
       <div
@@ -99,9 +115,12 @@ export function ColumnFilterChip({
           event.currentTarget.style.left = `clamp(8px, ${rect.left}px, calc(100vw - min(272px, 100vw - 16px) - 8px))`;
           event.currentTarget.style.top = `${rect.bottom + 4}px`;
         }}
-        onToggle={position}
+        onToggle={(event) => {
+          position();
+          if (compact && event.newState === 'open') popup.current?.querySelector('input')?.focus({ preventScroll: true });
+        }}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
+          if (!compact && event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
               event.target instanceof HTMLInputElement && ['text', 'number'].includes(event.target.type) &&
               !event.target.closest('[data-status-filter-popover]')) event.currentTarget.hidePopover();
         }}
@@ -118,19 +137,37 @@ export function ColumnFilterChip({
             )}
             {operators.map((operator) => (
               <option key={operator} value={operator}>
-                {t(`dbx.operator.${operator}`)}
+                {compact && operator === 'contains' ? t('dbx.filter.contains') : t(`dbx.operator.${operator}`)}
               </option>
             ))}
           </select>
+          {compact && <>
+            <button type="button" aria-label={t('dbx.filter.more')} popoverTarget={menuId}><Ellipsis size={16} /></button>
+            <div id={menuId} role="menu" popover="auto" className="qdb-chip-actions-menu"
+              onBeforeToggle={(event) => {
+                if (event.newState !== 'open') return;
+                const rect = event.currentTarget.previousElementSibling!.getBoundingClientRect();
+                event.currentTarget.style.left = `${Math.max(8, rect.right - 180)}px`;
+                event.currentTarget.style.top = `${Math.max(8, Math.min(innerHeight - 92, rect.bottom + 4))}px`;
+              }}>
+              <button type="button" role="menuitem" onClick={onRemove}>{t('dbx.filter.remove')}</button>
+              <button type="button" role="menuitem" disabled={!onAdvance} onClick={onAdvance}>{t('dbx.filter.advance')}</button>
+            </div>
+          </>}
         </div>
         <DatabaseFilterValue filter={filter} property={property} choices={choices} computedDate={computedDate}
           groupStatusOptions={groupStatusOptions}
-          inputType={property.type === 'number' ? 'number' : undefined} maxLength={1000} placeholder={t('dbx.filterValue')}
+          inputType={property.type === 'number' ? 'number' : undefined} maxLength={1000} placeholder={t(compact ? 'dbx.filter.enter' : 'dbx.filterValue')}
           update={(patch) => onChange({ ...filter, ...patch })} />
-        <button type="button" className="qdb-column-action" onClick={onRemove}>
+        {compact && textValue && !!valueLabel && <button type="button" className="qdb-filter-clear"
+          aria-label={t('dbx.filter.clear')} onClick={() => {
+            onChange({ ...filter, value: '' });
+            popup.current?.querySelector('input')?.focus();
+          }}><X size={12} /></button>}
+        {!compact && <button type="button" className="qdb-column-action" onClick={onRemove}>
           <X size={15} aria-hidden="true" />
           {t('dbx.removeFilter')}
-        </button>
+        </button>}
       </div>
     </>
   );

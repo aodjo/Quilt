@@ -1827,6 +1827,15 @@ function DatabasePanel({
           view={viewDialog.view}
           creating={viewDialog.creating}
           initialTab={viewDialog.tab}
+          choices={choices}
+          tableFilters={canConfigure && viewDialog.tab === 'filters' && viewDialog.anchor ? {
+            filters: shownFilters,
+            onChange: (filters) => {
+              setOpenFilter(undefined);
+              setCollapsedFilterView(undefined);
+              updateViewDraft({ filters });
+            },
+          } : undefined}
           anchor={viewDialog.anchor}
           copyPath={viewDialog.anchor ? databaseViewPath(pageId, viewDialog.view.id, publicLink) : undefined}
           readOnly={!canEdit || structureLocked}

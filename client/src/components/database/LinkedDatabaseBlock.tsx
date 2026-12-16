@@ -797,6 +797,15 @@ export function LinkedDatabaseBlock({
           data={{ ...settings.data, relationOptions: { ...choices, ...settings.data.relationOptions } }}
           view={draft ? selectedView : settings.data.views[0]}
           initialTab={settings.tab}
+          choices={choices}
+          tableFilters={canConfigure && settings.tab === 'filters' && settings.anchor ? {
+            filters: shownFilters,
+            onChange: (filters) => {
+              setOpenFilter(undefined);
+              setCollapsedFilterLink(undefined);
+              updateDraft({ filters });
+            },
+          } : undefined}
           anchor={settings.anchor}
           copyPath={settings.anchor ? databaseHostId ? `/${encodeURIComponent(databaseHostId)}?view=${encodeURIComponent(linkId)}`
             : linkedDatabaseViewPath(loadedSourceId, linkId) : undefined}

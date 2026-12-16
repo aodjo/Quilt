@@ -128,19 +128,128 @@ button.qdb-view-panel-row { cursor: pointer; }
 .qdb-view-settings-panel .qdb-rule { align-items: flex-start; }
 .qdb-view-settings-panel .qdb-rule > select { max-width: 100%; }
 
-.qdb-settings.qdb-view-settings-panel[data-direct-groups] {
+.qdb-settings.qdb-view-settings-panel:is([data-direct-groups], [data-direct-filters]) {
   width: min(290px, calc(100vw - 24px));
   border: 0;
   box-shadow: 0 0 0 1px var(--border-color), 0 6px 24px var(--shadow-color);
 }
-.qdb-settings[data-direct-groups] > header {
+.qdb-settings:is([data-direct-groups], [data-direct-filters]) > header {
   padding: 15px 16px 10px;
   border: 0;
 }
-.qdb-settings[data-direct-groups] > header button:last-child {
+.qdb-settings:is([data-direct-groups], [data-direct-filters]) > header button:last-child {
   min-width: 20px;
   min-height: 20px;
   padding: 0;
   border-radius: 50%;
   background: var(--bg-hover);
+}
+[data-direct-filters] .qdb-settings-content {
+  gap: 0;
+  padding: 0 12px 4px;
+}
+.qdb-panel-filter, .qdb-panel-add-filter {
+  display: flex;
+  align-items: center;
+  min-height: 31px;
+  font-size: 14px;
+  gap: 4px;
+}
+.qdb-filter-grip, .qdb-panel-add-filter, .qdb-panel-filter .qdb-quick-filter-labels > button,
+.qdb-chip-actions-menu button, .qdb-filter-clear {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  padding: 2px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.qdb-filter-grip { cursor: grab; }
+.qdb-filter-grip:disabled { cursor: default; }
+.qdb-panel-add-filter, .qdb-chip-actions-menu button {
+  justify-content: flex-start;
+  gap: 10px;
+  font: inherit;
+  font-size: 14px;
+}
+.qdb-panel-add-filter:hover, .qdb-chip-actions-menu button:hover, .qdb-quick-filter-labels > button:hover {
+  background: var(--bg-hover);
+}
+.qdb-panel-filter .qdb-quick-filter-chip {
+  max-width: calc(100% - 32px);
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 12px;
+  color: #2383e2;
+  background: rgba(35, 131, 226, 0.09);
+  font-size: 14px;
+}
+.qdb-panel-filter .qdb-quick-filter-chip span { color: inherit; }
+.qdb-panel-filter .qdb-quick-filter-chip span:first-child { flex: none; }
+.qdb-panel-filter .qdb-quick-filter-popover {
+  width: min(220px, calc(100vw - 16px));
+  border: none;
+  border-radius: 10px;
+  padding: 4px 6px 2px;
+  box-shadow: 0 0 0 1px var(--border-color), 0 6px 24px var(--shadow-color);
+}
+.qdb-panel-filter .qdb-quick-filter-labels {
+  padding: 0 6px 4px;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.qdb-panel-filter .qdb-quick-filter-labels strong {
+  max-width: 40%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-weight: 400;
+}
+.qdb-panel-filter .qdb-quick-filter-labels select {
+  min-height: 26px;
+  padding: 0;
+  margin-right: auto;
+  font: inherit;
+  border: 0;
+  background: transparent;
+}
+.qdb-panel-filter .qdb-quick-filter-popover > input {
+  height: 28px;
+  padding: 0 24px 0 6px;
+  min-height: 28px;
+  font-size: 14px;
+}
+.qdb-panel-filter .qdb-quick-filter-popover > input:focus {
+  outline: 2px solid #2383e2;
+  outline-offset: -1px;
+}
+.qdb-filter-clear {
+  position: absolute;
+  right: 18px;
+  bottom: 14px;
+  background: var(--text-secondary);
+  color: var(--bg-primary);
+  border-radius: 50%;
+}
+.qdb-chip-actions-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  width: min(180px, calc(100vw - 16px));
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  box-shadow: 0 6px 24px var(--shadow-color);
+}
+.qdb-chip-actions-menu button {
+  width: 100%;
+  color: var(--text-primary);
+  padding: 6px;
 }

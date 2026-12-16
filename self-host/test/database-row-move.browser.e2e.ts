@@ -2298,6 +2298,120 @@ try {
     console.log(`Verified New Page drops into an empty ${sorted ? 'sorted ' : ''}${name}-filtered view preserve hidden rows and restore the original values on Undo.`);
   }
 
+  stage = 'editing filters and creating a matching row in empty sorted tables';
+  const emptyFilteredDatabase = await makePage('빈 정렬 표', { type: 'database' });
+  const emptyFilteredHost = await makePage('빈 정렬 표가 있는 문서');
+  const emptyFilteredView = (await readDb(emptyFilteredDatabase)).views[0]!;
+  await mutate(emptyFilteredDatabase, { type: 'property.add', property: {
+    id: 'filter-note', type: 'text', name: '검증 메모',
+  } });
+  const emptyFilteredSettings = {
+    filters: [{ id: 'empty-sorted-title', propertyId: 'title', operator: 'contains' as const, value: '필터 기본 제목' }],
+    sorts: [{ propertyId: 'title', direction: 'asc' as const }],
+  };
+  await mutate(emptyFilteredDatabase, { type: 'view.update', id: emptyFilteredView.id, patch: emptyFilteredSettings });
+  const emptyFilteredLink = await createInlineTable(emptyFilteredHost, emptyFilteredDatabase, '빈 정렬 연결 보기', emptyFilteredSettings);
+  for (const linked of [false, true]) {
+    await page.goto(`${origin}/${linked ? emptyFilteredHost.id : emptyFilteredDatabase.id}`);
+    const table = linked ? inlineTable(emptyFilteredLink) : page;
+    const empty = table.locator('.qdb-table-empty');
+    await empty.waitFor();
+    await checkEmptyActions(empty);
+    await empty.getByRole('button', { name: '필터 편집하기', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: '보기 설정' });
+    await editor.getByRole('heading', { name: '필터', exact: true }).waitFor();
+    assert.equal(await editor.evaluate((panel) => panel.getBoundingClientRect().width), 290);
+    const chip = editor.getByRole('button', { name: /값을 포함하는 데이터 필터 기본 제목/ });
+    await chip.click();
+    const input = editor.getByPlaceholder('값 입력').filter({ visible: true });
+    await input.waitFor();
+    assert.equal(await input.inputValue(), '필터 기본 제목');
+    assert.equal(await editor.getByRole('menuitem').count(), 0);
+    await editor.getByRole('button', { name: '입력 값 지우기' }).click();
+    await table.locator('.qdb-blank-table').waitFor();
+    await input.fill('임시 검색');
+    await empty.waitFor();
+    await input.press('Escape');
+    await input.waitFor({ state: 'hidden' });
+    await editor.getByRole('button', { name: '필터 추가', exact: true }).click();
+    const picker = editor.getByRole('combobox', { name: '필터 기준' });
+    await picker.waitFor();
+    assert.equal(await editor.locator('[data-picker-property="title"]').count(), 0);
+    await editor.getByRole('button', { name: '뒤로', exact: true }).click();
+    await editor.getByRole('button', { name: /임시 검색/ }).click();
+    await editor.getByRole('button', { name: '추가 작업' }).click();
+    await editor.getByRole('menuitem', { name: '필터 제거' }).click();
+    await table.locator('.qdb-blank-table').waitFor();
+    await editor.getByRole('button', { name: '필터 추가', exact: true }).click();
+    await editor.locator('[data-picker-property="title"]').click();
+    await input.fill('새 조건');
+    await input.press('Escape');
+    await editor.getByRole('button', { name: '필터 추가', exact: true }).click();
+    await picker.press('Escape');
+    await editor.getByRole('button', { name: /새 조건/ }).waitFor();
+    assert.equal(await input.count(), 0);
+    await editor.getByRole('button', { name: '필터 추가', exact: true }).click();
+    await picker.fill('검증 메모');
+    await picker.press('Enter');
+    await input.fill('두 번째 조건');
+    await input.press('Escape');
+    const grips = editor.getByRole('button', { name: '필터 순서 변경' });
+    const panelChips = editor.locator('.qdb-quick-filter-chip');
+    await grips.last().press('ArrowUp');
+    assert.match(await panelChips.first().innerText(), /두 번째 조건/);
+    await grips.first().dragTo(panelChips.last());
+    assert.match(await panelChips.first().innerText(), /새 조건/);
+    await panelChips.first().click();
+    await editor.getByRole('button', { name: '추가 작업' }).click();
+    await editor.getByRole('menuitem', { name: '고급 필터에 추가' }).click();
+    const advanced = editor.getByRole('dialog', { name: '고급 필터' });
+    assert.equal(await advanced.getByLabel('필터 값', { exact: true }).inputValue(), '새 조건');
+    await advanced.getByRole('button', { name: '필터 그룹 제거' }).click();
+    assert.match(await panelChips.innerText(), /두 번째 조건/);
+    await editor.getByRole('button', { name: '닫기', exact: true }).click();
+    await editor.waitFor({ state: 'hidden' });
+    await table.getByRole('button', { name: '초기화', exact: true }).click();
+    await empty.waitFor();
+  }
+  const emptyFilteredTable = inlineTable(emptyFilteredLink);
+  await emptyFilteredTable.locator('.qdb-table-empty').getByRole('button', { name: '새 페이지', exact: true }).click();
+  const seededRow = emptyFilteredTable.locator('tr[data-row-id]');
+  const titleInput = seededRow.locator('td[data-property-id="title"] :is(input, textarea)');
+  await titleInput.waitFor();
+  assert.equal(await titleInput.inputValue(), '필터 기본 제목');
+  await page.reload();
+  await seededRow.getByText('필터 기본 제목', { exact: true }).waitFor();
+  assert.deepEqual((await readDb(emptyFilteredDatabase)).rows.map(({ cells }) => cells), [{ title: '필터 기본 제목' }]);
+  assert.equal(await emptyFilteredTable.locator('.qdb-table-empty').count(), 0);
+  console.log('Verified filter clearing, property search, keyboard and drag reorder, advanced conversion and reset in standalone and linked views.');
+
+  stage = 'saving a changed filter in a linked view without overwriting the source';
+  await page.goto(`${origin}/${emptyFilteredDatabase.id}`);
+  await mutate(emptyFilteredDatabase, { type: 'row.add', row: {
+    id: 'second-filter-title', cells: { title: '두 번째 제목' }, createdAt: now, updatedAt: now,
+  } });
+  await page.goto(`${origin}/${emptyFilteredHost.id}`);
+  await emptyFilteredTable.locator('.qdb-quick-filter-chip').click();
+  const linkedInput = emptyFilteredTable.getByLabel('필터 값', { exact: true }).filter({ visible: true });
+  await linkedInput.fill('일치하지 않음');
+  await linkedInput.press('Escape');
+  await emptyFilteredTable.getByRole('button', { name: '필터 편집하기', exact: true }).click();
+  const linkedPanel = page.getByRole('dialog', { name: '보기 설정' });
+  await linkedPanel.getByRole('button', { name: /일치하지 않음/ }).click();
+  const linkedValue = linkedPanel.getByPlaceholder('값 입력');
+  await linkedValue.fill('두 번째 제목');
+  await linkedValue.press('Escape');
+  await linkedPanel.getByRole('button', { name: '닫기', exact: true }).click();
+  await seededRow.getByText('두 번째 제목', { exact: true }).waitFor();
+  const saveFilters = emptyFilteredTable.getByRole('button', { name: '모두에게 저장', exact: true });
+  await saveFilters.click();
+  await saveFilters.waitFor({ state: 'hidden' });
+  await page.reload();
+  await seededRow.getByText('두 번째 제목', { exact: true }).waitFor();
+  assert.equal(await seededRow.count(), 1);
+  assert.deepEqual((await readDb(emptyFilteredDatabase)).views[0].filters, emptyFilteredSettings.filters);
+  console.log('Verified linked filter persistence across reload and preservation of the source filter.');
+
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified database row moves, Undo preserving concurrent additions, and keyboard Undo/Redo interleaving row moves and cell edits.');
 } catch (error) {

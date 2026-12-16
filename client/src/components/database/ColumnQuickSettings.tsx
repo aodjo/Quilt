@@ -59,7 +59,7 @@ export function ColumnQuickSettings({ filters, properties, computedDates, choice
   );
 }
 
-function AdvancedFilterChip({ filter, properties, computedDates, choices, openRequest, capacity, onChange, onRemove }: {
+export function AdvancedFilterChip({ filter, properties, computedDates, choices, openRequest, capacity, onChange, onRemove }: {
   filter: DbFilterGroup;
   properties: DbProperty[];
   computedDates: ReadonlySet<string>;

@@ -37,6 +37,7 @@ import { subItemDisplay, subItemFilter } from '../../lib/databaseSubItems';
 import { ChartSettings } from './ChartSettings';
 import { DatabaseConditionalColorSettings } from './DatabaseConditionalColorSettings';
 import { DatabaseDependencySettings } from './DatabaseDependencySettings';
+import { TableFilterPanel, type TableFilters } from './TableFilterPanel';
 import { DatabaseFilterSettings } from './DatabaseFilterSettings';
 import { DatabaseGroupSettings } from './DatabaseGroupSettings';
 import { DatabasePropertyManager, type DatabasePropertyManagement } from './DatabasePropertyManager';
@@ -77,6 +78,7 @@ export function ViewSettings({
   onManageSources,
   databaseLock,
   onConditionalColorsChange,
+  tableFilters,
   onImmediateLayoutChange,
   onSave,
   onDelete,
@@ -101,6 +103,7 @@ export function ViewSettings({
   onManageSources?: () => void;
   databaseLock?: ViewSettingsLock<Promise<unknown>>;
   onConditionalColorsChange?: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => Promise<DbConditionalColorRule[]>;
+  tableFilters?: TableFilters;
   onImmediateLayoutChange?: (change: ImmediateLayoutChange) => Promise<void>;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
   onDelete?: () => Promise<void>;
@@ -128,6 +131,8 @@ export function ViewSettings({
   const tab = blocked ? 'overview' : selectedTab;
   const directGroups = panel && initialTab === 'group.settings' && tab === initialTab && view.type === 'table' &&
     !!onImmediateLayoutChange && !creating;
+  const [pickingFilter, setPickingFilter] = useState(false);
+  const directFilters = tab === 'filters' && view.type === 'table' && !readOnly ? tableFilters : undefined;
   const overview = panel && tab === 'overview';
   const properties = data.schema.properties;
   const initialQuestionCount = creating && draft.type === 'form'
@@ -311,6 +316,7 @@ export function ViewSettings({
       ref={dialog}
       className={`qdb-settings${panel ? ' qdb-view-settings-panel' : ''}`}
       aria-label={t(creating ? 'dbx.newView' : 'dbx.viewSettings')}
+      data-direct-filters={directFilters ? true : undefined}
       data-direct-groups={directGroups || undefined}
       data-view-settings-panel={panel || undefined}
       onClick={(event) => {
@@ -320,15 +326,18 @@ export function ViewSettings({
       }}
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy) onClose();
+        if (directFilters && pickingFilter) setPickingFilter(false);
+        else if (!busy) onClose();
       }}
     >
       <header>
-        {panel && !overview && !directGroups && <button ref={backButton} type="button" data-view-settings-back=""
+        {directFilters && pickingFilter && <button type="button" aria-label={t('dbx.filter.back')}
+          onClick={() => setPickingFilter(false)}><ArrowLeft size={16} /></button>}
+        {panel && !overview && !directGroups && !directFilters && <button ref={backButton} type="button" data-view-settings-back=""
           aria-label={t('dbx.viewPanel.back')} disabled={busy} onClick={() => { setError(''); setTab('overview'); }}>
           <ArrowLeft size={17} aria-hidden="true" />
         </button>}
-        <h2>{t(directGroups ? 'dbx.group.title' : panel && !overview ? `dbx.${tab}` : creating ? 'dbx.newView' : 'dbx.viewSettings')}</h2>
+        <h2>{t(directFilters && pickingFilter ? 'dbx.addFilter' : directGroups ? 'dbx.group.title' : panel && !overview ? `dbx.${tab}` : creating ? 'dbx.newView' : 'dbx.viewSettings')}</h2>
         <button type="button" aria-label={t('dbx.close')} onClick={onClose} disabled={busy}>
           <X size={18} />
         </button>
@@ -688,7 +697,9 @@ export function ViewSettings({
             </div>
           );
         })}
-        {tab === 'filters' && (
+        {directFilters && <TableFilterPanel {...directFilters} properties={valueProperties}
+          choices={choices ?? {}} computedDates={computedDateProperties} picking={pickingFilter} onPick={setPickingFilter} />}
+        {tab === 'filters' && !directFilters && (
           <>
             {!!draft.chartSlices?.length && (
               <div className="qdb-chart-saved-filter">
@@ -906,7 +917,7 @@ export function ViewSettings({
       {initialQuestionCount > 0 && (
         <p className="qdb-form-start-description">{t('dbx.form.chooseInitialQuestions')}</p>
       )}
-      {(!directGroups || draft.groupSettings?.mode === 'numberRange') && (!overview || overviewChanged) && (tab === 'editProperties' || (tab === 'color.settings' && immediateColors) ? (
+      {!directFilters && (!directGroups || draft.groupSettings?.mode === 'numberRange') && (!overview || overviewChanged) && (tab === 'editProperties' || (tab === 'color.settings' && immediateColors) ? (
         <footer>
           <button type="button" onClick={onClose} disabled={busy}>{t('dbx.close')}</button>
         </footer>
