@@ -565,37 +565,10 @@ export function BlockList() {
    * - Places cursor at appropriate position
    */
   useEffect(() => {
-    const NON_INPUT_KEYS = new Set([
-      'Shift',
-      'Control',
-      'Alt',
-      'Meta',
-      'CapsLock',
-      'Escape',
-      'Tab',
-      'ArrowUp',
-      'ArrowDown',
-      'ArrowLeft',
-      'ArrowRight',
-      'Home',
-      'End',
-      'PageUp',
-      'PageDown',
-      'F1',
-      'F2',
-      'F3',
-      'F4',
-      'F5',
-      'F6',
-      'F7',
-      'F8',
-      'F9',
-      'F10',
-      'F11',
-      'F12',
-    ]);
-
-    const handleKeyDown = (e: KeyboardEvent) => {
+    const handleRange = (e: KeyboardEvent | ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const key = e instanceof KeyboardEvent ? e.key : '';
+      if (e instanceof KeyboardEvent && (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey)) return;
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
 
@@ -605,15 +578,14 @@ export function BlockList() {
 
       if (!startBlockId || !endBlockId || startBlockId === endBlockId) return;
 
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
       if (!listRef.current?.contains(range.startContainer) || !listRef.current.contains(range.endContainer)) return;
-      if (e.key === 'Escape' || e.key.startsWith('Arrow')) {
+      if (key === 'Escape' || key.startsWith('Arrow')) {
         e.preventDefault();
-        if (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-          sel.modify('extend', e.key === 'ArrowLeft' ? 'backward' : 'forward', 'character');
+        if (e instanceof KeyboardEvent && e.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+          sel.modify('extend', key === 'ArrowLeft' ? 'backward' : 'forward', 'character');
           if (sel.focusNode && sel.anchorNode && findBlockId(sel.focusNode) !== findBlockId(sel.anchorNode)) return;
         }
-        const start = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
+        const start = key === 'ArrowLeft' || key === 'ArrowUp';
         const node = start ? range.startContainer : range.endContainer;
         const offset = start ? range.startOffset : range.endOffset;
         restoreEditables(listRef.current);
@@ -623,17 +595,10 @@ export function BlockList() {
         sel.collapse(node, offset);
         return;
       }
-      if (NON_INPUT_KEYS.has(e.key)) return;
-      restoreEditables(listRef.current);
+      if (e instanceof KeyboardEvent && key.length !== 1 && !['Enter', 'Delete', 'Backspace'].includes(key)) return;
 
-      e.preventDefault();
-
-      const startEl = document.querySelector(
-        `[data-block-id="${startBlockId}"] [contenteditable]`,
-      ) as HTMLElement;
-      const endEl = document.querySelector(
-        `[data-block-id="${endBlockId}"] [contenteditable]`,
-      ) as HTMLElement;
+      const startEl = listRef.current.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(startBlockId)}"] .quilt-editable`);
+      const endEl = listRef.current.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(endBlockId)}"] .quilt-editable`);
       if (!startEl || !endEl) return;
 
       const startOffset = getCharOffset(startEl, range.startContainer, range.startOffset);
@@ -643,35 +608,49 @@ export function BlockList() {
       const endIdx = outline.blocks.findIndex((b) => b.id === endBlockId);
       if (startIdx === -1 || endIdx === -1) return;
 
-      // Split content at selection points, preserving styles
-      const [beforeContent] = splitContentAt(outline.blocks[startIdx].content, startOffset);
-      const [, afterContent] = splitContentAt(outline.blocks[endIdx].content, endOffset);
-
-      const ids = outline.blocks.slice(startIdx, endIdx + 1).map(({ id }) => id);
-      const first = outline.blocks[startIdx];
-      sel.removeAllRanges();
-      if (e.key === 'Enter') {
-        const newBlock = createBlock('paragraph', { content: afterContent });
-        flushSync(() => dispatch({ type: 'REPLACE_VISIBLE_RANGE', ids, blocks: [{ ...first, content: beforeContent }, newBlock] }));
-        focusBlockNow(newBlock.id, 'start');
-      } else {
-        const insertChar =
-          e.key === 'Backspace' || e.key === 'Delete' ? '' : e.key.length === 1 ? e.key : '';
-
-        // Insert typed character with no style, then merge with after content
-        const insertContent: InlineContent[] = insertChar
-          ? [{ type: 'text', text: insertChar, styles: {} }]
-          : [];
-        const merged = mergeContent(mergeContent(beforeContent, insertContent), afterContent);
-        const beforeText = contentToText(beforeContent);
-
-        flushSync(() => dispatch({ type: 'REPLACE_VISIBLE_RANGE', ids, blocks: [{ ...first, content: merged }] }));
-        focusBlockNow(startBlockId, beforeText.length + insertChar.length);
+      const selected = outline.blocks.slice(startIdx, endIdx + 1);
+      let text = key === 'Enter' ? '\n' : key.length === 1 ? key : '';
+      if (e instanceof ClipboardEvent) {
+        const data = e.clipboardData;
+        if (!data) return;
+        if (e.type === 'paste') {
+          if (!data.types.includes('text/plain')) return;
+          text = data.getData('text/plain');
+          if (!text) return;
+        } else {
+          // Browser selections can include extra newlines, markers and empty-toggle prompts.
+          const lines = selected.map(block => contentToText(block.content));
+          lines[0] = lines[0].slice(startOffset);
+          lines[lines.length - 1] = lines[lines.length - 1].slice(0, endOffset);
+          data.setData('text/plain', lines.join('\n'));
+          e.preventDefault();
+          if (e.type === 'copy') return;
+        }
       }
+      e.preventDefault();
+      restoreEditables(listRef.current);
+      sel.removeAllRanges();
+      const [prefix] = splitContentAt(selected[0].content, startOffset);
+      const [, suffix] = splitContentAt(selected[selected.length - 1].content, endOffset);
+      const lines = text.split(/\r\n?|\n/);
+      const blocks = lines.map((line, i) => {
+        const inserted: InlineContent[] = line ? [{ type: 'text', text: line, styles: {} }] : [];
+        const content = mergeContent(mergeContent(i === 0 ? prefix : [], inserted), i === lines.length - 1 ? suffix : []);
+        return i === 0 ? { ...selected[0], content } : createBlock('paragraph', { content });
+      });
+      flushSync(() => {
+        closeFormatToolbar();
+        dispatch({ type: 'REPLACE_VISIBLE_RANGE', ids: selected.map(block => block.id), blocks });
+      });
+      const last = blocks[blocks.length - 1];
+      focusBlockNow(last.id, contentToText(last.content).length - contentToText(suffix).length);
     };
 
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
+    const events = ['keydown', 'copy', 'cut', 'paste'] as const;
+    for (const event of events) document.addEventListener(event, handleRange);
+    return () => {
+      for (const event of events) document.removeEventListener(event, handleRange);
+    };
   }, [outline.blocks, dispatch, closeFormatToolbar]);
 
   /**

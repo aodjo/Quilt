@@ -406,8 +406,32 @@ try {
     const selection = getSelection()!;
     return [selection.anchorOffset, selection.focusOffset, selection.getRangeAt(0).toString()];
   }), [0, 5, 'f']);
+  // Keep the OS clipboard untouched while testing the editor clipboard handlers.
+  const clipboard = (action: string, text = '') => page.evaluate(({ action, text }) => {
+    const data = new DataTransfer();
+    if (text) data.setData('text/plain', text);
+    const event = new ClipboardEvent(action, { clipboardData: data, bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(event);
+    return [event.defaultPrevented, data.getData('text/plain')];
+  }, { action, text });
+  assert.deepEqual(await clipboard('copy'), [true, 'f\n']);
   await press('ArrowLeft');
   await caret(0, 5);
+  await press('Shift+ArrowRight');
+  await press('Shift+ArrowRight');
+  await press('Shift+ArrowRight');
+  assert.deepEqual(await clipboard('cut'), [true, 'f\na']);
+  await at(0, 'paragraph', 'abcdebcdef');
+  await press('ControlOrMeta+z');
+  await editable.first().press('End');
+  await press('Shift+ArrowRight');
+  await press('Shift+ArrowRight');
+  await clipboard('paste', '한글\r\n교체');
+  await at(0, 'paragraph', 'abcdef한글');
+  await at(1, 'paragraph', '교체bcdef');
+  await caret(1, 2);
+  await press('ControlOrMeta+z');
+  await at(1, 'paragraph', 'abcdef');
   assert.equal(await body.locator('.quilt-editable[contenteditable=true]').count(), 2);
   console.log('Verified horizontal and vertical navigation, soft lines, forward and reverse range selection, deletion and undo.');
   assert.deepEqual(runtimeErrors, []);
