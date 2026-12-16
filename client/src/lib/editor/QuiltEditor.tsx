@@ -24,7 +24,7 @@ import './editor.css';
  * Inner editor component that requires EditorProvider context.
  *
  * Handles text selection for format toolbar and keyboard shortcuts
- * for undo/redo and select-all operations.
+ * for undo/redo operations.
  *
  * @param props.theme - Color theme ('light' or 'dark')
  * @returns Editor UI with block list and overlay menus
@@ -90,10 +90,9 @@ function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaborat
   );
 
   /**
-   * Effect: Sets up global keyboard shortcuts for undo/redo and select-all.
+   * Effect: Sets up global keyboard shortcuts for undo/redo.
    *
-   * Handles Ctrl+Z (undo), Ctrl+Shift+Z/Ctrl+Y (redo), and Ctrl+A
-   * (first press selects within block, second press selects all blocks).
+   * Handles Ctrl+Z (undo) and Ctrl+Shift+Z/Ctrl+Y (redo).
    * Attached to document to work even when focus is on body.
    */
   useEffect(() => {
@@ -128,7 +127,6 @@ function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaborat
 
       const isZ = e.key === 'z' || e.key === 'Z' || e.code === 'KeyZ';
       const isY = e.key === 'y' || e.key === 'Y' || e.code === 'KeyY';
-      const isA = e.key === 'a' || e.key === 'A' || e.code === 'KeyA';
 
       if ((e.ctrlKey || e.metaKey) && isZ && !e.shiftKey) {
         e.preventDefault();
@@ -139,40 +137,6 @@ function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaborat
       } else if ((e.ctrlKey || e.metaKey) && isY) {
         e.preventDefault();
         redo();
-      } else if ((e.ctrlKey || e.metaKey) && isA && !e.shiftKey) {
-        // Ctrl+A: first → select within block (native), second → select all blocks
-        const sel = window.getSelection();
-        if (!sel) return;
-
-        const editables = el.querySelectorAll('[data-block-id] [contenteditable]');
-        if (editables.length === 0) return;
-
-        const currentEditable = target.closest?.('[contenteditable]') as HTMLElement;
-        const inEditor = currentEditable && el.contains(currentEditable);
-        const textLen = currentEditable?.textContent?.length || 0;
-        const alreadyFullySelected =
-          inEditor && (textLen === 0 || (!sel.isCollapsed && sel.toString().length >= textLen));
-
-        if (alreadyFullySelected || !inEditor) {
-          // Second Ctrl+A or not in any editable → select all blocks
-          e.preventDefault();
-          // Blur focused contentEditable so browser doesn't reclaim selection
-          if (document.activeElement instanceof HTMLElement) {
-            document.activeElement.blur();
-          }
-          const first = editables[0];
-          const last = editables[editables.length - 1];
-          try {
-            sel.setBaseAndExtent(first, 0, last, last.childNodes.length);
-          } catch {
-            const range = document.createRange();
-            range.setStart(first, 0);
-            range.setEnd(last, last.childNodes.length);
-            sel.removeAllRanges();
-            sel.addRange(range);
-          }
-        }
-        // else: first Ctrl+A — let native handle single-block select all
       }
     };
 

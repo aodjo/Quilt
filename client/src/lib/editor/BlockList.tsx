@@ -15,7 +15,7 @@
 import { useRef, useCallback, useEffect } from 'react';
 import { useEditorContext, type CrossBlockSelection } from './EditorContext';
 import { BlockComponent } from './Block';
-import { createBlock } from './utils';
+import { createBlock, flattenBlocks } from './utils';
 import { flushSync } from 'react-dom';
 import { focusBlock, focusBlockNow } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
@@ -161,9 +161,59 @@ function restoreEditables(root: HTMLElement | null): void {
 }
 
 export function BlockList() {
-  const { outline, dispatch, selectedBlockIds, clearSelection, openFormatToolbar, formatToolbar } =
+  const { state, outline, dispatch, selectedBlockIds, setSelectedBlockIds, clearSelection,
+    openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo } =
     useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
+
+  const selectionInput = useRef<HTMLTextAreaElement>(null);
+
+  // A DOM range cannot reliably span independent editing hosts. Keep the first
+  // select-all native to one block, then select whole blocks in the model.
+  const selectAll = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 ||
+        !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey ||
+        (e.code !== 'KeyA' && e.key.toLowerCase() !== 'a')) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('.quilt-block-list') !== listRef.current ||
+        target.closest('input, textarea, select, button')) return;
+    const editable = target.closest<HTMLElement>('.quilt-editable');
+    const selection = window.getSelection();
+    if (!selection || !editable) return;
+    e.preventDefault();
+    closeFormatToolbar();
+    const range = document.createRange();
+    range.selectNodeContents(editable);
+    const text = range.toString();
+    if (text && (selection.isCollapsed ||
+        (editable.contains(selection.anchorNode) && editable.contains(selection.focusNode) &&
+         selection.toString() !== text))) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return;
+    }
+    const blocks = flattenBlocks(state.blocks);
+    selection.removeAllRanges();
+    flushSync(() => setSelectedBlockIds(new Set(blocks.map(block => block.id))));
+    const input = selectionInput.current!;
+    // Native text selection supplies clipboard and IME support without including
+    // drag handles, placeholder labels, menu text or other editors.
+    input.value = blocks.map(block => contentToText(block.content)).join('\n');
+    input.focus({ preventScroll: true });
+    input.select();
+  };
+
+  const replaceSelection = (text: string) => {
+    if (!selectedBlockIds.size) return;
+    const replacements = text.split(/\r\n?|\n/).map(line => createBlock('paragraph', {
+      content: line ? [{ type: 'text', text: line, styles: {} }] : [],
+    }));
+    flushSync(() => {
+      dispatch({ type: 'REPLACE_SELECTION', ids: [...selectedBlockIds], blocks: replacements });
+      clearSelection();
+    });
+    focusBlockNow(replacements[replacements.length - 1].id, 'end');
+  };
 
   const dragState = useRef<{
     startX: number;
@@ -592,7 +642,36 @@ export function BlockList() {
   }, [selectedBlockIds, outline.blocks, dispatch, clearSelection]);
 
   return (
-    <div ref={listRef} className="quilt-block-list" onMouseDown={handleMouseDown}>
+    <div ref={listRef} className="quilt-block-list" onMouseDown={handleMouseDown} onKeyDown={selectAll}>
+      {selectedBlockIds.size > 0 && <textarea
+        ref={selectionInput}
+        className="quilt-selection-input"
+        tabIndex={-1}
+        spellCheck={false}
+        onBlur={clearSelection}
+        onInput={e => {
+          if (!(e.nativeEvent as InputEvent).isComposing) replaceSelection(e.currentTarget.value);
+        }}
+        onCompositionEnd={e => replaceSelection(e.currentTarget.value)}
+        onKeyDown={e => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === 'Escape' || e.key.startsWith('Arrow')) {
+            e.preventDefault();
+            const start = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
+            const block = start ? outline.blocks[0] : outline.blocks[outline.blocks.length - 1];
+            e.currentTarget.blur();
+            if (block) focusBlockNow(block.id, start ? 'start' : 'end');
+          } else if (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter') {
+            e.preventDefault();
+            replaceSelection('');
+          } else if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyZ' || e.code === 'KeyY')) {
+            e.preventDefault();
+            e.currentTarget.blur();
+            if (e.shiftKey || e.code === 'KeyY') redo();
+            else undo();
+          }
+        }}
+      />}
       {outline.blocks.map((block, index) => (
         <BlockComponent
           key={block.id}

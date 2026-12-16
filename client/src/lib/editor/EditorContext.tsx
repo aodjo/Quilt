@@ -56,6 +56,7 @@ type EditorAction =
   | { type: 'UPDATE_BLOCK_PROPS'; id: string; props: Partial<BlockProps> }
   | { type: 'INSERT_BLOCK_AFTER'; afterId: string; block: Block }
   | { type: 'INSERT_LINKED_VIEW'; beforeId: string; block: Block; trailing: Block }
+  | { type: 'REPLACE_SELECTION'; ids: string[]; blocks: Block[] }
   | { type: 'DELETE_SELECTION'; ids: string[]; fallback: Block }
   | { type: 'DELETE_BLOCK'; id: string }
   | { type: 'MOVE_BLOCK'; fromId: string; toId: string; position: MovePosition }
@@ -66,6 +67,14 @@ type EditorAction =
 function editorReducer(state: EditorState, action: EditorAction): EditorState {
   const roots = state.blocks;
   if (action.type === 'SET_BLOCKS') return { blocks: action.blocks };
+  if (action.type === 'REPLACE_SELECTION') {
+    const ids = new Set(action.ids);
+    const first = roots.findIndex(block => ids.has(block.id));
+    if (first < 0) return state;
+    const remaining = detachBlocks(roots, ids);
+    remaining.splice(first, 0, ...action.blocks);
+    return { blocks: remaining };
+  }
   if (action.type === 'REPLACE_VISIBLE_RANGE')
     return { blocks: replaceVisibleRange(roots, action.ids, action.blocks) };
   if (action.type === 'MOVE_BLOCK' || action.type === 'MOVE_BLOCKS') {
