@@ -66,12 +66,13 @@ export function databaseButtonExecution(settings: DbButtonSettings, phase?: DbBu
     const checkpoints = steps.flatMap((step, index) => confirmations.has(step) ? [index] : []);
     const index = Number(phase?.slice('confirmation:'.length));
     if (!Number.isInteger(index) || index < 0 || index > checkpoints.length || phase !== `confirmation:${index}`) return;
-    const start = index === 0 ? 0 : checkpoints[index - 1] + 1;
+    const start = (checkpoints[index - 1] ?? -1) + 1;
     const end = checkpoints[index];
+    const step = end === undefined ? undefined : steps[end];
     return {
       steps: steps.slice(start, end),
       ...(index > 0 && { previousPhase: `confirmation:${index - 1}`, previousSteps: steps.slice(0, start) }),
-      ...(end !== undefined && { confirmation: confirmations.get(steps[end]), nextPhase: `confirmation:${index + 1}` }),
+      ...(step !== undefined && { confirmation: confirmations.get(step), nextPhase: `confirmation:${index + 1}` }),
     };
   }
   const checkpoint = steps.indexOf('confirm');
@@ -114,7 +115,7 @@ export function databaseButtonVariableScopes(settings: DbButtonSettings) {
   for (const step of databaseButtonSteps(settings)) {
     scopes.set(step, defined);
     if (step.startsWith('variables:'))
-      defined = [...defined, ...settings.variables![Number(step.slice('variables:'.length))]];
+      defined = [...defined, ...(settings.variables?.[Number(step.slice('variables:'.length))] ?? [])];
   }
   return scopes;
 }
@@ -141,7 +142,8 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
     const destination = openings.get(step);
     let formulae: string[] = [];
     if (step.startsWith('variables:')) {
-      const definitions = settings.variables![Number(step.slice('variables:'.length))];
+      const definitions = settings.variables?.[Number(step.slice('variables:'.length))];
+      if (!definitions) return 'Variable action is missing.';
       if (definitions.some(({ page }) => page?.kind === 'created' && !created.has(databaseButtonCreationStep(page.creationId))))
         return 'Add the page before assigning it to a variable.';
       formulae = definitions.flatMap(({ formula }) => formula === undefined ? [] : [formula]);
@@ -161,7 +163,7 @@ export function databaseButtonVariableError(settings: DbButtonSettings): string 
       }
     } else {
       const edits = rowEdits.get(step) ?? (step.startsWith('editPages:')
-        ? settings.editPages![Number(step.slice('editPages:'.length))].edits : creations.get(step)?.edits);
+        ? settings.editPages?.[Number(step.slice('editPages:'.length))]?.edits : creations.get(step)?.edits);
       formulae = edits?.flatMap(({ formula }) => formula === undefined ? [] : [formula]) ?? [];
     }
     if (creations.has(step)) created.add(step);

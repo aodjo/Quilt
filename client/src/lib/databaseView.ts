@@ -59,7 +59,8 @@ export function databaseViewPreferenceKey(
 
 export function readDatabaseViewPreference(key: string) {
   try {
-    return localStorage.getItem(key) ?? '';
+    const { localStorage: storage } = globalThis as { localStorage?: { getItem(key: string): string | null } };
+    return storage?.getItem(key) ?? '';
   } catch {
     return '';
   }

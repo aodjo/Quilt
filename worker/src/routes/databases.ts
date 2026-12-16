@@ -3362,10 +3362,12 @@ async function runButtonWithEffects(
         }
         opened = target;
       } else if (step.startsWith('variables:')) {
-        const definitions = settings.variables![Number(step.slice('variables:'.length))];
+        const definitions = settings.variables?.[Number(step.slice('variables:'.length))];
+        if (!definitions) return deny('Button action is missing', 409);
         for (const [id, value] of await prepareButtonVariables(c, evaluation, definitions)) variables.set(id, value);
       } else if (step.startsWith('editPages:')) {
-        const edit = settings.editPages![Number(step.slice('editPages:'.length))];
+        const edit = settings.editPages?.[Number(step.slice('editPages:'.length))];
+        if (!edit) return deny('Button action is missing', 409);
         await prepareButtonPageEdits(c, await loadTarget(edit.databaseId), edit, plans, ranAt, resolveCells);
       }
       if (previousStep) {

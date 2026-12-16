@@ -14,7 +14,7 @@ export function formUploadKey(name: string) {
 
 export function formUploadName(key: string) {
   const match = /^form-upload-[a-f0-9-]{36}-([A-Za-z0-9_-]{1,176})\.bin$/.exec(key);
-  if (!match) return undefined;
+  if (!match?.[1]) return undefined;
   try {
     const bytes = Uint8Array.from(atob(match[1].replace(/-/g, '+').replace(/_/g, '/')), (character) => character.charCodeAt(0));
     return new TextDecoder().decode(bytes).replace(/\uFFFD$/, '');
