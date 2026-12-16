@@ -270,7 +270,9 @@ try {
   await press('ControlOrMeta+d');
   await at(4, 'toggle', 'Plan');
   assert.equal(await blocks.count(), 10);
-  assert.equal(await body.locator('.quilt-block-selected').count(), 1);
+  // The copied parent and its three descendants are selected together.
+  assert.deepEqual(await body.locator('.quilt-block-selected .quilt-editable').allTextContents(),
+    ['Plan', 'first', 'inner', 'second']);
   await press('Backspace');
   assert.equal(await blocks.count(), 6);
   await editable.last().press('End');
@@ -434,6 +436,37 @@ try {
   await at(1, 'paragraph', 'abcdef');
   assert.equal(await body.locator('.quilt-editable[contenteditable=true]').count(), 2);
   console.log('Verified horizontal and vertical navigation, soft lines, forward and reverse range selection, deletion and undo.');
+  await editable.first().press('End');
+  await press('Escape');
+  assert.equal(await selected.count(), 1);
+  assert.equal(await blocks.first().evaluate(el => el.classList.contains('quilt-block-selected')), true);
+  await press('ArrowDown');
+  assert.equal(await blocks.last().evaluate(el => el.classList.contains('quilt-block-selected')), true);
+  await press('Enter');
+  await caret(1, 6);
+  await type('2');
+  await press('ControlOrMeta+a');
+  await press('ControlOrMeta+a');
+  await press('ControlOrMeta+d');
+  assert.deepEqual(await editable.allTextContents(), ['abcdef', 'abcdef2', 'abcdef', 'abcdef2']);
+  assert.deepEqual(await selected.locator('.quilt-editable').allTextContents(), ['abcdef', 'abcdef2']);
+  await press('Backspace');
+  assert.deepEqual(await editable.allTextContents(), ['abcdef', 'abcdef2']);
+  await press('Tab');
+  assert.equal(await blocks.last().getAttribute('data-depth'), '1');
+  await press('Escape');
+  await press('ControlOrMeta+d');
+  assert.equal(await blocks.count(), 3);
+  assert.equal(await blocks.last().getAttribute('data-depth'), '1');
+  await page.keyboard.insertText('복제본');
+  await at(2, 'paragraph', '복제본');
+  assert.equal(await blocks.last().getAttribute('data-depth'), '1');
+  await page.locator('.document-presence[data-state="saved"]').waitFor();
+  await page.reload();
+  await at(2, 'paragraph', '복제본');
+  await at(1, 'paragraph', 'abcdef2');
+  assert.equal(await blocks.last().getAttribute('data-depth'), '1');
+  console.log('Verified Escape block selection, arrow navigation, Enter, duplication, nested replacement and persistence.');
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified block shortcuts, heading levels, task state, selection replacement, join, paste, IME guard, peer and reload.');
 } finally {

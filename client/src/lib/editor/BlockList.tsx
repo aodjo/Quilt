@@ -19,7 +19,8 @@ import { createBlock, flattenBlocks } from './utils';
 import { flushSync } from 'react-dom';
 import { focusBlock, focusBlockNow } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
-import type { InlineContent } from './types';
+import type { Block, InlineContent } from './types';
+import { duplicateTree } from './blockTree';
 
 /**
  * Gets caret position from screen coordinates.
@@ -161,7 +162,7 @@ function restoreEditables(root: HTMLElement | null): void {
 }
 
 export function BlockList() {
-  const { state, outline, slashMenu, mentionMenu, dispatch, selectedBlockIds, setSelectedBlockIds, clearSelection,
+  const { state, outline, closed, setClosed, slashMenu, mentionMenu, contextMenu, dispatch, selectedBlockIds, setSelectedBlockIds, clearSelection,
     openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo } =
     useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
@@ -213,6 +214,39 @@ export function BlockList() {
     }
   };
 
+  const selectBlocks = (roots: Block[]) => {
+    if (!roots.length) return;
+    const blocks = flattenBlocks(roots);
+    window.getSelection()?.removeAllRanges();
+    flushSync(() => {
+      closeFormatToolbar();
+      setSelectedBlockIds(new Set(blocks.map(block => block.id)));
+    });
+    // Keep clipboard text and IME input scoped to the selected subtrees.
+    const input = selectionInput.current!;
+    input.value = blocks.map(block => contentToText(block.content)).join('\n');
+    input.focus({ preventScroll: true });
+    input.select();
+  };
+
+  const selectedRoots = () => outline.rows
+    .filter(({ block, parent }) => selectedBlockIds.has(block.id) && (!parent || !selectedBlockIds.has(parent.id)))
+    .map(row => row.block);
+
+  const duplicate = (roots: Block[]) => {
+    if (!roots.length) return;
+    const copies = roots.map(duplicateTree);
+    const source = flattenBlocks(roots);
+    const last = roots[roots.length - 1];
+    flushSync(() => {
+      dispatch({ type: 'REPLACE_BLOCK_RANGE', ids: [last.id], blocks: [last, ...copies] });
+      flattenBlocks(copies).forEach((copy, i) => {
+        if (closed.has(source[i].id)) setClosed(copy.id, true);
+      });
+    });
+    selectBlocks(copies);
+  };
+
   // A DOM range cannot reliably span independent editing hosts. Keep the first
   // select-all native to one block, then select whole blocks in the model.
   const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -223,7 +257,16 @@ export function BlockList() {
         target.closest('input, textarea, select, button')) return;
     const editable = target.closest<HTMLElement>('.quilt-editable');
     const selection = window.getSelection();
-    if (!selection || !editable) return;
+    if (!selection || !editable || contextMenu) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if ((!mod && e.key === 'Escape' && selection.isCollapsed) || (mod && e.code === 'KeyD' && !e.shiftKey)) {
+      const block = outline.blocks.find(block => block.id === findBlockId(editable));
+      if (!block) return;
+      e.preventDefault();
+      if (mod) duplicate([block]);
+      else selectBlocks([block]);
+      return;
+    }
     if (!e.ctrlKey && !e.metaKey && e.key.startsWith('Arrow')) return navigate(e, editable);
     if (!(e.ctrlKey || e.metaKey) || e.shiftKey || (e.code !== 'KeyA' && e.key.toLowerCase() !== 'a')) return;
     e.preventDefault();
@@ -238,24 +281,17 @@ export function BlockList() {
       selection.addRange(range);
       return;
     }
-    const blocks = flattenBlocks(state.blocks);
-    selection.removeAllRanges();
-    flushSync(() => setSelectedBlockIds(new Set(blocks.map(block => block.id))));
-    const input = selectionInput.current!;
-    // Native text selection supplies clipboard and IME support without including
-    // drag handles, placeholder labels, menu text or other editors.
-    input.value = blocks.map(block => contentToText(block.content)).join('\n');
-    input.focus({ preventScroll: true });
-    input.select();
+    selectBlocks(state.blocks);
   };
 
   const replaceSelection = (text: string) => {
-    if (!selectedBlockIds.size) return;
+    const roots = selectedRoots();
+    if (!roots.length) return;
     const replacements = text.split(/\r\n?|\n/).map(line => createBlock('paragraph', {
       content: line ? [{ type: 'text', text: line, styles: {} }] : [],
     }));
     flushSync(() => {
-      dispatch({ type: 'REPLACE_SELECTION', ids: [...selectedBlockIds], blocks: replacements });
+      dispatch({ type: 'REPLACE_BLOCK_RANGE', ids: roots.map(block => block.id), blocks: replacements });
       clearSelection();
     });
     focusBlockNow(replacements[replacements.length - 1].id, 'end');
@@ -653,47 +689,52 @@ export function BlockList() {
     };
   }, [outline.blocks, dispatch, closeFormatToolbar]);
 
-  /**
-   * Effect: Handles keyboard events for block-level selection.
-   *
-   * When blocks are selected (via drag handle):
-   * - Backspace/Delete: Removes selected blocks, creates empty block if all deleted
-   * - Escape: Clears block selection
-   */
-  useEffect(() => {
-    if (selectedBlockIds.size === 0) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || selectedBlockIds.size === 0) return;
-
-      if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"], [role="dialog"]')) return;
-      if (e.key === 'Backspace' || e.key === 'Delete') {
+  const handleSelectedKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || e.altKey) return;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.code === 'KeyA' && !e.shiftKey) {
         e.preventDefault();
-        const firstSelectedIdx = outline.blocks.findIndex((b) => selectedBlockIds.has(b.id));
-        if (firstSelectedIdx < 0) return;
-        const focusIdx = firstSelectedIdx > 0 ? firstSelectedIdx - 1 : -1;
-
-        const firstRemainingRoot = outline.rows.find(({ block, depth }) =>
-          depth === 0 && !selectedBlockIds.has(block.id));
-        const fallback = createBlock('paragraph');
-        flushSync(() => {
-          dispatch({ type: 'DELETE_SELECTION', ids: [...selectedBlockIds], fallback });
-          clearSelection();
-        });
-        const focus = outline.blocks[focusIdx] ?? firstRemainingRoot?.block ?? fallback;
-        focusBlockNow(focus.id, focusIdx >= 0 ? 'end' : 'start');
-        return;
+        selectBlocks(state.blocks);
+      } else if (e.code === 'KeyD' && !e.shiftKey) {
+        e.preventDefault();
+        duplicate(selectedRoots());
+      } else if (e.code === 'KeyZ' || e.code === 'KeyY') {
+        e.preventDefault();
+        e.currentTarget.blur();
+        if (e.shiftKey || e.code === 'KeyY') redo();
+        else undo();
       }
-
-      if (e.key === 'Escape') {
+      return;
+    }
+    const first = outline.blocks.findIndex(block => selectedBlockIds.has(block.id));
+    if (first < 0) return;
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      e.preventDefault();
+      const fallback = createBlock('paragraph');
+      const focus = outline.blocks[first - 1] ?? outline.blocks.find(block => !selectedBlockIds.has(block.id)) ?? fallback;
+      flushSync(() => {
+        dispatch({ type: 'DELETE_SELECTION', ids: [...selectedBlockIds], fallback });
         clearSelection();
-        return;
+      });
+      focusBlockNow(focus.id, first > 0 ? 'end' : 'start');
+      return;
+    }
+    if (e.key === 'Escape' || e.key === 'Enter' || e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      const start = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
+      let last = first;
+      while (last + 1 < outline.blocks.length && selectedBlockIds.has(outline.blocks[last + 1].id)) last++;
+      if (e.key.startsWith('Arrow')) {
+        const neighbor = outline.blocks[start ? first - 1 : last + 1];
+        if (neighbor) {
+          selectBlocks([neighbor]);
+          return;
+        }
       }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [selectedBlockIds, outline.blocks, dispatch, clearSelection]);
+      e.currentTarget.blur();
+      focusBlockNow(outline.blocks[start ? first : last].id, start ? 'start' : 'end');
+    }
+  };
 
   return (
     <div ref={listRef} className="quilt-block-list" onMouseDown={handleMouseDown} onKeyDown={handleListKeyDown}>
@@ -707,24 +748,7 @@ export function BlockList() {
           if (!(e.nativeEvent as InputEvent).isComposing) replaceSelection(e.currentTarget.value);
         }}
         onCompositionEnd={e => replaceSelection(e.currentTarget.value)}
-        onKeyDown={e => {
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          if (e.key === 'Escape' || e.key.startsWith('Arrow')) {
-            e.preventDefault();
-            const start = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
-            const block = start ? outline.blocks[0] : outline.blocks[outline.blocks.length - 1];
-            e.currentTarget.blur();
-            if (block) focusBlockNow(block.id, start ? 'start' : 'end');
-          } else if (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter') {
-            e.preventDefault();
-            replaceSelection('');
-          } else if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyZ' || e.code === 'KeyY')) {
-            e.preventDefault();
-            e.currentTarget.blur();
-            if (e.shiftKey || e.code === 'KeyY') redo();
-            else undo();
-          }
-        }}
+        onKeyDown={handleSelectedKeyDown}
       />}
       {outline.blocks.map((block, index) => (
         <BlockComponent

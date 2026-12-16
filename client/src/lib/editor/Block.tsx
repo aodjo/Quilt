@@ -18,7 +18,7 @@ import { MathBlock } from './blocks/MathBlock';
 import { UrlEmbedBlock } from './blocks/UrlEmbedBlock';
 import { LinkedDatabaseBlock } from '../../components/database/LinkedDatabaseBlock';
 import type { Block as BlockType, InlineContent } from './types';
-import { duplicateTree, type MovePosition } from './blockTree';
+import { type MovePosition } from './blockTree';
 import { useI18n } from '../../i18n';
 import { EditableContent } from './EditableContent';
 import { createBlock } from './utils';
@@ -79,7 +79,7 @@ interface Props {
  */
 export const BlockComponent = memo(function BlockComponent({ block, index, numberedIndex }: Props) {
   const {
-    outline, closed, setClosed, toggleAll, setSelectedBlockIds,
+    outline, closed, setClosed, toggleAll,
     dispatch,
     customBlockRenderers,
     slashMenu,
@@ -256,17 +256,6 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
           if (ancestor) focusBlockNow(ancestor.block.id, 'end');
           return;
         }
-        if (!e.altKey && !e.shiftKey && e.code === 'KeyD') {
-          e.preventDefault();
-          const copy = duplicateTree(block);
-          flushSync(() => {
-            dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: block.id, block: copy });
-            if (collapsed) setClosed(copy.id, true);
-            setSelectedBlockIds(new Set([copy.id]));
-          });
-          el.blur();
-          return;
-        }
         if (!e.altKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
           e.preventDefault();
           const up = e.key === 'ArrowUp';
@@ -427,7 +416,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       }
 
     },
-    [block, index, outline, depth, parent, previous, collapsed, closed, setClosed, toggleAll, setSelectedBlockIds, addChild, dispatch, slashMenu, mentionMenu, openSlashMenu, closeSlashMenu],
+    [block, index, outline, depth, parent, previous, collapsed, closed, setClosed, toggleAll, addChild, dispatch, slashMenu, mentionMenu, openSlashMenu, closeSlashMenu],
   );
 
   /**
