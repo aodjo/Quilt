@@ -17,7 +17,7 @@ import { useEditorContext, type CrossBlockSelection } from './EditorContext';
 import { BlockComponent } from './Block';
 import { createBlock, flattenBlocks } from './utils';
 import { flushSync } from 'react-dom';
-import { focusBlock, focusBlockNow } from './selection';
+import { focusBlock, focusBlockNow, getCursorOffset } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { Block, InlineContent } from './types';
 import { duplicateTree } from './blockTree';
@@ -214,8 +214,17 @@ export function BlockList() {
     }
   };
 
-  const selectBlocks = useCallback((roots: Block[]) => {
+  const blockAnchor = useRef<string | undefined>(undefined);
+  const duplicateOrigin = useRef<{
+    copies: string[];
+    sources: string[];
+    offset?: number;
+    anchor?: string;
+  } | null>(null);
+
+  const selectBlocks = useCallback((roots: Block[], anchor = roots[0]?.id) => {
     if (!roots.length) return;
+    blockAnchor.current = anchor;
     const blocks = flattenBlocks(roots);
     window.getSelection()?.removeAllRanges();
     flushSync(() => {
@@ -233,7 +242,7 @@ export function BlockList() {
     .filter(({ block, parent }) => selectedBlockIds.has(block.id) && (!parent || !selectedBlockIds.has(parent.id)))
     .map(row => row.block);
 
-  const duplicate = (roots: Block[]) => {
+  const duplicate = (roots: Block[], offset?: number) => {
     if (!roots.length) return;
     const copies = roots.map(duplicateTree);
     const source = flattenBlocks(roots);
@@ -244,6 +253,12 @@ export function BlockList() {
         if (closed.has(source[i].id)) setClosed(copy.id, true);
       });
     });
+    duplicateOrigin.current = {
+      copies: copies.map(block => block.id),
+      sources: roots.map(block => block.id),
+      anchor: blockAnchor.current,
+      offset,
+    };
     selectBlocks(copies);
   };
 
@@ -263,7 +278,7 @@ export function BlockList() {
       const block = outline.blocks.find(block => block.id === findBlockId(editable));
       if (!block) return;
       e.preventDefault();
-      if (mod) duplicate([block]);
+      if (mod) duplicate([block], getCursorOffset(editable));
       else selectBlocks([block]);
       return;
     }
@@ -710,9 +725,18 @@ export function BlockList() {
         duplicate(selectedRoots());
       } else if (e.code === 'KeyZ' || e.code === 'KeyY') {
         e.preventDefault();
+        const origin = duplicateOrigin.current;
+        const isRedo = e.shiftKey || e.code === 'KeyY';
+        const restore = !isRedo && origin && origin.copies.every(id => selectedBlockIds.has(id));
+        const sources = new Set(restore ? origin.sources : []);
+        const originals = outline.blocks.filter(block => sources.has(block.id));
+        duplicateOrigin.current = null;
         e.currentTarget.blur();
-        if (e.shiftKey || e.code === 'KeyY') redo();
-        else undo();
+        flushSync(isRedo ? redo : undo);
+        if (restore && originals.length && !listRef.current?.querySelector(`[data-block-id="${origin.copies[0]}"]`)) {
+          if (origin.offset !== undefined) focusBlockNow(originals[0].id, origin.offset);
+          else selectBlocks(originals, origin.anchor);
+        }
       }
       return;
     }
@@ -734,6 +758,20 @@ export function BlockList() {
       const start = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
       let last = first;
       while (last + 1 < outline.blocks.length && selectedBlockIds.has(outline.blocks[last + 1].id)) last++;
+      if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        // Expand or shrink a contiguous range of siblings, keeping subtrees intact.
+        const row = outline.rows[first];
+        const siblings = row.parent?.children ?? state.blocks;
+        const roots = selectedRoots();
+        const anchor = siblings.findIndex(block => block.id === blockAnchor.current);
+        if (anchor < 0 || !roots.length) return;
+        const edge = roots[0].id === blockAnchor.current ? roots[roots.length - 1] : roots[0];
+        const next = siblings.indexOf(edge) + (start ? -1 : 1);
+        if (next >= 0 && next < siblings.length) {
+          selectBlocks(siblings.slice(Math.min(anchor, next), Math.max(anchor, next) + 1), blockAnchor.current);
+        }
+        return;
+      }
       if (e.key.startsWith('Arrow')) {
         const neighbor = outline.blocks[start ? first - 1 : last + 1];
         if (neighbor) {
@@ -742,7 +780,7 @@ export function BlockList() {
         }
       }
       e.currentTarget.blur();
-      focusBlockNow(outline.blocks[start ? first : last].id, start ? 'start' : 'end');
+      focusBlockNow(outline.blocks[start || e.key === 'Enter' ? first : last].id, start ? 'start' : 'end');
     }
   };
 

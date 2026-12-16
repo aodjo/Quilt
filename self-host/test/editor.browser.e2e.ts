@@ -474,6 +474,41 @@ try {
   await at(1, 'paragraph', 'abcdef2');
   assert.equal(await blocks.last().getAttribute('data-depth'), '1');
   console.log('Verified Escape block selection, arrow navigation, Enter, duplication, nested replacement and persistence.');
+  const rangeDoc = await makePage('선택 범위와 복제 취소');
+  await page.goto(`${origin}/${rangeDoc.id}`);
+  await editable.first().click();
+  await type('abcdef');
+  await press('Enter');
+  await type('x');
+  await press('Enter');
+  await type('abcdef');
+  await editable.first().press('Home');
+  await press('ArrowRight');
+  await press('ArrowRight');
+  await press('ControlOrMeta+d');
+  assert.equal(await blocks.count(), 4);
+  await press('ControlOrMeta+z');
+  await caret(0, 2);
+  await press('Escape');
+  for (const [key, count] of [['ArrowDown', 2], ['ArrowDown', 3], ['ArrowUp', 2]] as const) {
+    await press('Shift+' + key);
+    assert.equal(await selected.count(), count);
+  }
+  await press('ControlOrMeta+d');
+  assert.deepEqual(await editable.allTextContents(), ['abcdef', 'x', 'abcdef', 'x', 'abcdef']);
+  await press('ControlOrMeta+z');
+  assert.deepEqual(await selected.locator('.quilt-editable').allTextContents(), ['abcdef', 'x']);
+  await press('Enter');
+  await caret(0, 6);
+  await editable.last().press('End');
+  await press('Escape');
+  await press('Shift+ArrowUp');
+  await press('Shift+ArrowUp');
+  await press('Shift+ArrowDown');
+  assert.deepEqual(await selected.locator('.quilt-editable').allTextContents(), ['x', 'abcdef']);
+  await press('Enter');
+  await caret(1, 1);
+  console.log('Verified block range expansion, contraction and caret or selection restoration after duplicate undo.');
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified block shortcuts, heading levels, task state, selection replacement, join, paste, IME guard, peer and reload.');
 } finally {
