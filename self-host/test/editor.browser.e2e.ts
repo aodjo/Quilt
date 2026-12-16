@@ -77,6 +77,16 @@ try {
     assert.equal(await blocks.nth(index).getAttribute('data-type'), kind);
     assert.equal(await editable.nth(index).textContent(), text);
   };
+  const checkHandles = async () => {
+    const offsets = await blocks.evaluateAll((nodes) => nodes.map(node => {
+      const grip = node.querySelector('.quilt-drag-handle svg')!.getBoundingClientRect();
+      const text = node.querySelector('.quilt-editable')!;
+      const style = getComputedStyle(text);
+      const firstLine = text.getBoundingClientRect().top + parseFloat(style.paddingTop) + parseFloat(style.lineHeight) / 2;
+      return Math.round((grip.top + grip.height / 2 - firstLine) * 10) / 10;
+    }));
+    assert.ok(offsets.every(offset => Math.abs(offset) < 0.5), 'Grip offsets in px: ' + offsets.join(', '));
+  };
   await editable.first().click();
   await type('#### Heading');
   await at(0, 'heading', 'Heading');
@@ -109,6 +119,7 @@ try {
   await press('Enter');
   await type('| quote');
   await at(5, 'quote', 'quote');
+  await checkHandles();
   assert.deepEqual(await blocks.evaluateAll((nodes) => nodes.map((node) =>
     Math.round(node.getBoundingClientRect().height))), [40, 51, 35, 30, 35, 40]);
   await press('Enter');
@@ -136,6 +147,7 @@ try {
   for (const [digit, kind] of ['paragraph', 'heading', 'heading', 'heading', 'checkListItem', 'bulletListItem', 'numberedListItem', 'toggle'].entries()) {
     await press(`ControlOrMeta+Alt+Digit${digit}`);
     await at(6, kind, 'abXef');
+    await checkHandles();
   }
   await press('ControlOrMeta+Alt+Digit0');
   await press('Shift+ArrowLeft');
@@ -297,6 +309,7 @@ try {
   await press('Enter');
   await at(6, 'toggle', '');
   await body.locator('.quilt-toggle-empty').waitFor();
+  await checkHandles();
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified block shortcuts, heading levels, task state, selection replacement, join, paste, IME guard, peer and reload.');
 } finally {

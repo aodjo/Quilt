@@ -158,24 +158,29 @@ body.quilt-grabbing * {
 .quilt-block:is([data-type='paragraph'], [data-type='heading']) {
   padding: var(--heading-space, 6px) 6px 6px;
 }
-.quilt-block[data-type='heading'] .quilt-drag-handle {
-  top: var(--heading-space);
+/* The handle is the first child. Its static position follows the block's
+   padding, including the tighter spacing between consecutive list items. */
+.quilt-block:has(> :is(.quilt-paragraph, .quilt-heading, .quilt-list-item, .quilt-toggle, .quilt-quote, .quilt-code-block)) > .quilt-drag-handle {
+  top: auto;
+  height: 26px;
+  margin-top: calc(0.5lh + var(--first-line-inset, 2px));
+  transform: translateY(-50%);
 }
-.quilt-block[data-level='1'] { --heading-space: 30px; }
-.quilt-block[data-level='2'] { --heading-space: 26px; }
-.quilt-block[data-level='3'] { --heading-space: 22px; }
-.quilt-block[data-level='4'] { --heading-space: 18px; }
+.quilt-block:has(> .quilt-quote) { --first-line-inset: 5px; }
+.quilt-block:has(> .quilt-code-block) { --first-line-inset: 14px; }
+.quilt-block:has(> .quilt-code-block) > .quilt-drag-handle { font-size: 14px; }
+.quilt-block[data-level='1'] { --heading-space: 30px; --heading-size: 1.875em; }
+.quilt-block[data-level='2'] { --heading-space: 26px; --heading-size: 1.5em; }
+.quilt-block[data-level='3'] { --heading-space: 22px; --heading-size: 1.25em; }
+.quilt-block[data-level='4'] { --heading-space: 18px; --heading-size: 1.125em; }
 .quilt-heading, .quilt-paragraph {
   padding: 2px;
 }
-.quilt-heading {
-  font-weight: 600;
+.quilt-heading { font-weight: 600; }
+.quilt-heading, .quilt-block[data-type='heading'] > .quilt-drag-handle {
+  font-size: var(--heading-size);
   line-height: 1.3;
 }
-.quilt-heading-1 { font-size: 1.875em; }
-.quilt-heading-2 { font-size: 1.5em; }
-.quilt-heading-3 { font-size: 1.25em; }
-.quilt-heading-4 { font-size: 1.125em; }
 .quilt-block:has(> :is(.quilt-list-item, .quilt-toggle)) {
   padding: 6px;
 }
