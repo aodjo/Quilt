@@ -214,7 +214,7 @@ export function BlockList() {
     }
   };
 
-  const selectBlocks = (roots: Block[]) => {
+  const selectBlocks = useCallback((roots: Block[]) => {
     if (!roots.length) return;
     const blocks = flattenBlocks(roots);
     window.getSelection()?.removeAllRanges();
@@ -227,7 +227,7 @@ export function BlockList() {
     input.value = blocks.map(block => contentToText(block.content)).join('\n');
     input.focus({ preventScroll: true });
     input.select();
-  };
+  }, [closeFormatToolbar, setSelectedBlockIds]);
 
   const selectedRoots = () => outline.rows
     .filter(({ block, parent }) => selectedBlockIds.has(block.id) && (!parent || !selectedBlockIds.has(parent.id)))
@@ -604,7 +604,7 @@ export function BlockList() {
     const handleRange = (e: KeyboardEvent | ClipboardEvent) => {
       if (e.defaultPrevented) return;
       const key = e instanceof KeyboardEvent ? e.key : '';
-      if (e instanceof KeyboardEvent && (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey)) return;
+      if (e instanceof KeyboardEvent && (e.isComposing || e.keyCode === 229 || e.altKey)) return;
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
 
@@ -615,6 +615,16 @@ export function BlockList() {
       if (!startBlockId || !endBlockId || startBlockId === endBlockId) return;
 
       if (!listRef.current?.contains(range.startContainer) || !listRef.current.contains(range.endContainer)) return;
+      if (e instanceof KeyboardEvent && (e.ctrlKey || e.metaKey)) {
+        // Cross-block selections have no focused editing host. Never let Select
+        // All expand into the page title, navigation or surrounding workspace.
+        if (!e.shiftKey && (e.code === 'KeyA' || key.toLowerCase() === 'a')) {
+          e.preventDefault();
+          restoreEditables(listRef.current);
+          selectBlocks(state.blocks);
+        }
+        return;
+      }
       if (key === 'Escape' || key.startsWith('Arrow')) {
         e.preventDefault();
         if (e instanceof KeyboardEvent && e.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
@@ -687,7 +697,7 @@ export function BlockList() {
     return () => {
       for (const event of events) document.removeEventListener(event, handleRange);
     };
-  }, [outline.blocks, dispatch, closeFormatToolbar]);
+  }, [outline.blocks, dispatch, closeFormatToolbar, selectBlocks, state.blocks]);
 
   const handleSelectedKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229 || e.altKey) return;

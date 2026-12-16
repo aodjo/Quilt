@@ -394,6 +394,12 @@ try {
   await at(1, 'paragraph', 'abcdef');
   await editable.first().press('End');
   await press('Shift+ArrowRight');
+  await press('ControlOrMeta+a');
+  assert.equal(await selected.count(), 2);
+  assert.equal(await body.locator('.quilt-selection-input').inputValue(), 'abcdef\nabcdef');
+  await press('Escape');
+  await editable.first().press('End');
+  await press('Shift+ArrowRight');
   await press('Shift+ArrowRight');
   assert.equal(await page.evaluate(() => getSelection()?.toString()), '\na');
   await press('Backspace');
