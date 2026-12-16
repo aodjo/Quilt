@@ -161,6 +161,22 @@ function restoreEditables(root: HTMLElement | null): void {
   });
 }
 
+// Reuse the anchor's visual column through short lines. A DOM character
+// offset is not a horizontal position in a proportional or mixed-size font.
+function verticalPoint(editable: HTMLElement, x: number, previous: boolean) {
+  const box = editable.getBoundingClientRect();
+  const style = getComputedStyle(editable);
+  const half = parseFloat(style.lineHeight) / 2;
+  if (x >= box.right && box.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) <= half * 2 + 1) {
+    return normalizeToTextNode(editable, 0, true);
+  }
+  const hit = getCaretFromPoint(
+    Math.min(box.right - parseFloat(style.paddingRight) - 1, Math.max(box.left + parseFloat(style.paddingLeft) + 1, x)),
+    previous ? box.bottom - half : box.top + half,
+  );
+  return hit && editable.contains(hit.node) ? hit : normalizeToTextNode(editable, 0, previous);
+}
+
 export function BlockList() {
   const { state, outline, closed, setClosed, slashMenu, mentionMenu, contextMenu, dispatch, selectedBlockIds, setSelectedBlockIds, clearSelection,
     openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo } =
@@ -169,6 +185,8 @@ export function BlockList() {
 
   const selectionInput = useRef<HTMLTextAreaElement>(null);
 
+  const verticalAnchor = useRef<number | null>(null);
+  const clippedLine = useRef<HTMLElement | null>(null);
   // Move only at a visual line boundary. The browser handles wrapped lines,
   // normal character movement, and word/line shortcuts inside an editable.
   const navigate = (e: React.KeyboardEvent<HTMLDivElement>, editable: HTMLElement) => {
@@ -190,14 +208,19 @@ export function BlockList() {
       const box = editable.getBoundingClientRect();
       const line = parseFloat(getComputedStyle(editable).lineHeight);
       if (rect.height && (previous ? rect.top - box.top : box.bottom - rect.bottom) >= line * 0.75) return;
-      const targetBox = next.getBoundingClientRect();
-      const half = parseFloat(getComputedStyle(next).lineHeight) / 2;
-      const hit = getCaretFromPoint(
-        Math.min(targetBox.right - 1, Math.max(targetBox.left + 1, rect.height ? rect.left : box.left)),
-        previous ? targetBox.bottom - half : targetBox.top + half,
-      );
-      if (hit && next.contains(hit.node)) point = hit;
+      // Plain arrows stay at the line end after a shorter line clips the
+      // caret. Shift-selection instead keeps the original horizontal anchor.
+      const carryEnd = !e.shiftKey && clippedLine.current === editable;
+      const x = carryEnd ? next.getBoundingClientRect().right : rect.height ? rect.left : box.left;
+      verticalAnchor.current = e.shiftKey ? x : null;
+      point = verticalPoint(next, x, previous);
+      caret.setStart(point.node, point.offset);
+      caret.collapse(true);
+      const landed = caret.getBoundingClientRect();
+      clippedLine.current = !e.shiftKey && (carryEnd || (landed.height && landed.left + line / 3 < x))
+        && getCharOffset(next, point.node, point.offset) === next.textContent?.length ? next : null;
     } else {
+      verticalAnchor.current = null;
       const offset = getCharOffset(editable, sel.focusNode, sel.focusOffset);
       if (offset !== (previous ? 0 : editable.textContent?.length)) return;
     }
@@ -265,6 +288,7 @@ export function BlockList() {
   // A DOM range cannot reliably span independent editing hosts. Keep the first
   // select-all native to one block, then select whole blocks in the model.
   const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.shiftKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) clippedLine.current = null;
     if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 ||
         slashMenu || mentionMenu || e.altKey) return;
     const target = e.target as HTMLElement;
@@ -333,6 +357,8 @@ export function BlockList() {
     (e: React.MouseEvent) => {
       const target = e.target as HTMLElement;
       if (e.button !== 0) return;
+      clippedLine.current = null;
+      verticalAnchor.current = null;
       if (!formatToolbar) restoreEditables(listRef.current);
 
       if (target.closest('.quilt-drag-handle')) return;
@@ -642,9 +668,45 @@ export function BlockList() {
       }
       if (key === 'Escape' || key.startsWith('Arrow')) {
         e.preventDefault();
-        if (e instanceof KeyboardEvent && e.shiftKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
-          sel.modify('extend', key === 'ArrowLeft' ? 'backward' : 'forward', 'character');
-          if (sel.focusNode && sel.anchorNode && findBlockId(sel.focusNode) !== findBlockId(sel.anchorNode)) return;
+        if (e instanceof KeyboardEvent && e.shiftKey && sel.focusNode && sel.anchorNode && key.startsWith('Arrow')) {
+          const previous = key === 'ArrowLeft' || key === 'ArrowUp';
+          if (key === 'ArrowLeft' || key === 'ArrowRight') {
+            verticalAnchor.current = null;
+            sel.modify('extend', previous ? 'backward' : 'forward', 'character');
+          } else {
+            const focus = sel.focusNode instanceof Element ? sel.focusNode : sel.focusNode.parentElement;
+            const current = focus?.closest<HTMLElement>('.quilt-editable');
+            if (!current) return;
+            const caret = document.createRange();
+            caret.setStart(sel.focusNode, sel.focusOffset);
+            caret.collapse(true);
+            const rect = caret.getBoundingClientRect();
+            const box = current.getBoundingClientRect();
+            const line = parseFloat(getComputedStyle(current).lineHeight);
+            const x = verticalAnchor.current ?? (rect.height ? rect.left : box.left);
+            verticalAnchor.current = x;
+            const room = previous ? rect.top - box.top : box.bottom - rect.bottom;
+            if (rect.height && room >= line * 0.75) {
+              const hit = getCaretFromPoint(x, (rect.top + rect.bottom) / 2 + (previous ? -line : line));
+              if (hit && current.contains(hit.node)) sel.extend(hit.node, hit.offset);
+            } else {
+              const row = current.closest('.quilt-block');
+              const neighbor = previous ? row?.previousElementSibling : row?.nextElementSibling;
+              const next = neighbor?.querySelector<HTMLElement>('.quilt-editable');
+              const point = next && next.closest('.quilt-block-list') === listRef.current
+                ? verticalPoint(next, x, previous) : normalizeToTextNode(current, 0, !previous);
+              sel.extend(point.node, point.offset);
+            }
+          }
+          const { anchorNode, anchorOffset, focusNode, focusOffset } = sel;
+          if (!anchorNode || !focusNode || findBlockId(focusNode) !== findBlockId(anchorNode)) return;
+          // Back in one editing host: hand the exact range back to the browser.
+          restoreEditables(listRef.current);
+          closeFormatToolbar();
+          const host = (anchorNode instanceof Element ? anchorNode : anchorNode.parentElement)?.closest<HTMLElement>('.quilt-editable');
+          host?.focus();
+          sel.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+          return;
         }
         const start = key === 'ArrowLeft' || key === 'ArrowUp';
         const node = start ? range.startContainer : range.endContainer;

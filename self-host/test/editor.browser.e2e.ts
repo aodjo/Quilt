@@ -508,6 +508,33 @@ try {
   assert.deepEqual(await selected.locator('.quilt-editable').allTextContents(), ['x', 'abcdef']);
   await press('Enter');
   await caret(1, 1);
+  await editable.first().press('End');
+  await press('ArrowLeft');
+  await press('ArrowLeft');
+  await press('ArrowDown');
+  await caret(1, 1);
+  await press('ArrowDown');
+  await caret(2, 6);
+  await press('ArrowUp');
+  await press('ArrowUp');
+  await caret(0, 6);
+  await press('ArrowLeft');
+  await press('ArrowLeft');
+  const endpoints = () => editable.evaluateAll(els => {
+    const s = getSelection()!;
+    return [els.findIndex(el => el.contains(s.anchorNode)), s.anchorOffset,
+      els.findIndex(el => el.contains(s.focusNode)), s.focusOffset];
+  });
+  await press('Shift+ArrowDown');
+  assert.deepEqual(await endpoints(), [0, 4, 1, 1]);
+  await press('Shift+ArrowDown');
+  assert.deepEqual(await endpoints(), [0, 4, 2, 4]);
+  await press('Shift+ArrowUp');
+  assert.deepEqual(await endpoints(), [0, 4, 1, 1]);
+  await press('Shift+ArrowUp');
+  await caret(0, 4);
+  await type('!');
+  await at(0, 'paragraph', 'abcd!ef');
   console.log('Verified block range expansion, contraction and caret or selection restoration after duplicate undo.');
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified block shortcuts, heading levels, task state, selection replacement, join, paste, IME guard, peer and reload.');
