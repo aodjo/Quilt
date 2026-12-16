@@ -22,7 +22,7 @@ import { duplicateTree, type MovePosition } from './blockTree';
 import { useI18n } from '../../i18n';
 import { EditableContent } from './EditableContent';
 import { createBlock } from './utils';
-import { focusBlock, focusBlockNow, isCursorAtStart, getCursorOffset } from './selection';
+import { focusBlockNow, isCursorAtStart, getCursorOffset } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
 
 type Conversion = { type: BlockType['type']; props?: BlockType['props'] };
@@ -426,21 +426,6 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         return;
       }
 
-      if (e.key === 'ArrowUp' && !e.shiftKey && isCursorAtStart(el)) {
-        if (index > 0) {
-          e.preventDefault();
-          focusBlock(outline.blocks[index - 1].id, 'end');
-        }
-      }
-
-      if (e.key === 'ArrowDown' && !e.shiftKey && range.collapsed) {
-        const offset = getCursorOffset(el);
-        const total = el.textContent?.length || 0;
-        if (offset >= total && index < outline.blocks.length - 1) {
-          e.preventDefault();
-          focusBlock(outline.blocks[index + 1].id, 'start');
-        }
-      }
     },
     [block, index, outline, depth, parent, previous, collapsed, closed, setClosed, toggleAll, setSelectedBlockIds, addChild, dispatch, slashMenu, mentionMenu, openSlashMenu, closeSlashMenu],
   );

@@ -161,25 +161,71 @@ function restoreEditables(root: HTMLElement | null): void {
 }
 
 export function BlockList() {
-  const { state, outline, dispatch, selectedBlockIds, setSelectedBlockIds, clearSelection,
+  const { state, outline, slashMenu, mentionMenu, dispatch, selectedBlockIds, setSelectedBlockIds, clearSelection,
     openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo } =
     useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
 
   const selectionInput = useRef<HTMLTextAreaElement>(null);
 
+  // Move only at a visual line boundary. The browser handles wrapped lines,
+  // normal character movement, and word/line shortcuts inside an editable.
+  const navigate = (e: React.KeyboardEvent<HTMLDivElement>, editable: HTMLElement) => {
+    const sel = window.getSelection();
+    if (!sel?.focusNode || !sel.anchorNode || (!sel.isCollapsed && !e.shiftKey)) return;
+    const previous = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
+    const vertical = e.key === 'ArrowUp' || e.key === 'ArrowDown';
+    const current = editable.closest<HTMLElement>('.quilt-block')!;
+    const neighbor = previous ? current.previousElementSibling : current.nextElementSibling;
+    const next = neighbor?.querySelector<HTMLElement>('.quilt-editable');
+    if (!next || next.closest('.quilt-block-list') !== listRef.current) return;
+
+    let point = normalizeToTextNode(next, 0, previous);
+    if (vertical) {
+      const caret = document.createRange();
+      caret.setStart(sel.focusNode, sel.focusOffset);
+      caret.collapse(true);
+      const rect = caret.getBoundingClientRect();
+      const box = editable.getBoundingClientRect();
+      const line = parseFloat(getComputedStyle(editable).lineHeight);
+      if (rect.height && (previous ? rect.top - box.top : box.bottom - rect.bottom) >= line * 0.75) return;
+      const targetBox = next.getBoundingClientRect();
+      const half = parseFloat(getComputedStyle(next).lineHeight) / 2;
+      const hit = getCaretFromPoint(
+        Math.min(targetBox.right - 1, Math.max(targetBox.left + 1, rect.height ? rect.left : box.left)),
+        previous ? targetBox.bottom - half : targetBox.top + half,
+      );
+      if (hit && next.contains(hit.node)) point = hit;
+    } else {
+      const offset = getCharOffset(editable, sel.focusNode, sel.focusOffset);
+      if (offset !== (previous ? 0 : editable.textContent?.length)) return;
+    }
+
+    e.preventDefault();
+    if (e.shiftKey) {
+      const anchor = normalizeToTextNode(sel.anchorNode, sel.anchorOffset, sel.anchorOffset > 0);
+      disableEditables(listRef.current);
+      sel.setBaseAndExtent(anchor.node, anchor.offset, point.node, point.offset);
+    } else {
+      next.focus({ preventScroll: true });
+      sel.collapse(point.node, point.offset);
+      next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  };
+
   // A DOM range cannot reliably span independent editing hosts. Keep the first
   // select-all native to one block, then select whole blocks in the model.
-  const selectAll = (e: React.KeyboardEvent<HTMLDivElement>) => {
+  const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 ||
-        !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey ||
-        (e.code !== 'KeyA' && e.key.toLowerCase() !== 'a')) return;
+        slashMenu || mentionMenu || e.altKey) return;
     const target = e.target as HTMLElement;
     if (target.closest('.quilt-block-list') !== listRef.current ||
         target.closest('input, textarea, select, button')) return;
     const editable = target.closest<HTMLElement>('.quilt-editable');
     const selection = window.getSelection();
     if (!selection || !editable) return;
+    if (!e.ctrlKey && !e.metaKey && e.key.startsWith('Arrow')) return navigate(e, editable);
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || (e.code !== 'KeyA' && e.key.toLowerCase() !== 'a')) return;
     e.preventDefault();
     closeFormatToolbar();
     const range = document.createRange();
@@ -236,6 +282,7 @@ export function BlockList() {
     (e: React.MouseEvent) => {
       const target = e.target as HTMLElement;
       if (e.button !== 0) return;
+      if (!formatToolbar) restoreEditables(listRef.current);
 
       if (target.closest('.quilt-drag-handle')) return;
       if (target.closest('.quilt-format-toolbar')) return;
@@ -279,7 +326,7 @@ export function BlockList() {
         };
       }
     },
-    [selectedBlockIds.size, clearSelection, outline.blocks],
+    [selectedBlockIds.size, clearSelection, outline.blocks, formatToolbar],
   );
 
   /**
@@ -301,7 +348,18 @@ export function BlockList() {
    */
   useEffect(() => {
     const list = listRef.current;
-    return () => restoreEditables(list);
+    const restoreAfterSelection = () => {
+      if (dragState.current?.crossBlock || !list?.querySelector(`[${CE_DISABLED_ATTR}]`)) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !list.contains(sel.anchorNode) || !list.contains(sel.focusNode)) {
+        restoreEditables(list);
+      }
+    };
+    document.addEventListener('selectionchange', restoreAfterSelection);
+    return () => {
+      document.removeEventListener('selectionchange', restoreAfterSelection);
+      restoreEditables(list);
+    };
   }, []);
 
   /**
@@ -548,7 +606,25 @@ export function BlockList() {
       if (!startBlockId || !endBlockId || startBlockId === endBlockId) return;
 
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!listRef.current?.contains(range.startContainer) || !listRef.current.contains(range.endContainer)) return;
+      if (e.key === 'Escape' || e.key.startsWith('Arrow')) {
+        e.preventDefault();
+        if (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+          sel.modify('extend', e.key === 'ArrowLeft' ? 'backward' : 'forward', 'character');
+          if (sel.focusNode && sel.anchorNode && findBlockId(sel.focusNode) !== findBlockId(sel.anchorNode)) return;
+        }
+        const start = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
+        const node = start ? range.startContainer : range.endContainer;
+        const offset = start ? range.startOffset : range.endOffset;
+        restoreEditables(listRef.current);
+        closeFormatToolbar();
+        const target = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('.quilt-editable');
+        target?.focus();
+        sel.collapse(node, offset);
+        return;
+      }
       if (NON_INPUT_KEYS.has(e.key)) return;
+      restoreEditables(listRef.current);
 
       e.preventDefault();
 
@@ -573,10 +649,11 @@ export function BlockList() {
 
       const ids = outline.blocks.slice(startIdx, endIdx + 1).map(({ id }) => id);
       const first = outline.blocks[startIdx];
+      sel.removeAllRanges();
       if (e.key === 'Enter') {
         const newBlock = createBlock('paragraph', { content: afterContent });
-        dispatch({ type: 'REPLACE_VISIBLE_RANGE', ids, blocks: [{ ...first, content: beforeContent }, newBlock] });
-        focusBlock(newBlock.id, 'start');
+        flushSync(() => dispatch({ type: 'REPLACE_VISIBLE_RANGE', ids, blocks: [{ ...first, content: beforeContent }, newBlock] }));
+        focusBlockNow(newBlock.id, 'start');
       } else {
         const insertChar =
           e.key === 'Backspace' || e.key === 'Delete' ? '' : e.key.length === 1 ? e.key : '';
@@ -588,16 +665,14 @@ export function BlockList() {
         const merged = mergeContent(mergeContent(beforeContent, insertContent), afterContent);
         const beforeText = contentToText(beforeContent);
 
-        dispatch({ type: 'REPLACE_VISIBLE_RANGE', ids, blocks: [{ ...first, content: merged }] });
-        focusBlock(startBlockId, beforeText.length + insertChar.length);
+        flushSync(() => dispatch({ type: 'REPLACE_VISIBLE_RANGE', ids, blocks: [{ ...first, content: merged }] }));
+        focusBlockNow(startBlockId, beforeText.length + insertChar.length);
       }
-
-      sel.removeAllRanges();
     };
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [outline.blocks, dispatch]);
+  }, [outline.blocks, dispatch, closeFormatToolbar]);
 
   /**
    * Effect: Handles keyboard events for block-level selection.
@@ -642,7 +717,7 @@ export function BlockList() {
   }, [selectedBlockIds, outline.blocks, dispatch, clearSelection]);
 
   return (
-    <div ref={listRef} className="quilt-block-list" onMouseDown={handleMouseDown} onKeyDown={selectAll}>
+    <div ref={listRef} className="quilt-block-list" onMouseDown={handleMouseDown} onKeyDown={handleListKeyDown}>
       {selectedBlockIds.size > 0 && <textarea
         ref={selectionInput}
         className="quilt-selection-input"
