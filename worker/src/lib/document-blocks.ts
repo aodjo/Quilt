@@ -8,6 +8,7 @@ export const DOCUMENT_BLOCK_TYPES = new Set([
   'numberedListItem',
   'checkListItem',
   'codeBlock',
+  'toggle',
   'quote',
   'mathBlock',
   'urlEmbed',

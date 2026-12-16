@@ -10,6 +10,7 @@ export type BlockType =
   | 'numberedListItem'
   | 'checkListItem'
   | 'codeBlock'
+  | 'toggle'
   | 'quote'
   | 'mathBlock'
   | 'urlEmbed'

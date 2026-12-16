@@ -236,6 +236,7 @@ function mapBlockType(type: string): Block['type'] {
     numberedListItem: 'numberedListItem',
     checkListItem: 'checkListItem',
     codeBlock: 'codeBlock',
+    toggle: 'toggle',
     quote: 'quote',
     mathBlock: 'mathBlock',
     urlEmbed: 'urlEmbed',
