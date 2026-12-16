@@ -16,7 +16,8 @@ import { LinkedDatabasePicker } from '../../components/database/LinkedDatabasePi
 import { RowTextCommentHighlights } from '../../components/database/RowTextCommentHighlights';
 import { createBlock } from './utils';
 import { useRowTextCommentShortcut } from './rowTextCommentSelection';
-import { focusBlock } from './selection';
+import { focusBlock, focusBlockNow } from './selection';
+import { flushSync } from 'react-dom';
 import 'katex/dist/katex.min.css';
 import './editor.css';
 
@@ -128,15 +129,19 @@ function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaborat
       const isZ = e.key === 'z' || e.key === 'Z' || e.code === 'KeyZ';
       const isY = e.key === 'y' || e.key === 'Y' || e.code === 'KeyY';
 
-      if ((e.ctrlKey || e.metaKey) && isZ && !e.shiftKey) {
-        e.preventDefault();
-        undo();
-      } else if ((e.ctrlKey || e.metaKey) && isZ && e.shiftKey) {
-        e.preventDefault();
-        redo();
-      } else if ((e.ctrlKey || e.metaKey) && isY) {
-        e.preventDefault();
-        redo();
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey ||
+          !(e.ctrlKey || e.metaKey) || !(isZ || isY)) return;
+      e.preventDefault();
+      const editable = target.closest('.quilt-editable');
+      const list = editable?.closest('.quilt-block-list');
+      const index = list && Array.from(list.children).indexOf(editable!.closest('.quilt-block')!);
+      flushSync(isY || e.shiftKey ? redo : undo);
+      // A history step can remove the focused block. Keep the next keystroke
+      // inside this editor instead of leaving focus on the document body.
+      if (list && index != null && index >= 0 && !editable?.isConnected && document.activeElement === document.body) {
+        const rows = list.querySelectorAll<HTMLElement>(':scope > .quilt-block');
+        const replacement = rows[Math.min(index, rows.length - 1)];
+        if (replacement?.dataset.blockId) focusBlockNow(replacement.dataset.blockId, 'end');
       }
     };
 

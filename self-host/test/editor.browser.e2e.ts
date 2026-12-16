@@ -436,7 +436,8 @@ try {
   await at(1, 'paragraph', 'abcdef');
   assert.equal(await body.locator('.quilt-editable[contenteditable=true]').count(), 2);
   console.log('Verified horizontal and vertical navigation, soft lines, forward and reverse range selection, deletion and undo.');
-  await editable.first().press('End');
+  await caret(1, 6);
+  await press('ArrowUp');
   await press('Escape');
   assert.equal(await selected.count(), 1);
   assert.equal(await blocks.first().evaluate(el => el.classList.contains('quilt-block-selected')), true);
