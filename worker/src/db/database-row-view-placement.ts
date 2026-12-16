@@ -77,6 +77,7 @@ async function readPlacement(
   if (view.groupBy || requestedGroup) {
     const property = databaseRowTransferGroup(target.data, view);
     if (!requestedGroup || property?.id !== requestedGroup.propertyId ||
+      (view.sorts.length && request.position !== 'last') ||
       view.groupSettings?.hidden?.includes(requestedGroup.key)) return;
     const settings = view.groupSettings;
     const members = (candidate: DbRow) =>
@@ -109,8 +110,7 @@ async function readPlacement(
   const statusFilter = databaseRowTransferStatusFilter(target.data, view);
   const requestedStatusFilter = 'statusFilter' in request ? request.statusFilter : undefined;
   const titlePropertyId = titleContains ? target.data.schema.properties.find(({ type }) => type === 'title')?.id : undefined;
-  if ((request.position === 'last' && view.sorts.length) ||
-    (view.filters.length && !titleContains && !statusFilter) ||
+  if ((view.filters.length && !titleContains && !statusFilter) ||
     requestedTitleContains !== titleContains || view.chartSlices?.length ||
     view.subGroupBy || view.subItemsFilter === 'children') return;
   if (titleContains && (!titlePropertyId || (row
@@ -217,6 +217,8 @@ export async function planDatabaseRowViewPlacement(
     view, saved, linked, linkedHost, anchor, titleContains, titlePropertyId,
     statusFilter, requestedGroup, reassignedProperty, boundaryRowId,
   } = current;
+  // Move and Redo require the sorted group to be empty. Undo reads it with the moved rows present.
+  if (requestedGroup && view.sorts.length && boundaryRowId) return;
   if (placement.position === 'last' && (statusFilter || titleContains)) {
     const parentsOnly = target.data.subItemsEnabled && view.subItemsFilter === 'parents';
     const candidates = parentsOnly ? target.data.rows.filter(({ parentRowId }) => !parentRowId) : target.data.rows;

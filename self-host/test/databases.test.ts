@@ -5717,7 +5717,7 @@ test('linked table-edge moves roll back when the linked view changes before its 
   }
 });
 
-test('an empty table drop is atomic against its first concurrent row', async () => {
+test('an empty sorted table drop is atomic against its first concurrent row', async () => {
   const f = await fixture();
   const batch = f.db.batch.bind(f.db);
   try {
@@ -5733,13 +5733,12 @@ test('an empty table drop is atomic against its first concurrent row', async () 
     await f.addRow('empty-first');
     await f.addRow('empty-second');
     const view = (await read()).views[0]!;
+    const sorts = [{ propertyId: 'title', direction: 'asc' as const }];
+    await save({ type: 'view.update', id: view.id, patch: { sorts } });
     const args = {
       rowIds: ['empty-first', 'empty-second'], destination: { kind: 'database', databaseId: target.id },
       placement: { viewId: view.id, position: 'last' },
     };
-    await save({ type: 'view.add', view: { ...view, id: 'empty-sorted', sorts: [{ propertyId: 'title', direction: 'asc' }] } });
-    const sortedEmpty = await transfer({ ...args, placement: { ...args.placement, viewId: 'empty-sorted' } });
-    assert.equal(sortedEmpty.status, 404, await sortedEmpty.clone().text());
     const stamp = new Date().toISOString();
     const concurrent = { id: 'concurrent', cells: { title: 'Concurrent first item' }, createdAt: stamp, updatedAt: stamp };
     let intercepted = false;
@@ -5770,6 +5769,7 @@ test('an empty table drop is atomic against its first concurrent row', async () 
     const ids = moved.rows.map(({ rowId }) => rowId);
     assert.deepEqual((await read()).rows.map(({ id }) => id), ids);
     assert.deepEqual((await read()).views[0]?.rowOrder, ids);
+    assert.deepEqual((await read()).views[0]?.sorts, sorts);
     const retried = await transfer(args);
     assert.equal(retried.status, 200, await retried.clone().text());
     assert.deepEqual(await retried.json(), moved);
@@ -5777,6 +5777,10 @@ test('an empty table drop is atomic against its first concurrent row', async () 
     const undone = await transfer({ undoId: moved.undoId }, '/undo');
     assert.equal(undone.status, 200, await undone.clone().text());
     assert.deepEqual((await read()).rows.map(({ id }) => id), ['independent']);
+    assert.deepEqual((await read()).views[0]?.sorts, sorts);
+    const { redoId } = await undone.json() as { redoId: string };
+    const staleRedo = await transfer({ redoId }, '/redo');
+    assert.equal(staleRedo.status, 409, await staleRedo.clone().text());
     assert.deepEqual((await f.get()).rows.map(({ pageId }) => pageId), moved.rows.map(({ pageId }) => pageId));
   } finally {
     f.db.batch = batch;
@@ -6197,7 +6201,7 @@ test('multiple exact Status options use saved selection order and reject changed
   }
 });
 
-test('an empty Status-filtered view ignores archived matches and rechecks active matches on redo', async () => {
+test('an empty sorted Status-filtered view ignores archived matches and rechecks active matches on redo', async () => {
   const f = await fixture();
   try {
     const destination = await f.create('Empty Status filter');
@@ -6225,7 +6229,8 @@ test('an empty Status-filtered view ignores archived matches and rechecks active
     await save({ type: 'view.row.order', id: viewId, rowOrder: initialOrder, expectedSorts: [] });
     const filter: DbFilter = { id: 'done-filter', propertyId: phase.id, operator: 'equals',
       statusTargets: [{ type: 'option', value: done.id }] };
-    await save({ type: 'view.update', id: viewId, patch: { filters: [filter] } });
+    const sorts = [{ propertyId: 'title', direction: 'asc' as const }];
+    await save({ type: 'view.update', id: viewId, patch: { filters: [filter], sorts } });
     const move = (body: unknown, suffix = '') => f.req('owner', f.endpoint + '/rows/move' + suffix, 'POST', body,
       { 'X-Workspace-Id': f.workspace.id });
     const request = { rowIds: ['moving'], destination: { kind: 'database', databaseId: destination.id },
@@ -6271,6 +6276,7 @@ test('an empty Status-filtered view ignores archived matches and rechecks active
       ['new-match', done.id], [arrival.rowId, done.id],
     ]);
     assert.deepEqual(latest.views[0]?.rowOrder, [...initialOrder, 'new-match', arrival.rowId]);
+    assert.deepEqual(latest.views[0]?.sorts, sorts);
     assert.deepEqual(visibleRows({ ...latest, rows: databaseRowsByArchive(latest) }, latest.views[0]!)
       .map(({ id, pageId }) => [id, pageId]), [[arrival.rowId, arrival.pageId]]);
   } finally {
@@ -6576,6 +6582,7 @@ test('Status group headings and add rows assign the target status and honor grou
     await save({ type: 'property.add', property: { id: 'target-phase', name: 'Phase', type: 'status', options: [
       { id: 'target-queued', name: 'Target queued', color: 'gray', statusCategory: 'todo' },
       { id: 'target-done', name: 'Done', color: 'green', statusCategory: 'complete' },
+      { id: 'target-review', name: 'Review', color: 'blue', statusCategory: 'inProgress' },
     ] } });
     for (const id of ['first-in-empty', 'group-tail', 'group-heading']) {
       await f.addRow(id, id, { 'source-phase': 'source-queued' });
@@ -6626,6 +6633,30 @@ test('Status group headings and add rows assign the target status and honor grou
     assert.equal(redone.status, 200, await redone.clone().text());
     assert.deepEqual(await order(), [arrival.rowId, 'group-heading', 'group-tail', 'existing-queued']);
     assert.equal((await read()).rows.find(({ id }) => id === arrival.rowId)?.pageId, arrival.pageId);
+
+    const sorts = [{ propertyId: 'title', direction: 'asc' as const }];
+    await configure(false);
+    await save({ type: 'view.update', id: viewId, patch: { sorts } });
+    await f.addRow('sorted-empty-group', 'Sorted group arrival', { 'source-phase': 'source-queued' });
+    await f.addRow('sorted-stale-group', 'Stale group arrival', { 'source-phase': 'source-queued' });
+    const emptySortGroup = { propertyId: 'target-phase', key: chartValueKey('target-review') };
+    const placeSorted = (rowId: string, position: 'first' | 'last') => move({
+      rowIds: [rowId], destination: { kind: 'database', databaseId: target.id }, placement: { viewId, position, group: emptySortGroup },
+    });
+    assert.equal((await placeSorted('sorted-empty-group', 'first')).status, 404);
+    const sortedArrival = await placeSorted('sorted-empty-group', 'last');
+    assert.equal(sortedArrival.status, 200, await sortedArrival.clone().text());
+    const sortedReceipt = await sortedArrival.json() as { undoId: string };
+    assert.equal((await read()).rows.find(({ id }) => id === 'sorted-empty-group')?.cells['target-phase'], 'target-review');
+    assert.deepEqual((await read()).views[0]?.sorts, sorts);
+    assert.equal((await placeSorted('sorted-stale-group', 'last')).status, 404);
+    const sortedUndo = await move({ undoId: sortedReceipt.undoId }, '/undo');
+    assert.equal(sortedUndo.status, 200, await sortedUndo.clone().text());
+    assert.equal((await f.get()).rows.find(({ id }) => id === 'sorted-empty-group')?.cells['source-phase'], 'source-queued');
+    const { redoId: sortedRedoId } = await sortedUndo.json() as { redoId: string };
+    const sortedRedo = await move({ redoId: sortedRedoId }, '/redo');
+    assert.equal(sortedRedo.status, 200, await sortedRedo.clone().text());
+    assert.equal((await read()).rows.find(({ id }) => id === 'sorted-empty-group')?.cells['target-phase'], 'target-review');
   } finally {
     await f.close();
   }

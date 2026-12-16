@@ -1140,6 +1140,53 @@ try {
   assert.deepEqual(transfers.slice(transferCount), [transferApi, `${transferApi}/undo`, `${transferApi}/redo`]);
   console.log('Verified the empty linked table add-row drop, preserved page identity and body, and keyboard Undo/Redo.');
 
+  stage = 'dropping a row into an empty table with sorting and no filters';
+  const emptySortedTarget = await makePage('정렬만 적용한 빈 데이터 소스', { type: 'database' });
+  const emptySortedRowId = 'inline-empty-sorted-row';
+  const emptySortedTitle = '정렬된 빈 표로 옮길 항목';
+  const emptySortedSorts = [{ propertyId: 'title', direction: 'asc' as const }];
+  await mutate(relationSource, { type: 'row.add', row: {
+    id: emptySortedRowId, cells: { title: emptySortedTitle }, createdAt: now, updatedAt: now,
+  } });
+  const { pageId: emptySortedPageId } = await request<{ pageId: string }>(`${databaseApi(relationSource)}/row/${emptySortedRowId}/page`);
+  await saveBody(emptySortedPageId, emptyMovingBody);
+  const emptySortedLink = await createInlineTable(emptyHost, emptySortedTarget, '정렬된 빈 보기', { sorts: emptySortedSorts });
+  await page.reload();
+  const emptySortedGrip = localRow(emptySenderLink, emptySortedRowId).locator('[data-table-row-action-trigger]');
+  const emptySortedAdd = inlineTable(emptySortedLink).locator('tr.qdb-new-row .qdb-add-row');
+  await emptySortedAdd.waitFor();
+  const verifyEmptySortedMove = async (sorts: DbData['views'][number]['sorts']) => {
+    await localRow(emptySortedLink, emptySortedRowId).getByText(emptySortedTitle, { exact: true }).waitFor();
+    await localRow(emptySenderLink, emptySortedRowId).waitFor({ state: 'detached' });
+    const saved = await inlineView(emptySortedLink);
+    assert.deepEqual(saved.sorts, sorts);
+    assert.deepEqual(saved.filters, []);
+    assert.deepEqual(saved.rowOrder, [emptySortedRowId]);
+    assert.equal((await readBody(emptySortedPageId, emptyMovingBody)).parentId, emptySortedTarget.id);
+  };
+  const emptySortedPrompt = page.getByRole('dialog', { name: '정렬을 제거하시겠습니까?' });
+  const sortedDropIntoEmpty = await transfer(transferApi, () => emptySortedGrip.dragTo(emptySortedAdd));
+  assert.deepEqual(sortedDropIntoEmpty.request().postDataJSON().placement, {
+    viewId: emptySortedLink, linked: true, position: 'last',
+  });
+  const emptySortedReceipt = await sortedDropIntoEmpty.json() as DatabaseRowMoveResult;
+  assert.deepEqual(emptySortedReceipt.rows, [{ sourceRowId: emptySortedRowId, rowId: emptySortedRowId, pageId: emptySortedPageId }]);
+  await emptySortedPrompt.waitFor();
+  await verifyEmptySortedMove(emptySortedSorts);
+  await emptySortedPrompt.getByRole('button', { name: '제거하지 않음', exact: true }).click();
+  await emptySortedPrompt.waitFor({ state: 'hidden' });
+  await verifyEmptySortedMove(emptySortedSorts);
+  const emptySortedUndo = await transfer(`${transferApi}/undo`, () => emptyHistoryCell.press('ControlOrMeta+z'));
+  assert.deepEqual(emptySortedUndo.request().postDataJSON(), { undoId: emptySortedReceipt.undoId });
+  await emptySortedAdd.waitFor();
+  assert.deepEqual((await readDb(emptySortedTarget)).rows, []);
+  await transfer(transferApi, () => emptySortedGrip.dragTo(emptySortedAdd));
+  await emptySortedPrompt.getByRole('button', { name: '제거', exact: true }).click();
+  await emptySortedPrompt.waitFor({ state: 'hidden' });
+  await page.reload();
+  await verifyEmptySortedMove([]);
+  console.log('Verified drops into a sorted empty table without filters preserve row identity under both sort choices.');
+
   stage = 'moving a row into a sorted linked table before deciding whether to clear its sort';
   const sortedInlineHost = await makePage('정렬된 인라인 표로 옮기는 문서');
   const sortedInlineTarget = await makePage('정렬만 적용한 받는 데이터 소스', { type: 'database' });
@@ -2049,7 +2096,7 @@ try {
   const emptyStatusFilter = { propertyId: receiverStatus.id, targets: [{ type: 'option' as const, value: filterDone.id }] };
   const emptyStatusTitle = '빈 완료 필터로 옮길 원래 항목';
   const emptyNameTitle = '빈 이름 필터로 옮길 원래 항목';
-  for (const { name, filter, placementFilter, originalCells, movedCells, hiddenTitles } of [
+  const emptyFilterCases = [
     {
       name: 'Status',
       filter: { id: 'empty-status-filter-done', propertyId: receiverStatus.id, operator: 'equals' as const, statusTargets: emptyStatusFilter.targets },
@@ -2066,13 +2113,17 @@ try {
       movedCells: { title: emptyNameTitle + titleNeedle },
       hiddenTitles: ['이름 필터에서 숨겨진 첫 항목', '이름 필터에서 숨겨진 다음 항목'],
     },
-  ]) {
-    stage = `dropping an inline row on New Page in an empty ${name}-filtered view`;
+  ];
+  for (const { name, filter, placementFilter, originalCells, movedCells, hiddenTitles, sorted } of
+    emptyFilterCases.flatMap((test) => [{ ...test, sorted: false }, { ...test, sorted: true }])) {
+    stage = `dropping an inline row on New Page in an empty ${sorted ? 'sorted ' : ''}${name}-filtered view`;
     const host = await makePage(`${name} 필터로 비어 보이는 표가 있는 문서`);
     const receiver = await makePage(`${name} 필터에서 숨겨진 행이 있는 데이터 소스`, { type: 'database' });
     await mutate(receiver, { type: 'property.add', property: receiverStatus });
-    const hiddenRowIds = hiddenTitles.map((_, index) => `empty-${name}-filter-hidden-${index}`);
-    const movingId = `empty-${name}-filter-moving`;
+    const caseId = `empty-${name}-${sorted ? 'sorted' : 'manual'}`;
+    const hiddenRowIds = hiddenTitles.map((_, index) => `${caseId}-hidden-${index}`);
+    const hiddenOrder = sorted ? hiddenRowIds.toReversed() : hiddenRowIds;
+    const movingId = `${caseId}-moving`;
     const body = `${originalCells.title}에서 그대로 보존되는 본문`;
     for (const [index, title] of hiddenTitles.entries()) await mutate(receiver, { type: 'row.add', row: {
       id: hiddenRowIds[index], cells: { title, [receiverStatus.id]: filterAccepted.id }, createdAt: now, updatedAt: now,
@@ -2084,7 +2135,8 @@ try {
     await saveBody(pageId, body);
     const senderLink = await createInlineTable(host, statusFilterSource, '빈 필터 보기로 옮길 원본 표');
     const receiverLink = await createInlineTable(host, receiver, '필터로 비어 있는 보기', {
-      filters: [filter], rowOrder: hiddenRowIds,
+      filters: [filter], rowOrder: hiddenOrder,
+      ...(sorted && { sorts: inlineSorts }),
     });
     const url = `${origin}/${host.id}`;
     const originalView = await inlineView(receiverLink);
@@ -2105,6 +2157,7 @@ try {
     assert.deepEqual(receipt.rows, [{ sourceRowId: movingId, rowId: movingId, pageId }]);
     assert.ok(receipt.undoId);
 
+    let removedSort = false;
     const verifyTransfer = async (moved: boolean) => {
       const expected = moved ? movedCells : originalCells;
       await localRow(moved ? receiverLink : senderLink, movingId).getByText(expected.title, { exact: true }).waitFor();
@@ -2118,12 +2171,32 @@ try {
       for (const [propertyId, value] of Object.entries(expected)) assert.equal(row?.cells[propertyId], value);
       assert.equal([...source.rows, ...destination.rows].filter((entry) => entry.pageId === pageId).length, 1);
       assert.deepEqual(destination.rows.filter(({ id }) => id !== movingId), hiddenRows);
-      assert.deepEqual(savedView, moved ? { ...originalView, rowOrder: [...hiddenRowIds, movingId] } : originalView);
+      assert.deepEqual(savedView, {
+        ...originalView, sorts: removedSort ? [] : originalView.sorts,
+        rowOrder: moved ? [...hiddenOrder, movingId] : hiddenOrder,
+      });
       assert.equal(canonicalPage.title, expected.title);
       assert.equal(canonicalPage.parentId, moved ? receiver.id : statusFilterSource.id);
       assert.equal(page.url(), url);
     };
     await verifyTransfer(true);
+    if (sorted) {
+      await sortedPrompt.waitFor();
+      removedSort = name === 'Title';
+      const sortSaved = removedSort ? page.waitForResponse((response) =>
+        response.request().method() === 'POST' && new URL(response.url()).pathname === `/api/database/linked/${receiverLink}/row-move`) : undefined;
+      await sortedPrompt.getByRole('button', { name: removedSort ? '제거' : '제거하지 않음', exact: true }).click();
+      if (sortSaved) assert.ok((await sortSaved).ok());
+      await sortedPrompt.waitFor({ state: 'hidden' });
+      await verifyTransfer(true);
+    }
+    if (removedSort) {
+      await page.reload();
+      await verifyTransfer(true);
+      assert.deepEqual(transfers.slice(transferCount), [statusFilterApi]);
+      console.log('Verified clearing the sort after a drop into an empty Title-filtered table saves the move and keeps hidden row order.');
+      continue;
+    }
     const historyCell = localRow(senderLink, statusFilterNeighbor).locator('td[data-property-id="title"]');
     const undoResponse = await transfer(`${statusFilterApi}/undo`, () => historyCell.press('ControlOrMeta+z'));
     assert.deepEqual(undoResponse.request().postDataJSON(), { undoId: receipt.undoId });
@@ -2136,7 +2209,7 @@ try {
     await page.reload();
     await verifyTransfer(true);
     assert.deepEqual(transfers.slice(transferCount), [statusFilterApi, `${statusFilterApi}/undo`, `${statusFilterApi}/redo`]);
-    console.log(`Verified New Page drops into an empty ${name}-filtered view preserve hidden rows and restore the original values on Undo.`);
+    console.log(`Verified New Page drops into an empty ${sorted ? 'sorted ' : ''}${name}-filtered view preserve hidden rows and restore the original values on Undo.`);
   }
 
   assert.deepEqual(runtimeErrors, []);

@@ -398,6 +398,7 @@ export function TableGrid({
         }))
     : [];
   const grouped = !!groupProperty;
+  const sorted = !!confirmReorderSorts || view.sorts.length > 0;
   const transferView = sidebarDocumentTarget?.rowTransferView;
   const hasTransferFilters = !!(view.filters.length || transferView?.saved.filters.length);
   const savedFilterView = transferView && !transferView.hasLocalChanges &&
@@ -586,6 +587,7 @@ export function TableGrid({
   };
   const groupBoundaryTransfer = (position: 'first' | 'last', groupKey?: string): TableBoundaryTransfer | undefined => {
     if (!canTransferIntoGroup || groupKey === undefined) return;
+    if (sorted && (position !== 'last' || !onReorderRow || groupsByKey.get(groupKey)?.rows.length !== 0)) return;
     const group = dropGroup(groupKey);
     if (group) return { position, group };
   };
@@ -677,7 +679,7 @@ export function TableGrid({
     const handleCrossTableMove = (event: DragEvent<HTMLTableRowElement>, position: RowDropPosition | undefined) => {
       const drag = databaseRowSidebarDrag(event.currentTarget, event.dataTransfer);
       if (!drag || drag.sourceId === databaseId) return false;
-      const group = dropGroup(position?.target.groupKey);
+      const group = sorted ? undefined : dropGroup(position?.target.groupKey);
       const placement = boundaryTransfer ?? (
         position?.edge && !position.target.row.parentRowId && (!grouped || group) ? {
           position: position.edge, rowId: position.target.row.id,
@@ -750,7 +752,7 @@ export function TableGrid({
   };
   const tableEdgeDropProps = (groupKey: string | undefined, edge: RowDropSide) => {
     const emptyView = transferFilter ? selectableRows.length === 0 : !hasTransferFilters && data.rows.length === 0;
-    const emptyTable = !grouped && groupKey === undefined && emptyView && !view.sorts.length && !confirmReorderSorts;
+    const emptyTable = !grouped && groupKey === undefined && emptyView && (!sorted || !!onReorderRow);
     const boundaryTransfer = edge === 'after' ? (emptyTable
       ? { position: 'last', ...transferFilter } as const
       : groupBoundaryTransfer('last', groupKey)) : undefined;
