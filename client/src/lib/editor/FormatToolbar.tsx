@@ -296,7 +296,7 @@ export function FormatToolbar({ editorRef, collaboration }: {
   collaboration?: CollaborationClient;
 }) {
   const { t } = useI18n();
-  const { state, formatToolbar, closeFormatToolbar, dispatch } = useEditorContext();
+  const { outline, formatToolbar, closeFormatToolbar, dispatch } = useEditorContext();
   const comments = useContext(RowCommentContext);
   const canComment = comments?.canComment === true;
   const [commentTarget, setCommentTarget] = useState<ReturnType<typeof commentTargetForRange>>();
@@ -784,8 +784,8 @@ export function FormatToolbar({ editorRef, collaboration }: {
     const saved = savedSelRef.current;
     if (!saved?.startBlockId || !saved?.endBlockId) return;
 
-    const startIdx = state.blocks.findIndex((block) => block.id === saved.startBlockId);
-    const endIdx = state.blocks.findIndex((block) => block.id === saved.endBlockId);
+    const startIdx = outline.blocks.findIndex((block) => block.id === saved.startBlockId);
+    const endIdx = outline.blocks.findIndex((block) => block.id === saved.endBlockId);
     if (startIdx === -1 || endIdx === -1) return;
 
     const from = Math.min(startIdx, endIdx);
@@ -793,7 +793,7 @@ export function FormatToolbar({ editorRef, collaboration }: {
     const ranges: { id: string; content: InlineContent[]; start: number; end: number }[] = [];
 
     for (let i = from; i <= to; i++) {
-      const block = state.blocks[i];
+      const block = outline.blocks[i];
       const start = i === from ? saved.startCharOffset || 0 : 0;
       const end = i === to ? saved.endCharOffset || 0 : contentToText(block.content).length;
       if (end <= start) continue;
@@ -816,7 +816,7 @@ export function FormatToolbar({ editorRef, collaboration }: {
       });
     }
     setActiveStyles((prev) => ({ ...prev, code: !shouldRemove }));
-  }, [state.blocks, dispatch]);
+  }, [outline.blocks, dispatch]);
 
   /**
    * Gets the ID of the first selected block.

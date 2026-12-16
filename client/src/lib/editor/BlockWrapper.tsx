@@ -37,6 +37,7 @@ let activeDrag: {
 interface Props {
   blockId: string;
   blockType: string;
+  depth?: number;
   level?: number;
   slashActive?: boolean;
   children: React.ReactNode;
@@ -45,6 +46,7 @@ interface Props {
 export const BlockWrapper = memo(function BlockWrapper({
   blockId,
   blockType,
+  depth = 0,
   level,
   children,
   slashActive,
@@ -142,14 +144,17 @@ export const BlockWrapper = memo(function BlockWrapper({
           }
         });
 
-        document.querySelectorAll('.drop-before, .drop-after').forEach((el) => {
-          el.classList.remove('drop-before', 'drop-after');
+        document.querySelectorAll('.drop-before, .drop-after, .drop-inside').forEach((el) => {
+          el.classList.remove('drop-before', 'drop-after', 'drop-inside');
         });
 
         if (targetBlock) {
           const rect = (targetBlock as HTMLElement).getBoundingClientRect();
           const mid = rect.top + rect.height / 2;
-          if (me.clientY < mid) {
+          const toggle = (targetBlock as HTMLElement).querySelector('.quilt-toggle-arrow[aria-expanded="true"]');
+          if (toggle && me.clientY > rect.top + 9 && me.clientY < rect.bottom - 5) {
+            (targetBlock as HTMLElement).classList.add('drop-inside');
+          } else if (me.clientY < mid) {
             (targetBlock as HTMLElement).classList.add('drop-before');
           } else {
             (targetBlock as HTMLElement).classList.add('drop-after');
@@ -171,12 +176,13 @@ export const BlockWrapper = memo(function BlockWrapper({
 
         if (didDragRef.current && activeDrag) {
           const dropTarget = document.querySelector(
-            '.drop-before, .drop-after',
+            '.drop-before, .drop-after, .drop-inside',
           ) as HTMLElement | null;
           if (dropTarget) {
             const targetId = dropTarget.getAttribute('data-block-id');
-            const position = dropTarget.classList.contains('drop-before') ? 'before' : 'after';
-            dropTarget.classList.remove('drop-before', 'drop-after');
+            const position = dropTarget.classList.contains('drop-inside') ? 'inside'
+              : dropTarget.classList.contains('drop-before') ? 'before' : 'after';
+            dropTarget.classList.remove('drop-before', 'drop-after', 'drop-inside');
             if (targetId) {
               if (selectedBlockIds.size > 1 && selectedBlockIds.has(blockId)) {
                 if (!selectedBlockIds.has(targetId)) {
@@ -225,8 +231,8 @@ export const BlockWrapper = memo(function BlockWrapper({
    */
   useEffect(() => {
     return () => {
-      document.querySelectorAll('.drop-before, .drop-after').forEach((el) => {
-        el.classList.remove('drop-before', 'drop-after');
+      document.querySelectorAll('.drop-before, .drop-after, .drop-inside').forEach((el) => {
+        el.classList.remove('drop-before', 'drop-after', 'drop-inside');
       });
     };
   }, []);
@@ -239,6 +245,8 @@ export const BlockWrapper = memo(function BlockWrapper({
       data-block-id={blockId}
       data-type={blockType}
       data-level={level}
+      data-depth={depth}
+      style={depth ? { marginInlineStart: `min(${depth * 32}px, 75%)` } : undefined}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >

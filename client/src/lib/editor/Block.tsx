@@ -18,6 +18,9 @@ import { MathBlock } from './blocks/MathBlock';
 import { UrlEmbedBlock } from './blocks/UrlEmbedBlock';
 import { LinkedDatabaseBlock } from '../../components/database/LinkedDatabaseBlock';
 import type { Block as BlockType, InlineContent } from './types';
+import { duplicateTree, type MovePosition } from './blockTree';
+import { useI18n } from '../../i18n';
+import { EditableContent } from './EditableContent';
 import { createBlock } from './utils';
 import { focusBlock, focusBlockNow, isCursorAtStart, getCursorOffset } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
@@ -31,6 +34,7 @@ const blockKeys: Record<string, Conversion> = {
   Digit4: { type: 'checkListItem', props: { checked: false } },
   Digit5: { type: 'bulletListItem' },
   Digit6: { type: 'numberedListItem' },
+  Digit7: { type: 'toggle' },
 };
 const prefixes = new Map<string, Conversion>([
   ['#', blockKeys.Digit1], ['##', blockKeys.Digit2], ['###', blockKeys.Digit3],
@@ -38,7 +42,7 @@ const prefixes = new Map<string, Conversion>([
   ['-', blockKeys.Digit5], ['*', blockKeys.Digit5], ['+', blockKeys.Digit5],
   ['1.', blockKeys.Digit6], ['1)', blockKeys.Digit6],
   ['[]', blockKeys.Digit4], ['[x]', { type: 'checkListItem', props: { checked: true } }],
-  ['|', { type: 'quote' }], ['>', { type: 'quote' }],
+  ['|', { type: 'quote' }], ['>', blockKeys.Digit7],
   ['```', { type: 'codeBlock' }], ['$$', { type: 'mathBlock' }],
 ]);
 const listTypes = new Set(['bulletListItem', 'numberedListItem', 'checkListItem']);
@@ -75,7 +79,7 @@ interface Props {
  */
 export const BlockComponent = memo(function BlockComponent({ block, index, numberedIndex }: Props) {
   const {
-    state,
+    outline, closed, setClosed, toggleAll, setSelectedBlockIds,
     dispatch,
     customBlockRenderers,
     slashMenu,
@@ -87,6 +91,20 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     closeMentionMenu,
     setLinkedDatabaseAnchor,
   } = useEditorContext();
+
+  const { t } = useI18n();
+  const { depth, parent, previous, listDepth } = outline.rows[index];
+  const collapsed = closed.has(block.id);
+  const addChild = useCallback((content: InlineContent[] = [], title = block.content) => {
+    if (depth >= 63) return;
+    const child = createBlock('paragraph', { content });
+    flushSync(() => {
+      setClosed(block.id, false);
+      dispatch({ type: 'UPDATE_BLOCK', id: block.id,
+        updates: { content: title, children: [child, ...block.children] } });
+    });
+    focusBlockNow(child.id, 0);
+  }, [block, depth, dispatch, setClosed]);
 
   /**
    * Handles content changes from the editable area.
@@ -214,12 +232,69 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         replace([block.id], [{ ...block, type: conversion.type, props: { ...props, ...conversion.props }, content }],
           block.id, offset);
       };
+      const move = (target: BlockType | undefined, position: MovePosition) => {
+        if (!target) return;
+        const offset = getCursorOffset(el);
+        flushSync(() => {
+          if (position === 'inside' || position === 'firstChild') setClosed(target.id, false);
+          dispatch({ type: 'MOVE_BLOCK', fromId: block.id, toId: target.id, position });
+        });
+        focusBlockNow(block.id, offset);
+      };
+      const changeDepth = (out: boolean) => move(out ? parent : previous, out ? 'after' : 'inside');
+      if ((e.metaKey || e.ctrlKey) && !slashMenu && !mentionMenu) {
+        if (e.altKey && !e.shiftKey && e.code === 'KeyT') {
+          e.preventDefault();
+          let ancestor;
+          for (let i = index - 1, level = depth; i >= 0 && level > 0; i--) {
+            const row = outline.rows[i];
+            if (row.depth >= level) continue;
+            level = row.depth;
+            if (row.block.type === 'toggle') ancestor = row;
+          }
+          flushSync(toggleAll);
+          if (ancestor) focusBlockNow(ancestor.block.id, 'end');
+          return;
+        }
+        if (!e.altKey && !e.shiftKey && e.code === 'KeyD') {
+          e.preventDefault();
+          const copy = duplicateTree(block);
+          flushSync(() => {
+            dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: block.id, block: copy });
+            if (collapsed) setClosed(copy.id, true);
+            setSelectedBlockIds(new Set([copy.id]));
+          });
+          el.blur();
+          return;
+        }
+        if (!e.altKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          e.preventDefault();
+          const up = e.key === 'ArrowUp';
+          const adjacent = up ? previous : outline.rows[index].next;
+          const into = adjacent && !closed.has(adjacent.id) &&
+            (adjacent.type === 'toggle' || adjacent.children.length > 0);
+          if (into) move(adjacent, up ? 'inside' : 'firstChild');
+          else move(adjacent ?? parent, up ? 'before' : 'after');
+          return;
+        }
+      }
+      if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && block.type !== 'codeBlock' &&
+          !mentionMenu && !slashMenu) {
+        e.preventDefault();
+        changeDepth(e.shiftKey);
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !slashMenu && !mentionMenu) {
         if (e.altKey && blockKeys[e.code] && block.type !== 'codeBlock') {
           e.preventDefault();
           const conversion = blockKeys[e.code];
           if (conversion.type !== block.type || conversion.props?.level !== block.props.level)
             convert(conversion, getCursorOffset(el));
+          return;
+        }
+        if (!e.altKey && e.key === 'Enter' && block.type === 'toggle') {
+          e.preventDefault();
+          setClosed(block.id, !collapsed);
           return;
         }
         if (!e.altKey && e.key === 'Enter' && block.type === 'checkListItem') {
@@ -274,27 +349,36 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         const fullText = contentToText(block.content);
 
         const isListType = listTypes.has(block.type);
-        if (!fullText && (isListType || block.type === 'heading' || block.type === 'quote')) {
+        if (!fullText && parent && (isListType || block.type === 'toggle')) {
+          changeDepth(true);
+          return;
+        }
+        if (!fullText && (block.type === 'toggle' || isListType || block.type === 'heading' || block.type === 'quote')) {
           convert({ type: 'paragraph' }, 0);
           return;
         }
-        const next = createBlock(isListType ? block.type : 'paragraph', {
+        const next = createBlock(isListType || block.type === 'toggle' ? block.type : 'paragraph', {
           props: block.type === 'checkListItem' ? { checked: false } : {},
         });
+        if (block.type === 'toggle' && collapsed) setClosed(next.id, true);
         if (offset === 0 && range.collapsed && fullText) {
           replace([block.id], [next, block], block.id, 0);
           return;
         }
         const [before] = splitContentAt(block.content, offset);
         const [, after] = splitContentAt(block.content, offset + range.toString().length);
+        if (block.type === 'toggle' && !collapsed) {
+          addChild(after, before);
+          return;
+        }
         next.content = after;
         replace([block.id], [{ ...block, content: before }, next], next.id, 0);
         return;
       }
 
       if (e.key === 'Delete' && range.collapsed && getCursorOffset(el) === contentToText(block.content).length) {
-        const next = state.blocks[index + 1];
-        if (!canJoin(block) || !canJoin(next)) return;
+        const next = outline.blocks[index + 1];
+        if (!canJoin(block) || !canJoin(next) || outline.rows[index + 1]?.parent !== parent) return;
         e.preventDefault();
         replace([block.id, next.id], [{ ...block, content: mergeContent(block.content, next.content) }],
           block.id, contentToText(block.content).length);
@@ -315,14 +399,18 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
 
       if (e.key === 'Backspace' && isCursorAtStart(el)) {
         e.preventDefault();
+        if (parent && (!previous || !contentToText(block.content))) {
+          changeDepth(true);
+          return;
+        }
         if (block.type !== 'paragraph') {
           convert({ type: 'paragraph' }, 0);
           return;
         }
         if (index === 0) return;
-        const prevBlock = state.blocks[index - 1];
+        const prevBlock = previous;
 
-        if (!canJoin(prevBlock) || !canJoin(block)) return;
+        if (!prevBlock || !canJoin(prevBlock) || !canJoin(block)) return;
         // Merge content preserving styles
         const prevText = contentToText(prevBlock.content);
         const merged = mergeContent(prevBlock.content, block.content);
@@ -341,20 +429,20 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       if (e.key === 'ArrowUp' && !e.shiftKey && isCursorAtStart(el)) {
         if (index > 0) {
           e.preventDefault();
-          focusBlock(state.blocks[index - 1].id, 'end');
+          focusBlock(outline.blocks[index - 1].id, 'end');
         }
       }
 
       if (e.key === 'ArrowDown' && !e.shiftKey && range.collapsed) {
         const offset = getCursorOffset(el);
         const total = el.textContent?.length || 0;
-        if (offset >= total && index < state.blocks.length - 1) {
+        if (offset >= total && index < outline.blocks.length - 1) {
           e.preventDefault();
-          focusBlock(state.blocks[index + 1].id, 'start');
+          focusBlock(outline.blocks[index + 1].id, 'start');
         }
       }
     },
-    [block, index, state.blocks, dispatch, slashMenu, mentionMenu, openSlashMenu, closeSlashMenu],
+    [block, index, outline, depth, parent, previous, collapsed, closed, setClosed, toggleAll, setSelectedBlockIds, addChild, dispatch, slashMenu, mentionMenu, openSlashMenu, closeSlashMenu],
   );
 
   /**
@@ -429,6 +517,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
             onPasteMultiline={handlePasteMultiline}
             onToggleCheck={handleToggleCheck}
             numberedIndex={numberedIndex}
+            listDepth={listDepth}
           />
         );
       case 'codeBlock':
@@ -440,6 +529,20 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
             onPropsChange={(props) => dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props })}
           />
         );
+      case 'toggle':
+        return <>
+          <div className="quilt-toggle">
+            <button type="button" className="quilt-toggle-arrow" aria-expanded={!collapsed}
+              aria-label={t(collapsed ? 'toggle.open' : 'toggle.close')}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setClosed(block.id, !collapsed)} />
+            <EditableContent content={block.content} onChange={handleContentChange} onKeyDown={handleKeyDown}
+              onPasteMultiline={handlePasteMultiline} placeholder={t('placeholder.toggle')} className="quilt-list-content" />
+          </div>
+          {!collapsed && !block.children.length && depth < 63 && (
+            <button type="button" className="quilt-toggle-empty" onClick={() => addChild()}>{t('toggle.empty')}</button>
+          )}
+        </>;
       case 'quote':
         return (
           <QuoteBlock
@@ -485,6 +588,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
     <BlockWrapper
       blockId={block.id}
       blockType={block.type}
+      depth={depth}
       level={level}
       slashActive={slashMenu?.blockId === block.id}
     >

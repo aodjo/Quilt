@@ -4,6 +4,7 @@
  * Renders bullet, numbered, and checklist items with appropriate
  * markers and styling.
  */
+import { listMarker } from '../blockTree';
 import { contentToText } from '../inline';
 import { EditableContent } from '../EditableContent';
 import type { Block, InlineContent } from '../types';
@@ -27,6 +28,7 @@ interface Props {
   onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => void;
   onPasteMultiline?: (beforeCursor: string, lines: string[], afterCursor: string) => void;
   onToggleCheck?: () => void;
+  listDepth?: number;
   numberedIndex?: number;
 }
 
@@ -46,6 +48,7 @@ export function ListItemBlock({
   onKeyDown,
   onPasteMultiline,
   onToggleCheck,
+  listDepth = 0,
   numberedIndex,
 }: Props) {
   const { t } = useI18n();
@@ -57,9 +60,9 @@ export function ListItemBlock({
     <div
       className={`quilt-list-item quilt-list-${block.type}${isCheck && block.props.checked ? ' checked' : ''}`}
     >
-      {isBullet && <span className="quilt-list-marker quilt-bullet-marker">•</span>}
+      {isBullet && <span className="quilt-list-marker quilt-bullet-marker">{listMarker(0, listDepth)}</span>}
       {isNumbered && (
-        <span className="quilt-list-marker quilt-number-marker">{numberedIndex ?? 1}.</span>
+        <span className="quilt-list-marker quilt-number-marker">{listMarker(numberedIndex ?? 1, listDepth)}</span>
       )}
       {isCheck && (
         <button

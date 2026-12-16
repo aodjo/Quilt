@@ -176,13 +176,13 @@ body.quilt-grabbing * {
 .quilt-heading-2 { font-size: 1.5em; }
 .quilt-heading-3 { font-size: 1.25em; }
 .quilt-heading-4 { font-size: 1.125em; }
-.quilt-block:has(> .quilt-list-item) {
+.quilt-block:has(> :is(.quilt-list-item, .quilt-toggle)) {
   padding: 6px;
 }
-.quilt-block:has(> .quilt-list-item) + .quilt-block:has(> .quilt-list-item) {
+.quilt-block:has(> :is(.quilt-list-item, .quilt-toggle)) + .quilt-block:has(> :is(.quilt-list-item, .quilt-toggle)) {
   padding-top: 1px;
 }
-.quilt-block:has(> .quilt-list-item):has(+ .quilt-block > .quilt-list-item) {
+.quilt-block:has(> :is(.quilt-list-item, .quilt-toggle)):has(+ .quilt-block > :is(.quilt-list-item, .quilt-toggle)) {
   padding-bottom: 1px;
 }
 
@@ -252,6 +252,56 @@ body.quilt-grabbing * {
 .quilt-list-checkListItem .quilt-list-content {
   transition: color 0.15s;
 }
+
+.quilt-toggle {
+  display: flex;
+  align-items: flex-start;
+}
+.quilt-toggle-arrow {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  margin-top: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.quilt-toggle-arrow::before {
+  content: '';
+  border: 5px solid transparent;
+  border-left: 8px solid currentColor;
+  border-right: none;
+  transition: transform 100ms ease-out;
+}
+.quilt-toggle-arrow[aria-expanded='true']::before {
+  transform: rotate(90deg);
+}
+.quilt-toggle-empty {
+  display: block;
+  margin: 5px 0 0 32px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.quilt-toggle-arrow:hover, .quilt-toggle-empty:hover {
+  background: var(--bg-hover);
+}
+.quilt-block.drop-inside {
+  border-radius: 4px;
+  background: rgba(35, 131, 226, 0.14);
+}
+.published-toggle > summary { cursor: pointer; }
+.published-toggle > .published-children { padding-inline-start: 32px; }
 
 /* ── Code block ── */
 .quilt-code-block {

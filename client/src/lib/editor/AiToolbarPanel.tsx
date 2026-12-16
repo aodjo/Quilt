@@ -182,7 +182,7 @@ interface Props {
 
 export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, onClose }: Props) {
   const { t } = useI18n();
-  const { state, dispatch, saveSnapshot } = useEditorContext();
+  const { outline, dispatch, saveSnapshot } = useEditorContext();
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -243,7 +243,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
         // Get block content with styles
         const blockContents: TextContent[][] = [];
         for (const id of blockIds) {
-          const block = state.blocks.find((b) => b.id === id);
+          const block = outline.blocks.find((b) => b.id === id);
           if (block?.content) {
             blockContents.push(block.content as TextContent[]);
           }
@@ -340,7 +340,7 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       }
       setLoading(false);
     },
-    [loading, state.blocks, blockIds, aiCategories, t],
+    [loading, outline.blocks, blockIds, aiCategories, t],
   );
 
   const handleSubmit = useCallback(() => {

@@ -16,7 +16,8 @@ import { useRef, useCallback, useEffect } from 'react';
 import { useEditorContext, type CrossBlockSelection } from './EditorContext';
 import { BlockComponent } from './Block';
 import { createBlock } from './utils';
-import { focusBlock } from './selection';
+import { flushSync } from 'react-dom';
+import { focusBlock, focusBlockNow } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { InlineContent } from './types';
 
@@ -160,7 +161,7 @@ function restoreEditables(root: HTMLElement | null): void {
 }
 
 export function BlockList() {
-  const { state, dispatch, selectedBlockIds, clearSelection, openFormatToolbar, formatToolbar } =
+  const { outline, dispatch, selectedBlockIds, clearSelection, openFormatToolbar, formatToolbar } =
     useEditorContext();
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -172,21 +173,6 @@ export function BlockList() {
     startBlockId: string;
     crossBlock: boolean;
   } | null>(null);
-
-  // Calculate numbered list indices
-  let numberedCount = 0;
-  const numberedIndices: (number | undefined)[] = state.blocks.map((block, i) => {
-    if (block.type === 'numberedListItem') {
-      if (i > 0 && state.blocks[i - 1].type === 'numberedListItem') {
-        numberedCount++;
-      } else {
-        numberedCount = 1;
-      }
-      return numberedCount;
-    }
-    numberedCount = 0;
-    return undefined;
-  });
 
   /**
    * Handles mousedown to start tracking potential cross-block selection.
@@ -223,9 +209,9 @@ export function BlockList() {
         }
 
         // Clicking empty area below blocks moves cursor to end of the last block.
-        if (target === listRef.current && state.blocks.length > 0) {
+        if (target === listRef.current && outline.blocks.length > 0) {
           e.preventDefault();
-          focusBlock(state.blocks[state.blocks.length - 1].id, 'end');
+          focusBlock(outline.blocks[outline.blocks.length - 1].id, 'end');
           dragState.current = null;
           return;
         }
@@ -243,7 +229,7 @@ export function BlockList() {
         };
       }
     },
-    [selectedBlockIds.size, clearSelection, state.blocks],
+    [selectedBlockIds.size, clearSelection, outline.blocks],
   );
 
   /**
@@ -527,19 +513,19 @@ export function BlockList() {
       const startOffset = getCharOffset(startEl, range.startContainer, range.startOffset);
       const endOffset = getCharOffset(endEl, range.endContainer, range.endOffset);
 
-      const startIdx = state.blocks.findIndex((b) => b.id === startBlockId);
-      const endIdx = state.blocks.findIndex((b) => b.id === endBlockId);
+      const startIdx = outline.blocks.findIndex((b) => b.id === startBlockId);
+      const endIdx = outline.blocks.findIndex((b) => b.id === endBlockId);
       if (startIdx === -1 || endIdx === -1) return;
 
       // Split content at selection points, preserving styles
-      const [beforeContent] = splitContentAt(state.blocks[startIdx].content, startOffset);
-      const [, afterContent] = splitContentAt(state.blocks[endIdx].content, endOffset);
+      const [beforeContent] = splitContentAt(outline.blocks[startIdx].content, startOffset);
+      const [, afterContent] = splitContentAt(outline.blocks[endIdx].content, endOffset);
 
-      const ids = state.blocks.slice(startIdx, endIdx + 1).map(({ id }) => id);
-      const first = state.blocks[startIdx];
+      const ids = outline.blocks.slice(startIdx, endIdx + 1).map(({ id }) => id);
+      const first = outline.blocks[startIdx];
       if (e.key === 'Enter') {
         const newBlock = createBlock('paragraph', { content: afterContent });
-        dispatch({ type: 'REPLACE_BLOCK_RANGE', ids, blocks: [{ ...first, content: beforeContent }, newBlock] });
+        dispatch({ type: 'REPLACE_VISIBLE_RANGE', ids, blocks: [{ ...first, content: beforeContent }, newBlock] });
         focusBlock(newBlock.id, 'start');
       } else {
         const insertChar =
@@ -552,7 +538,7 @@ export function BlockList() {
         const merged = mergeContent(mergeContent(beforeContent, insertContent), afterContent);
         const beforeText = contentToText(beforeContent);
 
-        dispatch({ type: 'REPLACE_BLOCK_RANGE', ids, blocks: [{ ...first, content: merged }] });
+        dispatch({ type: 'REPLACE_VISIBLE_RANGE', ids, blocks: [{ ...first, content: merged }] });
         focusBlock(startBlockId, beforeText.length + insertChar.length);
       }
 
@@ -561,7 +547,7 @@ export function BlockList() {
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [state.blocks, dispatch]);
+  }, [outline.blocks, dispatch]);
 
   /**
    * Effect: Handles keyboard events for block-level selection.
@@ -576,28 +562,22 @@ export function BlockList() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || selectedBlockIds.size === 0) return;
 
+      if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"], [role="dialog"]')) return;
       if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();
-        const firstSelectedIdx = state.blocks.findIndex((b) => selectedBlockIds.has(b.id));
+        const firstSelectedIdx = outline.blocks.findIndex((b) => selectedBlockIds.has(b.id));
+        if (firstSelectedIdx < 0) return;
         const focusIdx = firstSelectedIdx > 0 ? firstSelectedIdx - 1 : -1;
 
-        const remaining = state.blocks.filter((b) => !selectedBlockIds.has(b.id));
-        if (remaining.length === 0) {
-          const newBlock = createBlock('paragraph');
-          dispatch({ type: 'SET_BLOCKS', blocks: [newBlock] });
+        const firstRemainingRoot = outline.rows.find(({ block, depth }) =>
+          depth === 0 && !selectedBlockIds.has(block.id));
+        const fallback = createBlock('paragraph');
+        flushSync(() => {
+          dispatch({ type: 'DELETE_SELECTION', ids: [...selectedBlockIds], fallback });
           clearSelection();
-          focusBlock(newBlock.id, 'start');
-        } else {
-          for (const id of selectedBlockIds) {
-            dispatch({ type: 'DELETE_BLOCK', id });
-          }
-          clearSelection();
-          if (focusIdx >= 0 && focusIdx < remaining.length) {
-            focusBlock(remaining[focusIdx].id, 'end');
-          } else if (remaining.length > 0) {
-            focusBlock(remaining[0].id, 'start');
-          }
-        }
+        });
+        const focus = outline.blocks[focusIdx] ?? firstRemainingRoot?.block ?? fallback;
+        focusBlockNow(focus.id, focusIdx >= 0 ? 'end' : 'start');
         return;
       }
 
@@ -609,16 +589,16 @@ export function BlockList() {
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [selectedBlockIds, state.blocks, dispatch, clearSelection]);
+  }, [selectedBlockIds, outline.blocks, dispatch, clearSelection]);
 
   return (
     <div ref={listRef} className="quilt-block-list" onMouseDown={handleMouseDown}>
-      {state.blocks.map((block, index) => (
+      {outline.blocks.map((block, index) => (
         <BlockComponent
           key={block.id}
           block={block}
           index={index}
-          numberedIndex={numberedIndices[index]}
+          numberedIndex={outline.rows[index].ordinal}
         />
       ))}
     </div>

@@ -35,15 +35,15 @@ function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaborat
   onCreateDatabase?: QuiltEditorProps['onCreateDatabase'];
   collaboration?: QuiltEditorProps['collaboration'];
 }) {
-  const { openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo, dispatch, state,
+  const { openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo, dispatch, outline,
     linkedDatabaseAnchor, setLinkedDatabaseAnchor } = useEditorContext();
   const editorRef = useRef<HTMLDivElement>(null);
   useRowTextCommentShortcut(editorRef, collaboration, closeFormatToolbar);
   const dismissPicker = () => {
     setLinkedDatabaseAnchor?.(undefined);
     if (!linkedDatabaseAnchor) return;
-    const index = state.blocks.findIndex(({ id }) => id === linkedDatabaseAnchor);
-    const next = index < 0 ? undefined : state.blocks[index + 1];
+    const index = outline.blocks.findIndex(({ id }) => id === linkedDatabaseAnchor);
+    const next = index < 0 ? undefined : outline.blocks[index + 1];
     requestAnimationFrame(() => {
       const placeholder = editorRef.current?.querySelector<HTMLButtonElement>(
         `[data-block-id="${CSS.escape(linkedDatabaseAnchor)}"] [data-connect-database]`,

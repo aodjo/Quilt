@@ -9,6 +9,7 @@ import {
   createContext,
   useContext,
   useReducer,
+  useMemo,
   useRef,
   useEffect,
   useState,
@@ -22,7 +23,8 @@ import type {
   CustomBlockRenderer,
   MentionPageItem,
 } from './types';
-import { deepClone, findBlockIndex } from './utils';
+import { deepClone, flattenBlocks } from './utils';
+import { detachBlocks, documentOutline, duplicateTree, editSiblings, moveBlocks, replaceVisibleRange, type MovePosition } from './blockTree';
 import type { CollaborationClient } from './collaboration';
 
 /** Maximum number of undo history snapshots to retain. */
@@ -47,153 +49,75 @@ interface EditorState {
  */
 type EditorAction =
   | { type: 'SET_BLOCKS'; blocks: Block[] }
+  | { type: 'REPLACE_VISIBLE_RANGE'; ids: string[]; blocks: Block[] }
   | { type: 'REPLACE_BLOCK_RANGE'; ids: string[]; blocks: Block[] }
   | { type: 'UPDATE_BLOCK'; id: string; updates: Partial<Block> }
   | { type: 'UPDATE_BLOCK_CONTENT'; id: string; content: InlineContent[] }
   | { type: 'UPDATE_BLOCK_PROPS'; id: string; props: Partial<BlockProps> }
   | { type: 'INSERT_BLOCK_AFTER'; afterId: string; block: Block }
   | { type: 'INSERT_LINKED_VIEW'; beforeId: string; block: Block; trailing: Block }
+  | { type: 'DELETE_SELECTION'; ids: string[]; fallback: Block }
   | { type: 'DELETE_BLOCK'; id: string }
-  | { type: 'MOVE_BLOCK'; fromId: string; toId: string; position: 'before' | 'after' }
-  | { type: 'MOVE_BLOCKS'; ids: string[]; toId: string; position: 'before' | 'after' }
+  | { type: 'MOVE_BLOCK'; fromId: string; toId: string; position: MovePosition }
+  | { type: 'MOVE_BLOCKS'; ids: string[]; toId: string; position: MovePosition }
   | { type: 'DUPLICATE_BLOCK'; id: string }
   | { type: 'TURN_INTO'; id: string; blockType: BlockType; props?: Partial<BlockProps> };
 
-function updateBlockProps(blocks: Block[], id: string, props: Partial<BlockProps>): Block[] {
-  for (const [index, block] of blocks.entries()) {
-    if (block.id === id) {
-      const updated = blocks.slice();
-      updated[index] = { ...block, props: { ...block.props, ...props } };
-      return updated;
-    }
-    if (!block.children.length) continue;
-    const children = updateBlockProps(block.children, id, props);
-    if (children !== block.children) {
-      const updated = blocks.slice();
-      updated[index] = { ...block, children };
-      return updated;
-    }
-  }
-  return blocks;
-}
-
-/**
- * Reducer for editor state transitions.
- *
- * Handles all block operations including updates, insertions, deletions,
- * movement, duplication, and type transformations. Maintains immutability
- * by returning new state objects on changes.
- *
- * @param state - Current editor state
- * @param action - Action describing the state change
- * @returns New editor state after applying the action
- */
 function editorReducer(state: EditorState, action: EditorAction): EditorState {
-  switch (action.type) {
-    case 'SET_BLOCKS':
-      return { ...state, blocks: action.blocks };
-
-    case 'REPLACE_BLOCK_RANGE': {
-      // A split or join is a single edit, including for collaboration and undo.
-      const index = findBlockIndex(state.blocks, action.ids[0]);
-      if (index < 0 || !action.blocks.length ||
-          action.ids.some((id, offset) => state.blocks[index + offset]?.id !== id)) return state;
-      const blocks = state.blocks.slice();
-      blocks.splice(index, action.ids.length, ...action.blocks);
-      return { ...state, blocks };
-    }
-
-    case 'UPDATE_BLOCK': {
-      const blocks = state.blocks.map((b) =>
-        b.id === action.id ? { ...b, ...action.updates } : b,
-      );
-      return { ...state, blocks };
-    }
-
-    case 'UPDATE_BLOCK_CONTENT': {
-      const blocks = state.blocks.map((b) =>
-        b.id === action.id ? { ...b, content: action.content } : b,
-      );
-      return { ...state, blocks };
-    }
-
-    case 'UPDATE_BLOCK_PROPS': {
-      const blocks = updateBlockProps(state.blocks, action.id, action.props);
-      return blocks === state.blocks ? state : { ...state, blocks };
-    }
-
-    case 'INSERT_BLOCK_AFTER': {
-      const idx = findBlockIndex(state.blocks, action.afterId);
-      if (idx === -1) return state;
-      const blocks = [...state.blocks];
-      blocks.splice(idx + 1, 0, action.block);
-      return { ...state, blocks };
-    }
-
-    case 'INSERT_LINKED_VIEW': {
-      const index = findBlockIndex(state.blocks, action.beforeId);
-      const blocks = [...state.blocks];
-      if (index >= 0) blocks.splice(index, 0, action.block);
-      else blocks.push(action.block, action.trailing);
-      return { ...state, blocks };
-    }
-
-    case 'DELETE_BLOCK': {
-      if (state.blocks.length <= 1) return state;
-      const blocks = state.blocks.filter((b) => b.id !== action.id);
-      return { ...state, blocks };
-    }
-
-    case 'MOVE_BLOCK': {
-      const blocks = [...state.blocks];
-      const fromIdx = findBlockIndex(blocks, action.fromId);
-      if (fromIdx === -1) return state;
-      const [moved] = blocks.splice(fromIdx, 1);
-      const toIdx = findBlockIndex(blocks, action.toId);
-      if (toIdx === -1) return state;
-      const insertIdx = action.position === 'before' ? toIdx : toIdx + 1;
-      blocks.splice(insertIdx, 0, moved);
-      return { ...state, blocks };
-    }
-
-    case 'MOVE_BLOCKS': {
-      const idSet = new Set(action.ids);
-      // Preserve original order of moved blocks
-      const movedBlocks = state.blocks.filter((b) => idSet.has(b.id));
-      const remaining = state.blocks.filter((b) => !idSet.has(b.id));
-      const toIdx = remaining.findIndex((b) => b.id === action.toId);
-      if (toIdx === -1) return state;
-      const insertIdx = action.position === 'before' ? toIdx : toIdx + 1;
-      remaining.splice(insertIdx, 0, ...movedBlocks);
-      return { ...state, blocks: remaining };
-    }
-
-    case 'DUPLICATE_BLOCK': {
-      const idx = findBlockIndex(state.blocks, action.id);
-      if (idx === -1) return state;
-      const original = state.blocks[idx];
-      const cloned = deepClone(original);
-      cloned.id = crypto.randomUUID?.() || String(Math.random());
-      const blocks = [...state.blocks];
-      blocks.splice(idx + 1, 0, cloned);
-      return { ...state, blocks };
-    }
-
-    case 'TURN_INTO': {
-      const blocks = state.blocks.map((b) => {
-        if (b.id !== action.id) return b;
-        return {
-          ...b,
-          type: action.blockType,
-          props: { ...b.props, ...action.props },
-        };
-      });
-      return { ...state, blocks };
-    }
-
-    default:
-      return state;
+  const roots = state.blocks;
+  if (action.type === 'SET_BLOCKS') return { blocks: action.blocks };
+  if (action.type === 'REPLACE_VISIBLE_RANGE')
+    return { blocks: replaceVisibleRange(roots, action.ids, action.blocks) };
+  if (action.type === 'MOVE_BLOCK' || action.type === 'MOVE_BLOCKS') {
+    const ids = action.type === 'MOVE_BLOCK' ? [action.fromId] : action.ids;
+    return { blocks: moveBlocks(roots, ids, action.toId, action.position) };
   }
+  if (action.type === 'DELETE_SELECTION' || action.type === 'DELETE_BLOCK') {
+    const ids = action.type === 'DELETE_SELECTION' ? action.ids : [action.id];
+    const remaining = detachBlocks(roots, new Set(ids));
+    if (remaining.length) return { blocks: remaining };
+    return action.type === 'DELETE_SELECTION' ? { blocks: [action.fallback] } : state;
+  }
+  const id = action.type === 'INSERT_BLOCK_AFTER' ? action.afterId
+    : action.type === 'INSERT_LINKED_VIEW' ? action.beforeId
+    : action.type === 'REPLACE_BLOCK_RANGE' ? action.ids[0] : action.id;
+  const blocks = editSiblings(roots, id, (siblings, index) => {
+    const block = siblings[index];
+    const next = siblings.slice();
+    switch (action.type) {
+      case 'REPLACE_BLOCK_RANGE': {
+        if (!action.blocks.length || action.ids.some((key, i) => siblings[index + i]?.id !== key)) return siblings;
+        next.splice(index, action.ids.length, ...action.blocks);
+        break;
+      }
+      case 'UPDATE_BLOCK':
+        next[index] = { ...block, ...action.updates };
+        break;
+      case 'UPDATE_BLOCK_CONTENT':
+        next[index] = { ...block, content: action.content };
+        break;
+      case 'UPDATE_BLOCK_PROPS':
+        next[index] = { ...block, props: { ...block.props, ...action.props } };
+        break;
+      case 'INSERT_BLOCK_AFTER':
+        next.splice(index + 1, 0, action.block);
+        break;
+      case 'INSERT_LINKED_VIEW':
+        next.splice(index, 0, action.block);
+        break;
+      case 'DUPLICATE_BLOCK': {
+        next.splice(index + 1, 0, duplicateTree(block));
+        break;
+      }
+      case 'TURN_INTO':
+        next[index] = { ...block, type: action.blockType, props: { ...block.props, ...action.props } };
+        break;
+    }
+    return next;
+  });
+  if (blocks === roots && action.type === 'INSERT_LINKED_VIEW')
+    return { blocks: [...roots, action.block, action.trailing] };
+  return blocks === roots ? state : { blocks };
 }
 
 /**
@@ -282,6 +206,10 @@ export interface MentionMenuState {
 interface EditorContextValue {
   /** Current editor state containing blocks */
   state: EditorState;
+  outline: ReturnType<typeof documentOutline>;
+  closed: ReadonlySet<string>;
+  toggleAll: () => void;
+  setClosed: (id: string, closed: boolean) => void;
   /** Dispatch function for editor actions */
   dispatch: React.Dispatch<EditorAction>;
   /** Custom block type renderers provided by the consumer */
@@ -478,7 +406,7 @@ export function EditorProvider({
     (action: EditorAction) => {
       if (collaboration) {
         const next = editorReducer(stateRef.current, action);
-        collaboration.edit(next.blocks, action.type === 'REPLACE_BLOCK_RANGE' || action.type === 'TURN_INTO');
+        collaboration.edit(next.blocks, action.type !== 'UPDATE_BLOCK_CONTENT');
         return;
       }
       const now = Date.now();
@@ -661,6 +589,24 @@ export function EditorProvider({
     setMentionMenu(null);
   }, []);
 
+  // Disclosure is a viewing preference, never a shared document mutation.
+  const [closed, setClosedIds] = useState<Set<string>>(() => new Set());
+  const setClosed = useCallback((id: string, collapse: boolean) => {
+    setClosedIds((current) => {
+      if (current.has(id) === collapse) return current;
+      const next = new Set(current);
+      if (collapse) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const toggleAll = useCallback(() => {
+    const toggles = flattenBlocks(stateRef.current.blocks).filter((block) => block.type === 'toggle');
+    setClosedIds((current) => toggles.some((block) => !current.has(block.id))
+      ? new Set(toggles.map((block) => block.id)) : new Set());
+  }, []);
+  const outline = useMemo(() => documentOutline(state.blocks, closed), [state.blocks, closed]);
+
   // --- Block Selection State ---
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(new Set());
 
@@ -682,7 +628,7 @@ export function EditorProvider({
   return (
     <EditorCtx.Provider
       value={{
-        state,
+        state, outline, closed, setClosed, toggleAll,
         dispatch,
         customBlockRenderers: renderers,
         contextMenu,

@@ -27,6 +27,7 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   'block.numberedListItem': ['number', 'numbered', 'ordered', 'ol', '번호', '목록', '번'],
   'block.checkListItem': ['todo', 'check', 'checkbox', 'task', '할일', '할', '체크'],
   'block.codeBlock': ['code', 'codeblock', '코드', '코'],
+  'block.toggle': ['toggle', 'toggle list', 'collapsible', '토글', '토글 목록'],
   'block.quote': ['quote', 'blockquote', '인용', '인'],
   'block.mathBlock': ['math', 'latex', 'equation', '수식', '수', 'katex'],
   'block.urlEmbed': ['url', 'embed', 'link', 'bookmark', '임베드', '링크', '북마크'],
@@ -160,6 +161,7 @@ const SHORTCUTS: Record<string, string> = {
   'block.bulletListItem': '-',
   'block.numberedListItem': '1.',
   'block.checkListItem': '[]',
+  'block.toggle': '>',
   'block.quote': '|',
   'block.codeBlock': '```',
   'block.mathBlock': '$$',
@@ -239,7 +241,7 @@ function SlashCommands({
   onCreateDatabase?: QuiltEditorProps['onCreateDatabase'];
 }) {
   const { t } = useI18n(),
-    { state, dispatch, updateSlashFilter, closeSlashMenu, openSlashMenu } = useEditorContext();
+    { outline, dispatch, updateSlashFilter, closeSlashMenu, openSlashMenu } = useEditorContext();
   const [selection, setSelection] = useState({ query: menu.filter, index: 0 });
   const [, setLayoutRevision] = useState(0);
   const [recommended] = useState(suggestions);
@@ -278,7 +280,7 @@ function SlashCommands({
   const dismiss = useCallback(
     (keepQuery = true, restoreFocus = true) => {
       if (keepQuery) {
-        const block = state.blocks.find((block) => block.id === menu.blockId);
+        const block = outline.blocks.find((block) => block.id === menu.blockId);
         if (block)
           dispatch({
             type: 'UPDATE_BLOCK_CONTENT',
@@ -296,7 +298,7 @@ function SlashCommands({
       closeSlashMenu();
       if (restoreFocus) focusBlock(menu.blockId, 'end');
     },
-    [state.blocks, menu, dispatch, closeSlashMenu],
+    [outline.blocks, menu, dispatch, closeSlashMenu],
   );
 
   useLayoutEffect(() => {

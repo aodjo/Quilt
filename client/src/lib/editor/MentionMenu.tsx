@@ -23,7 +23,7 @@ interface MentionItem {
 
 export function MentionMenu() {
   const { t } = useI18n();
-  const { state, dispatch, mentionMenu, closeMentionMenu, mentionPages } = useEditorContext();
+  const { outline, dispatch, mentionMenu, closeMentionMenu, mentionPages } = useEditorContext();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [users, setUsers] = useState<MentionItem[]>([]);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -94,7 +94,7 @@ export function MentionMenu() {
     (item: MentionItem) => {
       if (!mentionMenu) return;
 
-      const block = state.blocks.find((b) => b.id === mentionMenu.blockId);
+      const block = outline.blocks.find((b) => b.id === mentionMenu.blockId);
       if (!block) {
         closeMentionMenu();
         return;
@@ -136,7 +136,7 @@ export function MentionMenu() {
       const cursorPos = beforeLen + mentionText(mention).length + 1;
       focusBlock(mentionMenu.blockId, cursorPos);
     },
-    [mentionMenu, state.blocks, filter, dispatch, closeMentionMenu],
+    [mentionMenu, outline.blocks, filter, dispatch, closeMentionMenu],
   );
 
   // Keyboard navigation
