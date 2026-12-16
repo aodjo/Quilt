@@ -1,7 +1,7 @@
 .quilt-editor {
   padding: 0;
   font-size: 16px;
-  line-height: 1.6;
+  line-height: 1.5;
   color: var(--text-primary);
   font-family:
     'Pretendard',
@@ -137,7 +137,7 @@ body.quilt-grabbing * {
 .quilt-editable {
   position: relative;
   outline: none;
-  min-height: 1.6em;
+  min-height: 1lh;
   word-break: break-word;
   white-space: pre-wrap;
 }
@@ -150,55 +150,58 @@ body.quilt-grabbing * {
   position: absolute;
   top: 0;
   left: 0;
+  padding: inherit;
   opacity: 0.6;
 }
 
-/* Paragraph */
-.quilt-paragraph {
-  /* default styling inherited from editor */
+/* Text blocks share a six-pixel inset. Consecutive lists use a tighter rhythm. */
+.quilt-block:is([data-type='paragraph'], [data-type='heading']) {
+  padding: var(--heading-space, 6px) 6px 6px;
 }
-
-/* ── Headings ── */
-.quilt-block[data-type='heading'][data-level='1'] {
-  margin-top: 1.4em;
+.quilt-block[data-type='heading'] .quilt-drag-handle {
+  top: var(--heading-space);
 }
-.quilt-block[data-type='heading'][data-level='2'] {
-  margin-top: 1.1em;
+.quilt-block[data-level='1'] { --heading-space: 30px; }
+.quilt-block[data-level='2'] { --heading-space: 26px; }
+.quilt-block[data-level='3'] { --heading-space: 22px; }
+.quilt-block[data-level='4'] { --heading-space: 18px; }
+.quilt-heading, .quilt-paragraph {
+  padding: 2px;
 }
-.quilt-block[data-type='heading'][data-level='3'] {
-  margin-top: 0.8em;
-}
-.quilt-heading-1 {
-  font-size: 1.875em;
-  font-weight: 700;
-  line-height: 1.3;
-}
-.quilt-heading-2 {
-  font-size: 1.5em;
+.quilt-heading {
   font-weight: 600;
   line-height: 1.3;
 }
-.quilt-heading-3 {
-  font-size: 1.25em;
-  font-weight: 600;
-  line-height: 1.3;
+.quilt-heading-1 { font-size: 1.875em; }
+.quilt-heading-2 { font-size: 1.5em; }
+.quilt-heading-3 { font-size: 1.25em; }
+.quilt-heading-4 { font-size: 1.125em; }
+.quilt-block:has(> .quilt-list-item) {
+  padding: 6px;
+}
+.quilt-block:has(> .quilt-list-item) + .quilt-block:has(> .quilt-list-item) {
+  padding-top: 1px;
+}
+.quilt-block:has(> .quilt-list-item):has(+ .quilt-block > .quilt-list-item) {
+  padding-bottom: 1px;
 }
 
 /* ── List items ── */
 .quilt-list-item {
   display: flex;
   align-items: flex-start;
-  gap: 4px;
+  gap: 0;
 }
 .quilt-list-content {
+  padding: 2px 0 2px 6px;
   flex: 1;
   min-width: 0;
 }
 .quilt-list-marker {
   flex-shrink: 0;
   user-select: none;
-  line-height: 1.6;
-  min-width: 1.2em;
+  line-height: 28px;
+  min-width: 26px;
   text-align: right;
   color: var(--text-primary);
 }
@@ -213,8 +216,7 @@ body.quilt-grabbing * {
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-top: 5px;
-  margin-right: 4px;
+  margin: 6px 5px;
   cursor: pointer;
   flex-shrink: 0;
   width: 16px;
@@ -275,12 +277,12 @@ body.quilt-grabbing * {
 
 /* ── Quote ── */
 .quilt-quote {
-  border-left: 3px solid var(--text-muted, #999);
-  padding-left: 16px;
-  margin: 2px 0;
+  border-left: 3px solid currentColor;
+  padding-left: 8px;
+  margin: 5px 6px;
 }
 .quilt-quote-content {
-  color: var(--text-secondary, #666);
+  padding: 0 8px;
 }
 
 /* ── Inline code ── */

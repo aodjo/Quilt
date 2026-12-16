@@ -73,6 +73,8 @@ function PublishedBlock({ block, ordinal, liveLinkedViews, history }: {
           <h2 data-row-comment-text-surface="">{content}</h2>
         ) : block.props.level === 2 ? (
           <h3 data-row-comment-text-surface="">{content}</h3>
+        ) : block.props.level === 4 ? (
+          <h5 data-row-comment-text-surface="">{content}</h5>
         ) : (
           <h4 data-row-comment-text-surface="">{content}</h4>
         );

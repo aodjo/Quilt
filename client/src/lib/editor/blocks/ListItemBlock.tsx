@@ -4,6 +4,7 @@
  * Renders bullet, numbered, and checklist items with appropriate
  * markers and styling.
  */
+import { contentToText } from '../inline';
 import { EditableContent } from '../EditableContent';
 import type { Block, InlineContent } from '../types';
 import { useI18n } from '../../../i18n';
@@ -63,6 +64,11 @@ export function ListItemBlock({
       {isCheck && (
         <button
           className={`quilt-checkbox ${block.props.checked ? 'checked' : ''}`}
+          type="button"
+          role="checkbox"
+          aria-checked={!!block.props.checked}
+          aria-label={contentToText(block.content) || t('block.checkListItem')}
+          onMouseDown={(event) => event.preventDefault()}
           onClick={onToggleCheck}
           contentEditable={false}
         >
@@ -84,7 +90,7 @@ export function ListItemBlock({
         onChange={onContentChange}
         onKeyDown={onKeyDown}
         onPasteMultiline={onPasteMultiline}
-        placeholder={t('placeholder.list')}
+        placeholder={t(isCheck ? 'placeholder.task' : 'placeholder.list')}
         className="quilt-list-content"
       />
     </div>

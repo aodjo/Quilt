@@ -6,6 +6,7 @@
  * type-specific components (ParagraphBlock, HeadingBlock, etc.).
  */
 import { useCallback, memo } from 'react';
+import { flushSync } from 'react-dom';
 import { useEditorContext } from './EditorContext';
 import { BlockWrapper } from './BlockWrapper';
 import { ParagraphBlock } from './blocks/ParagraphBlock';
@@ -18,8 +19,31 @@ import { UrlEmbedBlock } from './blocks/UrlEmbedBlock';
 import { LinkedDatabaseBlock } from '../../components/database/LinkedDatabaseBlock';
 import type { Block as BlockType, InlineContent } from './types';
 import { createBlock } from './utils';
-import { focusBlock, isCursorAtStart, getCursorOffset } from './selection';
+import { focusBlock, focusBlockNow, isCursorAtStart, getCursorOffset } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
+
+type Conversion = { type: BlockType['type']; props?: BlockType['props'] };
+const blockKeys: Record<string, Conversion> = {
+  Digit0: { type: 'paragraph' },
+  Digit1: { type: 'heading', props: { level: 1 } },
+  Digit2: { type: 'heading', props: { level: 2 } },
+  Digit3: { type: 'heading', props: { level: 3 } },
+  Digit4: { type: 'checkListItem', props: { checked: false } },
+  Digit5: { type: 'bulletListItem' },
+  Digit6: { type: 'numberedListItem' },
+};
+const prefixes = new Map<string, Conversion>([
+  ['#', blockKeys.Digit1], ['##', blockKeys.Digit2], ['###', blockKeys.Digit3],
+  ['####', { type: 'heading', props: { level: 4 } }],
+  ['-', blockKeys.Digit5], ['*', blockKeys.Digit5], ['+', blockKeys.Digit5],
+  ['1.', blockKeys.Digit6], ['1)', blockKeys.Digit6],
+  ['[]', blockKeys.Digit4], ['[x]', { type: 'checkListItem', props: { checked: true } }],
+  ['|', { type: 'quote' }], ['>', { type: 'quote' }],
+  ['```', { type: 'codeBlock' }], ['$$', { type: 'mathBlock' }],
+]);
+const listTypes = new Set(['bulletListItem', 'numberedListItem', 'checkListItem']);
+const canJoin = (block: BlockType | undefined) => block && !block.children?.length &&
+  (listTypes.has(block.type) || ['paragraph', 'heading', 'quote'].includes(block.type));
 
 /**
  * Props for the BlockComponent.
@@ -175,37 +199,43 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         return;
       }
 
-      // Markdown shortcuts on Space (e.g., "# " → heading)
-      if (e.key === ' ' && block.type === 'paragraph') {
-        const text = contentToText(block.content);
-        const shortcuts: Record<
-          string,
-          { type: import('./types').BlockType; props?: Partial<import('./types').BlockProps> }
-        > = {
-          '#': { type: 'heading', props: { level: 1 } },
-          '##': { type: 'heading', props: { level: 2 } },
-          '###': { type: 'heading', props: { level: 3 } },
-          '####': { type: 'heading', props: { level: 3 } },
-          '-': { type: 'bulletListItem' },
-          '*': { type: 'bulletListItem' },
-          '1.': { type: 'numberedListItem' },
-          '[]': { type: 'checkListItem', props: { checked: false } },
-          '[x]': { type: 'checkListItem', props: { checked: true } },
-          '>': { type: 'quote' },
-          '```': { type: 'codeBlock' },
-          $$: { type: 'mathBlock' },
-        };
-        const match = shortcuts[text];
+      const selection = window.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
+      if (!range || !el.contains(range.startContainer) || !el.contains(range.endContainer)) return;
+      const replace = (ids: string[], blocks: BlockType[], target: string, offset: number) => {
+        // Restore focus before another keystroke can reach the old editable.
+        flushSync(() => dispatch({ type: 'REPLACE_BLOCK_RANGE', ids, blocks }));
+        focusBlockNow(target, offset);
+      };
+      const convert = (conversion: Conversion, offset: number, content = block.content) => {
+        const props = { ...block.props };
+        if (conversion.type !== 'heading') delete props.level;
+        if (conversion.type !== 'checkListItem') delete props.checked;
+        replace([block.id], [{ ...block, type: conversion.type, props: { ...props, ...conversion.props }, content }],
+          block.id, offset);
+      };
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !slashMenu && !mentionMenu) {
+        if (e.altKey && blockKeys[e.code] && block.type !== 'codeBlock') {
+          e.preventDefault();
+          const conversion = blockKeys[e.code];
+          if (conversion.type !== block.type || conversion.props?.level !== block.props.level)
+            convert(conversion, getCursorOffset(el));
+          return;
+        }
+        if (!e.altKey && e.key === 'Enter' && block.type === 'checkListItem') {
+          e.preventDefault();
+          dispatch({ type: 'UPDATE_BLOCK_PROPS', id: block.id, props: { checked: !block.props.checked } });
+          return;
+        }
+      }
+
+      if (e.key === ' ' && block.type === 'paragraph' && range.collapsed && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        const offset = getCursorOffset(el);
+        const match = prefixes.get(contentToText(block.content).slice(0, offset));
         if (match) {
           e.preventDefault();
-          dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content: [] });
-          dispatch({ type: 'TURN_INTO', id: block.id, blockType: match.type, props: match.props });
-          requestAnimationFrame(() => {
-            const target = document.querySelector(
-              `[data-block-id="${block.id}"] [contenteditable]`,
-            ) as HTMLElement;
-            target?.focus();
-          });
+          const [, rest] = splitContentAt(block.content, offset);
+          convert(match, 0, rest);
           return;
         }
       }
@@ -243,27 +273,32 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         const offset = getCursorOffset(el);
         const fullText = contentToText(block.content);
 
-        // For list items: if empty, convert to paragraph
-        const isListType = ['bulletListItem', 'numberedListItem', 'checkListItem'].includes(
-          block.type,
-        );
-        if (isListType && !fullText) {
-          dispatch({ type: 'TURN_INTO', id: block.id, blockType: 'paragraph' });
+        const isListType = listTypes.has(block.type);
+        if (!fullText && (isListType || block.type === 'heading' || block.type === 'quote')) {
+          convert({ type: 'paragraph' }, 0);
           return;
         }
+        const next = createBlock(isListType ? block.type : 'paragraph', {
+          props: block.type === 'checkListItem' ? { checked: false } : {},
+        });
+        if (offset === 0 && range.collapsed && fullText) {
+          replace([block.id], [next, block], block.id, 0);
+          return;
+        }
+        const [before] = splitContentAt(block.content, offset);
+        const [, after] = splitContentAt(block.content, offset + range.toString().length);
+        next.content = after;
+        replace([block.id], [{ ...block, content: before }, next], next.id, 0);
+        return;
+      }
 
-        // Split content at cursor position, preserving styles
-        const [beforeContent, afterContent] = splitContentAt(block.content, offset);
-
-        // Update current block with content before cursor
-        dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content: beforeContent });
-
-        // Create new block: same type for list items, paragraph for others
-        const newType = isListType ? block.type : 'paragraph';
-        const newProps = block.type === 'checkListItem' ? { checked: false } : {};
-        const newBlock = createBlock(newType, { content: afterContent, props: newProps });
-        dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: block.id, block: newBlock });
-        focusBlock(newBlock.id, 'start');
+      if (e.key === 'Delete' && range.collapsed && getCursorOffset(el) === contentToText(block.content).length) {
+        const next = state.blocks[index + 1];
+        if (!canJoin(block) || !canJoin(next)) return;
+        e.preventDefault();
+        replace([block.id, next.id], [{ ...block, content: mergeContent(block.content, next.content) }],
+          block.id, contentToText(block.content).length);
+        return;
       }
 
       // Close slash menu on Backspace at block start
@@ -281,19 +316,19 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       if (e.key === 'Backspace' && isCursorAtStart(el)) {
         e.preventDefault();
         if (block.type !== 'paragraph') {
-          dispatch({ type: 'TURN_INTO', id: block.id, blockType: 'paragraph' });
+          convert({ type: 'paragraph' }, 0);
           return;
         }
         if (index === 0) return;
         const prevBlock = state.blocks[index - 1];
 
+        if (!canJoin(prevBlock) || !canJoin(block)) return;
         // Merge content preserving styles
         const prevText = contentToText(prevBlock.content);
         const merged = mergeContent(prevBlock.content, block.content);
 
-        dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: prevBlock.id, content: merged });
-        dispatch({ type: 'DELETE_BLOCK', id: block.id });
-        focusBlock(prevBlock.id, prevText.length);
+        replace([prevBlock.id, block.id], [{ ...prevBlock, content: merged }], prevBlock.id, prevText.length);
+        return;
       }
 
       // Tab in code block: insert 2 spaces
@@ -303,14 +338,14 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         return;
       }
 
-      if (e.key === 'ArrowUp' && isCursorAtStart(el)) {
+      if (e.key === 'ArrowUp' && !e.shiftKey && isCursorAtStart(el)) {
         if (index > 0) {
           e.preventDefault();
           focusBlock(state.blocks[index - 1].id, 'end');
         }
       }
 
-      if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown' && !e.shiftKey && range.collapsed) {
         const offset = getCursorOffset(el);
         const total = el.textContent?.length || 0;
         if (offset >= total && index < state.blocks.length - 1) {
@@ -319,7 +354,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         }
       }
     },
-    [block, index, state.blocks, dispatch, slashMenu, openSlashMenu, closeSlashMenu],
+    [block, index, state.blocks, dispatch, slashMenu, mentionMenu, openSlashMenu, closeSlashMenu],
   );
 
   /**
@@ -335,33 +370,17 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
    */
   const handlePasteMultiline = useCallback(
     (beforeCursor: string, lines: string[], afterCursor: string) => {
-      // First line merges with text before cursor
-      const firstLineText = beforeCursor + lines[0];
-      const firstContent: InlineContent[] = firstLineText
-        ? [{ type: 'text', text: firstLineText, styles: {} }]
-        : [];
-      dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: block.id, content: firstContent });
-
-      // Middle lines + last line become new blocks
-      let lastBlockId = block.id;
-      for (let i = 1; i < lines.length; i++) {
-        const isLast = i === lines.length - 1;
-        const lineText = isLast ? lines[i] + afterCursor : lines[i];
-        const lineContent: InlineContent[] = lineText
-          ? [{ type: 'text', text: lineText, styles: {} }]
-          : [];
-        const newBlock = createBlock('paragraph', { content: lineContent });
-        dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: lastBlockId, block: newBlock });
-        lastBlockId = newBlock.id;
-      }
-
-      // Focus the last created block
-      focusBlock(
-        lastBlockId,
-        lastBlockId === block.id ? firstLineText.length : lines[lines.length - 1].length,
-      );
+      const [prefix] = splitContentAt(block.content, beforeCursor.length);
+      const [, suffix] = splitContentAt(block.content, contentToText(block.content).length - afterCursor.length);
+      const blocks = lines.map((line, i) => {
+        const text: InlineContent[] = line ? [{ type: 'text', text: line, styles: {} }] : [];
+        if (!i) return { ...block, content: mergeContent(prefix, text) };
+        return createBlock('paragraph', { content: i === lines.length - 1 ? mergeContent(text, suffix) : text });
+      });
+      flushSync(() => dispatch({ type: 'REPLACE_BLOCK_RANGE', ids: [block.id], blocks }));
+      focusBlockNow(blocks[blocks.length - 1].id, lines[lines.length - 1].length);
     },
-    [block.id, dispatch],
+    [block, dispatch],
   );
 
   /**

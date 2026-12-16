@@ -329,7 +329,12 @@ function parseMarkdownToBlocks(markdown: string): Block[] {
       continue;
     }
 
-    if (line.startsWith('### ')) {
+    if (line.startsWith('#### ')) {
+      blocks.push(createBlock('heading', {
+        props: { level: 4 },
+        content: [{ type: 'text', text: line.slice(5), styles: {} }],
+      }));
+    } else if (line.startsWith('### ')) {
       blocks.push(
         createBlock('heading', {
           props: { level: 3 },

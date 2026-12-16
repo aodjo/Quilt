@@ -19,33 +19,35 @@
  * @param position - Where to place the cursor (default: 'end')
  */
 export function focusBlock(blockId: string, position: 'start' | 'end' | number = 'end') {
-  requestAnimationFrame(() => {
-    const el = document.querySelector(
-      `[data-block-id="${blockId}"] [contenteditable="true"]`,
-    ) as HTMLElement | null;
-    if (!el) return;
-    el.focus();
+  requestAnimationFrame(() => focusBlockNow(blockId, position));
+}
 
-    const sel = window.getSelection();
-    if (!sel) return;
-    const range = document.createRange();
+export function focusBlockNow(blockId: string, position: 'start' | 'end' | number) {
+  const el = document.querySelector(
+    `[data-block-id="${blockId}"] [contenteditable="true"]`,
+  ) as HTMLElement | null;
+  if (!el) return;
+  el.focus();
 
-    if (typeof position === 'number') {
-      // Set cursor at specific text offset
-      setCursorAtOffset(el, position, range, sel);
-    } else if (position === 'start') {
-      range.setStart(el, 0);
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    } else {
-      // end
-      range.selectNodeContents(el);
-      range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
-  });
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+
+  if (typeof position === 'number') {
+    // Set cursor at specific text offset
+    setCursorAtOffset(el, position, range, sel);
+  } else if (position === 'start') {
+    range.setStart(el, 0);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } else {
+    // end
+    range.selectNodeContents(el);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
 }
 
 /**

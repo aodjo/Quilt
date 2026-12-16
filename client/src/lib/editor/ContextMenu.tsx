@@ -14,6 +14,7 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Heading4,
   List,
   ListOrdered,
   ListChecks,
@@ -55,6 +56,12 @@ const BLOCK_TYPES: {
     labelKey: 'block.heading3',
     props: { level: 3 },
     icon: <Heading3 {...ICON_PROPS} />,
+  },
+  {
+    type: 'heading',
+    labelKey: 'block.heading4',
+    props: { level: 4 },
+    icon: <Heading4 {...ICON_PROPS} />,
   },
   { type: 'bulletListItem', labelKey: 'block.bulletListItem', icon: <List {...ICON_PROPS} /> },
   {

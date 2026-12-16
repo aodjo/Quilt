@@ -12,7 +12,7 @@
  *
  * Comparing the structured content avoids redundant DOM writes after local edits.
  */
-import { useRef, useEffect, useCallback } from 'react';
+import { useRef, useLayoutEffect, useCallback } from 'react';
 import type { InlineContent, TextStyle } from './types';
 import { contentToText, mentionText } from './inline';
 import katex from 'katex';
@@ -53,7 +53,7 @@ export function EditableContent({
   contentRef.current = content;
 
   // Render content to DOM when content changes from outside
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!ref.current || isComposingRef.current) return;
     const el = ref.current;
     const currentContent = parseContentFromDOM(el);
@@ -114,7 +114,7 @@ export function EditableContent({
     (e: React.KeyboardEvent<HTMLElement>) => {
       if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
 
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
         if (e.key === 'b') {
           e.preventDefault();
           document.execCommand('bold', false);
@@ -139,6 +139,10 @@ export function EditableContent({
           return;
         }
         if (e.key === 'k') {
+          const selection = window.getSelection();
+          // With only a caret, let the workspace search shortcut run.
+          if (!selection?.rangeCount || (selection.isCollapsed &&
+              !selection.anchorNode?.parentElement?.closest('a'))) return;
           e.preventDefault();
           toggleLink();
           return;
@@ -245,7 +249,7 @@ export function EditableContent({
     (e: React.ClipboardEvent<HTMLElement>) => {
       e.preventDefault();
       const text = e.clipboardData.getData('text/plain');
-      const lines = text.split('\n');
+      const lines = text.split(/\r\n?|\n/);
 
       if (lines.length > 1 && onPasteMultiline) {
         const el = ref.current;
@@ -261,7 +265,7 @@ export function EditableContent({
           }
           const fullText = contentToText(contentRef.current);
           const before = fullText.slice(0, cursorOffset);
-          const after = fullText.slice(cursorOffset);
+          const after = fullText.slice(cursorOffset + (sel?.toString().length ?? 0));
           onPasteMultiline(before, lines, after);
           return;
         }

@@ -1,5 +1,5 @@
 /**
- * HeadingBlock - Heading block with levels 1-3.
+ * HeadingBlock - Heading block with levels 1-4.
  *
  * Renders as styled heading text based on the level prop.
  * Uses level-specific placeholders and CSS classes.
@@ -27,6 +27,7 @@ const PLACEHOLDER_KEYS: Record<number, string> = {
   1: 'placeholder.heading1',
   2: 'placeholder.heading2',
   3: 'placeholder.heading3',
+  4: 'placeholder.heading4',
 };
 
 /**

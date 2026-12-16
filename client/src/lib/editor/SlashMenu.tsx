@@ -4,15 +4,15 @@
  * Displays a filterable list of block types and AI actions.
  * Supports keyboard navigation and fuzzy search with Korean aliases.
  */
-import { useState, useEffect, useRef, useCallback, useId } from 'react';
-import { createPortal } from 'react-dom';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useId } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 import { useEditorContext } from './EditorContext';
 import type { SlashMenuState } from './EditorContext';
 import { BLOCK_TYPES } from './ContextMenu';
 import { AiPromptInput } from './AiPromptInput';
 import type { BlockType, BlockProps, QuiltEditorProps } from './types';
 import type { DatabaseBlockMode } from '../../../../worker/src/lib/database-block';
-import { focusBlock } from './selection';
+import { focusBlock, focusBlockNow } from './selection';
 import { ClipboardList, Database, LayoutDashboard, Map as MapIcon, Newspaper, Sparkles, Table2 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
@@ -21,6 +21,7 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   'block.paragraph': ['text', 'paragraph', 'p', '텍스트', '텍', '텍스'],
   'block.heading1': ['h1', 'heading1', 'heading 1', '제목1', '제목', '제'],
   'block.heading2': ['h2', 'heading2', 'heading 2', '제목2', '제목', '제'],
+  'block.heading4': ['h4', 'heading4', 'heading 4', '제목4', '제목 4'],
   'block.heading3': ['h3', 'heading3', 'heading 3', '제목3', '제목', '제'],
   'block.bulletListItem': ['bullet', 'bulleted', 'list', 'ul', '글머리', '목록', '글'],
   'block.numberedListItem': ['number', 'numbered', 'ordered', 'ol', '번호', '목록', '번'],
@@ -155,10 +156,11 @@ const SHORTCUTS: Record<string, string> = {
   'block.heading1': '#',
   'block.heading2': '##',
   'block.heading3': '###',
+  'block.heading4': '####',
   'block.bulletListItem': '-',
   'block.numberedListItem': '1.',
   'block.checkListItem': '[]',
-  'block.quote': '>',
+  'block.quote': '|',
   'block.codeBlock': '```',
   'block.mathBlock': '$$',
 };
@@ -297,9 +299,8 @@ function SlashCommands({
     [state.blocks, menu, dispatch, closeSlashMenu],
   );
 
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
-    return () => cancelAnimationFrame(frame);
+  useLayoutEffect(() => {
+    inputRef.current?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
     let frame = 0;
@@ -349,9 +350,11 @@ function SlashCommands({
       closeSlashMenu();
       return;
     }
-    dispatch({ type: 'TURN_INTO', id: menu.blockId, blockType: item.type, props: item.props });
-    closeSlashMenu();
-    focusBlock(menu.blockId, 'end');
+    flushSync(() => {
+      dispatch({ type: 'TURN_INTO', id: menu.blockId, blockType: item.type, props: item.props });
+      closeSlashMenu();
+    });
+    focusBlockNow(menu.blockId, 'end');
   };
   const keyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;

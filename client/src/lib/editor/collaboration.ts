@@ -104,8 +104,11 @@ export class CollaborationClient {
       return undefined;
     }
   }
-  edit(blocks: Block[]) {
+  edit(blocks: Block[], separateUndo = false) {
+    // Structural edits must not absorb typing on either side of the operation.
+    if (separateUndo) this.undoManager.stopCapturing();
     applyBlocks(this.doc, this.snapshot, blocks);
+    if (separateUndo) this.undoManager.stopCapturing();
   }
   undo() {
     this.undoManager.undo();

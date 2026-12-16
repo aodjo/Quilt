@@ -511,7 +511,7 @@ export function BlockList() {
 
       if (!startBlockId || !endBlockId || startBlockId === endBlockId) return;
 
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
       if (NON_INPUT_KEYS.has(e.key)) return;
 
       e.preventDefault();
@@ -535,15 +535,11 @@ export function BlockList() {
       const [beforeContent] = splitContentAt(state.blocks[startIdx].content, startOffset);
       const [, afterContent] = splitContentAt(state.blocks[endIdx].content, endOffset);
 
-      for (let i = endIdx; i > startIdx; i--) {
-        dispatch({ type: 'DELETE_BLOCK', id: state.blocks[i].id });
-      }
-
+      const ids = state.blocks.slice(startIdx, endIdx + 1).map(({ id }) => id);
+      const first = state.blocks[startIdx];
       if (e.key === 'Enter') {
-        dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: startBlockId, content: beforeContent });
-
         const newBlock = createBlock('paragraph', { content: afterContent });
-        dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: startBlockId, block: newBlock });
+        dispatch({ type: 'REPLACE_BLOCK_RANGE', ids, blocks: [{ ...first, content: beforeContent }, newBlock] });
         focusBlock(newBlock.id, 'start');
       } else {
         const insertChar =
@@ -556,7 +552,7 @@ export function BlockList() {
         const merged = mergeContent(mergeContent(beforeContent, insertContent), afterContent);
         const beforeText = contentToText(beforeContent);
 
-        dispatch({ type: 'UPDATE_BLOCK_CONTENT', id: startBlockId, content: merged });
+        dispatch({ type: 'REPLACE_BLOCK_RANGE', ids, blocks: [{ ...first, content: merged }] });
         focusBlock(startBlockId, beforeText.length + insertChar.length);
       }
 
@@ -578,7 +574,7 @@ export function BlockList() {
     if (selectedBlockIds.size === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (selectedBlockIds.size === 0) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || selectedBlockIds.size === 0) return;
 
       if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();

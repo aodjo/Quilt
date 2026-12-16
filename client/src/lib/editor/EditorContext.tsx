@@ -47,6 +47,7 @@ interface EditorState {
  */
 type EditorAction =
   | { type: 'SET_BLOCKS'; blocks: Block[] }
+  | { type: 'REPLACE_BLOCK_RANGE'; ids: string[]; blocks: Block[] }
   | { type: 'UPDATE_BLOCK'; id: string; updates: Partial<Block> }
   | { type: 'UPDATE_BLOCK_CONTENT'; id: string; content: InlineContent[] }
   | { type: 'UPDATE_BLOCK_PROPS'; id: string; props: Partial<BlockProps> }
@@ -91,6 +92,16 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
   switch (action.type) {
     case 'SET_BLOCKS':
       return { ...state, blocks: action.blocks };
+
+    case 'REPLACE_BLOCK_RANGE': {
+      // A split or join is a single edit, including for collaboration and undo.
+      const index = findBlockIndex(state.blocks, action.ids[0]);
+      if (index < 0 || !action.blocks.length ||
+          action.ids.some((id, offset) => state.blocks[index + offset]?.id !== id)) return state;
+      const blocks = state.blocks.slice();
+      blocks.splice(index, action.ids.length, ...action.blocks);
+      return { ...state, blocks };
+    }
 
     case 'UPDATE_BLOCK': {
       const blocks = state.blocks.map((b) =>
@@ -467,7 +478,7 @@ export function EditorProvider({
     (action: EditorAction) => {
       if (collaboration) {
         const next = editorReducer(stateRef.current, action);
-        collaboration.edit(next.blocks);
+        collaboration.edit(next.blocks, action.type === 'REPLACE_BLOCK_RANGE' || action.type === 'TURN_INTO');
         return;
       }
       const now = Date.now();

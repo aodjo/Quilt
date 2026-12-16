@@ -87,7 +87,7 @@ export interface MentionContent {
  * @property textColor - Text color for the entire block
  * @property backgroundColor - Background color for the entire block
  * @property textAlignment - Text alignment within the block
- * @property level - Heading level (1-3) for heading blocks
+ * @property level - Heading level (1-4) for heading blocks
  * @property checked - Checkbox state for checkListItem blocks
  * @property latex - LaTeX source for mathBlock blocks
  * @property url - URL for urlEmbed blocks
@@ -97,7 +97,7 @@ export interface BlockProps {
   textColor?: TextColor;
   backgroundColor?: BgColor;
   textAlignment?: 'left' | 'center' | 'right';
-  level?: 1 | 2 | 3;
+  level?: 1 | 2 | 3 | 4;
   checked?: boolean;
   latex?: string;
   url?: string;

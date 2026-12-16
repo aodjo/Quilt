@@ -11,6 +11,7 @@
     "build": "node build.ts",
     "start": "node --env-file-if-exists=.env dist/index.mjs",
     "test": "tsx --test test/*.test.ts",
+    "test:editor:browser": "tsx test/editor.browser.e2e.ts",
     "test:browser": "tsx test/browser.e2e.ts",
     "test:database:browser": "tsx test/database.browser.e2e.ts",
     "test:cells:browser": "tsx test/database-cells.browser.e2e.ts",
