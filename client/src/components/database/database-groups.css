@@ -140,3 +140,154 @@
 .qdb-card-groups > .qdb-load-more {
   justify-self: start;
 }
+
+.qdb-settings[data-direct-groups] .qdb-settings-content {
+  padding: 0 12px 6px;
+}
+[data-direct-groups] .qdb-group-settings {
+  gap: 0;
+  border: 0;
+  padding: 0;
+}
+[data-direct-groups] .qdb-group-settings legend {
+  display: none;
+}
+[data-direct-groups] .qdb-group-settings > label {
+  display: flex;
+  justify-content: space-between;
+  min-height: 29px;
+  align-items: center;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+[data-direct-groups] .qdb-group-settings select {
+  flex: 1;
+  min-height: 28px;
+  appearance: none;
+  padding: 0 8px;
+  border: none;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-align: right;
+  text-align-last: right;
+  cursor: pointer;
+}
+[data-direct-groups] .qdb-group-checkbox input {
+  order: 1;
+  appearance: none;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  border-radius: 10px;
+  background: var(--text-secondary);
+  cursor: pointer;
+}
+[data-direct-groups] .qdb-group-checkbox input::before {
+  content: '';
+  display: block;
+  margin: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+}
+[data-direct-groups] .qdb-group-checkbox input:checked {
+  background: #2383e2;
+}
+[data-direct-groups] .qdb-group-checkbox input:checked::before {
+  transform: translateX(12px);
+}
+.qdb-group-visibility,
+.qdb-remove-group {
+  display: flex;
+  align-items: center;
+  margin-top: 9px;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border-color);
+  color: var(--text-secondary);
+}
+.qdb-group-visibility {
+  justify-content: space-between;
+  padding-bottom: 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.qdb-group-visibility button {
+  background: transparent;
+  border: 0;
+  font: inherit;
+  color: #2383e2;
+  padding: 6px;
+  cursor: pointer;
+}
+.qdb-remove-group {
+  gap: 10px;
+  margin-top: 4px;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  padding: 9px 3px;
+  cursor: pointer;
+}
+[data-direct-groups] .qdb-group-setting-list {
+  gap: 0;
+}
+[data-direct-groups] .qdb-group-setting-list > li {
+  padding-left: 4px;
+  font-size: 14px;
+}
+[data-direct-groups] .qdb-group-setting-list > li:has([aria-pressed='false']) > span {
+  opacity: 0.5;
+}
+[data-direct-groups] .qdb-group-setting-list > li:hover,
+[data-direct-groups] .qdb-group-settings button:hover,
+[data-direct-groups] .qdb-group-settings select:hover {
+  background: var(--bg-hover);
+  border-radius: 5px;
+}
+[data-direct-groups] .qdb-group-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 9px 0 7px;
+  border-radius: 10px;
+  vertical-align: middle;
+}
+.qdb-group-status::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+[data-direct-groups] .qdb-group-settings > label:has(select)::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-top: 1px solid var(--text-secondary);
+  border-right: 1px solid var(--text-secondary);
+  transform: rotate(45deg);
+}
+.qdb-group-grip {
+  display: flex;
+  margin-right: 4px;
+  color: var(--text-secondary);
+  cursor: grab;
+}
+.qdb-group-help {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: var(--text-secondary);
+  padding: 5px 3px;
+  text-decoration: none;
+  font-size: 14px;
+}
+.qdb-group-help:hover {
+  background: var(--bg-hover);
+  border-radius: 5px;
+}

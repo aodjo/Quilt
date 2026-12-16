@@ -147,6 +147,21 @@ export function seedNewRowStatus(
   return Object.keys(defaults).length ? { ...defaults, ...cells } : cells;
 }
 
+export function seedNewFilteredRowTitle(data: DbData, view: DbView): Record<string, DbValue> | undefined {
+  const templateId = view.defaultTemplateId === undefined ? data.defaultTemplateId : view.defaultTemplateId;
+  if (templateId) return;
+  const title = data.schema.properties.find(({ type }) => type === 'title');
+  if (!title) return;
+  const constraints = requiredFilters(view.filters, view.filterMode)
+    .filter((filter) => filter.propertyId === title.id && isCompleteDatabaseFilter(filter));
+  const matchingValue = constraints.find(({ operator, value }) =>
+    (operator === 'equals' || operator === 'contains') &&
+    typeof value === 'string' && value.length <= 1000 &&
+    constraints.every((filter) => matchesDatabaseFilter(data, title, value, filter)),
+  )?.value;
+  if (matchingValue !== undefined) return { [title.id]: matchingValue };
+}
+
 export function seedNewTablePasteRow(data: DbData, view: DbView, cells: Record<string, DbValue>) {
   const seeded = { ...seedNewRowStatus(data, view, cells, null) };
   const filters = requiredFilters(view.filters, view.filterMode);

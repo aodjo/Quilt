@@ -1102,6 +1102,7 @@ try {
   await page.goto(emptyHostUrl);
   const emptyAddButton = inlineTable(emptyReceiverLink).locator('tr.qdb-new-row button.qdb-add-row');
   await emptyAddButton.waitFor();
+  assert.equal(await emptyAddButton.evaluate((button) => button.getBoundingClientRect().height), 111);
   assert.deepEqual((await readDb(emptyTarget)).rows, []);
   assert.deepEqual(await uidRows(emptyReceiverLink), []);
   const transferCount = transfers.length;
@@ -1186,6 +1187,91 @@ try {
   await page.reload();
   await verifyEmptySortedMove([]);
   console.log('Verified drops into a sorted empty table without filters preserve row identity under both sort choices.');
+
+  stage = 'dropping a row into an empty Status group in a sorted table';
+  const emptyGroupedHost = await makePage('정렬된 빈 상태 그룹이 있는 문서');
+  const emptyGroupedTarget = await makePage('정렬된 빈 상태 그룹 데이터 소스', { type: 'database' });
+  const emptyGroupProperty = 'empty-sorted-group-phase';
+  const completeOption = 'empty-group-done';
+  await mutate(emptyGroupedTarget, { type: 'property.add', property: {
+    id: emptyGroupProperty, name: '작업 단계', type: 'status', options: [
+      { id: 'empty-group-todo', name: '시작 전', color: 'gray', statusCategory: 'todo' },
+      { id: completeOption, name: '완료', color: 'green', statusCategory: 'complete' },
+    ],
+  } });
+  const emptyGroupedFrom = await createInlineTable(emptyGroupedHost, emptySortedTarget, '빈 상태 그룹으로 옮길 원본 보기');
+  const groupSettingsPatch = {
+    groupBy: emptyGroupProperty, groupSettings: { propertyId: emptyGroupProperty, mode: 'exact' as const, hideEmpty: true },
+    sorts: emptySortedSorts,
+  };
+  const groupedNativeId = (await readDb(emptyGroupedTarget)).defaultViewId;
+  await mutate(emptyGroupedTarget, { type: 'view.update', id: groupedNativeId, patch: groupSettingsPatch });
+  const emptyGroupedLink = await createInlineTable(emptyGroupedHost, emptyGroupedTarget, '정렬된 빈 상태 그룹 보기', groupSettingsPatch);
+  const groupPanel = page.getByRole('dialog', { name: '보기 설정' });
+  await page.goto(`${origin}/${emptyGroupedTarget.id}`);
+  await page.getByRole('button', { name: '그룹 편집하기', exact: true }).click();
+  await groupPanel.getByRole('heading', { name: '그룹화', exact: true }).waitFor();
+  assert.ok(await groupPanel.getByLabel('빈 그룹 숨기기', { exact: true }).isChecked());
+  await page.keyboard.press('Escape');
+  await groupPanel.waitFor({ state: 'hidden' });
+  await page.goto(`${origin}/${emptyGroupedHost.id}`);
+  const emptyGroupView = inlineTable(emptyGroupedLink);
+  const editGroups = emptyGroupView.getByRole('button', { name: '그룹 편집하기', exact: true });
+  await editGroups.waitFor();
+  assert.equal(await emptyGroupView.locator('thead').count(), 0);
+  const checkEmptyActions = async (scope: typeof emptyGroupView) => {
+    const actions = scope.locator('.qdb-table-empty-actions');
+    const bounds = await actions.evaluate((element) => {
+      const [edit, add] = Array.from(element.children, (child) => child.getBoundingClientRect());
+      const area = element.parentElement!.getBoundingClientRect();
+      return [area.height, edit.height, add.height, add.left - edit.right,
+        Math.round((edit.left + add.right - area.left - area.right) / 2)];
+    });
+    assert.deepEqual(bounds, [72, 28, 28, 12, 0]);
+  };
+  await checkEmptyActions(emptyGroupView);
+  assert.equal(await emptyGroupView.locator('tbody[data-group-key]').count(), 0);
+  await editGroups.click();
+  await groupPanel.getByRole('heading', { name: '그룹화', exact: true }).waitFor();
+  assert.equal(await groupPanel.evaluate((panel) => panel.getBoundingClientRect().width), 290);
+  const groupOptions = groupPanel.locator('.qdb-group-setting-list > li');
+  const optionOrder = () => groupOptions.evaluateAll((items) => items.map((item) => item.getAttribute('data-group-key')));
+  const originalOrder = await optionOrder();
+  assert.equal(originalOrder.length, 2);
+  await groupOptions.first().locator('.qdb-group-grip').dragTo(groupOptions.last());
+  await groupPanel.locator('fieldset:not([disabled])').waitFor();
+  assert.deepEqual(await optionOrder(), originalOrder.reverse());
+  await groupPanel.getByLabel('빈 그룹 숨기기', { exact: true }).uncheck();
+  await editGroups.waitFor({ state: 'hidden' });
+  assert.ok(await groupPanel.isVisible());
+  await groupPanel.getByRole('button', { name: '닫기', exact: true }).click();
+  await groupPanel.waitFor({ state: 'hidden' });
+  await editGroups.waitFor({ state: 'hidden' });
+  assert.equal((await inlineView(emptyGroupedLink)).groupSettings?.hideEmpty, false);
+  assert.equal((await readDb(emptyGroupedTarget)).views.find(({ id }) => id === groupedNativeId)?.groupSettings?.hideEmpty, true);
+  await page.reload();
+  const completeGroupKey = `value:${JSON.stringify(completeOption)}`;
+  const completeGroup = inlineTable(emptyGroupedLink).locator(`tbody[data-group-key='${completeGroupKey}']`);
+  const completeGroupAdd = completeGroup.locator('tr.qdb-new-row .qdb-add-row');
+  const groupedGripInEmptyTable = localRow(emptyGroupedFrom, emptySortedRowId).locator('[data-table-row-action-trigger]');
+  await completeGroupAdd.waitFor();
+  const emptyGroupedTransfer = await transfer(`${databaseApi(emptySortedTarget)}/rows/move`, () =>
+    groupedGripInEmptyTable.dragTo(completeGroupAdd));
+  assert.deepEqual(emptyGroupedTransfer.request().postDataJSON().placement, {
+    viewId: emptyGroupedLink, linked: true, position: 'last',
+    group: { propertyId: emptyGroupProperty, key: completeGroupKey },
+  });
+  const completedRow = completeGroup.locator(`tr[data-row-id="${emptySortedRowId}"]`);
+  await emptySortedPrompt.waitFor();
+  await completedRow.getByText(emptySortedTitle, { exact: true }).waitFor();
+  await completedRow.getByText('완료', { exact: true }).waitFor();
+  await emptySortedPrompt.getByRole('button', { name: '제거하지 않음', exact: true }).click();
+  await emptySortedPrompt.waitFor({ state: 'hidden' });
+  await page.reload();
+  await completedRow.getByText('완료', { exact: true }).waitFor();
+  assert.deepEqual((await inlineView(emptyGroupedLink)).sorts, emptySortedSorts);
+  assert.equal((await readBody(emptySortedPageId, emptyMovingBody)).parentId, emptyGroupedTarget.id);
+  console.log('Verified a drop into an empty sorted Status group assigns the selected status before the sort prompt.');
 
   stage = 'moving a row into a sorted linked table before deciding whether to clear its sort';
   const sortedInlineHost = await makePage('정렬된 인라인 표로 옮기는 문서');

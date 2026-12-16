@@ -1,4 +1,5 @@
-import { ArrowDown, ArrowUp, Eye, EyeOff } from 'lucide-react';
+import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, CircleHelp, Trash2 } from 'lucide-react';
+import { useRef } from 'react';
 import type {
   DbData,
   DbGroupMode,
@@ -24,6 +25,7 @@ import {
 import './database-groups.css';
 
 interface Props {
+  compact?: boolean;
   data: DbData;
   view: DbView;
   readOnly: boolean;
@@ -41,6 +43,7 @@ function GroupAxis({
   view,
   readOnly,
   onChange,
+  compact,
   axis,
 }: Props & { axis: 'group' | 'subgroup' }) {
   const { t, locale } = useI18n();
@@ -64,7 +67,7 @@ function GroupAxis({
       (isBoardGroupProperty(candidate) && (!subgroup || candidate.id !== primaryProperty?.id))
     ),
   );
-  const groups = property && !invalidRange
+  const allGroups = property && !invalidRange
     ? groupBuckets(data, data.rows, property, settings, {
         label: (value, member) => databaseGroupLabel(data, property, value, t, locale, member),
         includeEmptyValues: true,
@@ -73,7 +76,15 @@ function GroupAxis({
         multiMode: databaseGroupMultiMode(view.type, property),
       })
     : [];
+  const draggedGroup = useRef<string | null>(null);
   const hidden = new Set(settings?.hidden);
+  const groups = compact && property?.type === 'status'
+    ? allGroups.filter((group) => group.value !== null || group.rows.length || hidden.has(group.key))
+    : allGroups;
+  const hideEmpty = settings?.hideEmpty ?? defaultHideEmpty;
+  const isHidden = (group: typeof groups[number]) =>
+    hidden.has(group.key) || (compact && hideEmpty && !group.rows.length);
+  const showAll = groups.some(isHidden);
   const changeSettings = (patch: Partial<DbGroupSettings>) => {
     if (!property) return;
     const next = { ...settings, ...patch, propertyId: property.id };
@@ -120,16 +131,28 @@ function GroupAxis({
     });
   const changeRange = (field: keyof DbGroupRange, value: number) =>
     changeSettings({ range: { ...range, [field]: value }, order: undefined, hidden: undefined });
-  const move = (index: number, direction: -1 | 1) => {
+  const toggleVisibility = (group: typeof groups[number]) => {
+    if (compact && hideEmpty && !group.rows.length && isHidden(group)) {
+      changeSettings({
+        hideEmpty: false,
+        hidden: groups.filter((other) => other.key !== group.key && isHidden(other)).map((other) => other.key),
+      });
+    } else {
+      changeSettings({ hidden: hidden.has(group.key)
+        ? [...hidden].filter((key) => key !== group.key) : [...hidden, group.key] });
+    }
+  };
+  const move = (index: number, target: number) => {
+    if (index < 0 || index === target || target < 0 || target >= groups.length) return;
     const order = groups.map(({ key }) => key);
     const [key] = order.splice(index, 1);
-    order.splice(index + direction, 0, key);
-    changeSettings({ order });
+    order.splice(target, 0, key);
+    changeSettings({ order, sort: 'manual' });
   };
   const key = (normal: string, sub: string) => t(`dbx.group.${subgroup ? sub : normal}`);
-  const propertyLabel = key('property', 'subProperty');
-  const sortLabel = key('sort', 'subSort');
-  const modeLabel = dateRange ? t('dbx.group.dateBy') : key('mode', 'subMode');
+  const propertyLabel = compact ? t('dbx.group.by') : key('property', 'subProperty');
+  const sortLabel = compact ? t('dbx.group.sortBy') : key('sort', 'subSort');
+  const modeLabel = compact && property?.type === 'status' ? t('dbx.group.statusBy') : dateRange ? t('dbx.group.dateBy') : key('mode', 'subMode');
   return (
     <fieldset className="qdb-group-settings" data-group-axis={axis} disabled={readOnly}>
       <legend>{key('settings', 'subSettings')}</legend>
@@ -169,7 +192,7 @@ function GroupAxis({
                   <option key={entry} value={entry}>
                     {t(
                       entry === 'exact' && property.type === 'status'
-                        ? 'dbx.group.mode.statusOption'
+                        ? compact ? 'dbx.group.options' : 'dbx.group.mode.statusOption'
                         : entry === 'exact' && property.type === 'number'
                           ? 'dbx.group.mode.unique'
                           : entry === 'relative' && dateRange
@@ -215,30 +238,58 @@ function GroupAxis({
           <label className="qdb-group-checkbox">
             <input
               type="checkbox"
-              checked={settings?.hideEmpty ?? defaultHideEmpty}
+              checked={hideEmpty}
               onChange={(event) => changeSettings({ hideEmpty: event.target.checked })}
             />
             {key('hideEmpty', 'subHideEmpty')}
           </label>
+          {compact && groups.length > 0 && (
+            <div className="qdb-group-visibility">
+              {t('dbx.group.settings')}
+              <button type="button" onClick={() => changeSettings({
+                hidden: showAll ? [] : groups.map(({ key }) => key),
+                ...(showAll && { hideEmpty: false }),
+              })}>
+                {t(showAll ? 'dbx.group.showAll' : 'dbx.group.hideAll')}
+              </button>
+            </div>
+          )}
           <ul className="qdb-group-setting-list">
-            {groups.map(({ key, label }, index) => {
-              const visible = !hidden.has(key);
+            {groups.map((group, index) => {
+              const { key, label } = group;
+              const visible = !isHidden(group);
+              const status = compact && property.type === 'status'
+                ? property.options?.find((option) => option.id === group.value) : undefined;
               const visibility = t('dbx.group.toggleVisibility', { name: label });
               return (
-                <li key={key} data-group-key={key}>
-                  <span title={label}>{label}</span>
+                <li key={key} data-group-key={key}
+                  onDragOver={(event) => {
+                    if (draggedGroup.current && !readOnly) event.preventDefault();
+                  }}
+                  onDrop={(event) => {
+                    if (!draggedGroup.current || readOnly) return;
+                    event.preventDefault();
+                    move(groups.findIndex((entry) => entry.key === draggedGroup.current), index);
+                    draggedGroup.current = null;
+                  }}>
+                  {compact && <div className="qdb-group-grip" draggable={!readOnly}
+                    onDragStart={(event) => {
+                      draggedGroup.current = key;
+                      event.dataTransfer.effectAllowed = 'move';
+                      event.dataTransfer.setData('application/x-quilt-group', key);
+                    }}
+                    onDragEnd={() => { draggedGroup.current = null; }}>
+                    <GripVertical size={15} aria-hidden="true" />
+                  </div>}
+                  <span title={label}>{status
+                    ? <span className={`qdb-cell-chip qdb-group-status qdb-color-${status.color ?? 'gray'}`}>{label}</span>
+                    : label}</span>
                   <button
                     type="button"
                     aria-label={visibility}
                     title={visibility}
                     aria-pressed={visible}
-                    onClick={() =>
-                      changeSettings({
-                        hidden: visible
-                          ? [...hidden, key]
-                          : [...hidden].filter((entry) => entry !== key),
-                      })
-                    }
+                    onClick={() => toggleVisibility(group)}
                   >
                     {visible ? (
                       <Eye size={15} aria-hidden="true" />
@@ -252,7 +303,7 @@ function GroupAxis({
                         type="button"
                         disabled={index === 0}
                         aria-label={t('dbx.group.moveUp', { name: label })}
-                        onClick={() => move(index, -1)}
+                        onClick={() => move(index, index - 1)}
                       >
                         <ArrowUp size={14} aria-hidden="true" />
                       </button>
@@ -260,7 +311,7 @@ function GroupAxis({
                         type="button"
                         disabled={index >= groups.length - 1}
                         aria-label={t('dbx.group.moveDown', { name: label })}
-                        onClick={() => move(index, 1)}
+                        onClick={() => move(index, index + 1)}
                       >
                         <ArrowDown size={14} aria-hidden="true" />
                       </button>
@@ -270,8 +321,17 @@ function GroupAxis({
               );
             })}
           </ul>
+          {compact && (
+            <button type="button" className="qdb-remove-group" onClick={() => changeProperty('')}>
+              <Trash2 size={15} aria-hidden="true" />{t('dbx.group.remove')}
+            </button>
+          )}
         </>
       )}
+      {compact && <a className="qdb-group-help" target="_blank" rel="noreferrer"
+        href={`https://www.notion.com/${locale === 'ko' ? 'ko/' : ''}help/boards#reorder-columns-&-cards`}>
+        <CircleHelp size={15} aria-hidden="true" />{t('dbx.group.help')}
+      </a>}
     </fieldset>
   );
 }

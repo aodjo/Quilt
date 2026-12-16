@@ -47,7 +47,9 @@ import './view-settings-panel.css';
 import './row-hierarchy.css';
 
 const ROW_OPEN_MODES = ['side', 'center', 'page'] as const;
-type CalendarLayoutChange = Partial<Pick<DbView, 'calendarDisplayUnit' | 'calendarShowWeekends'>>;
+type ImmediateLayoutChange = Partial<Pick<DbView,
+  'calendarDisplayUnit' | 'calendarShowWeekends' | 'groupBy' | 'groupSettings' | 'subGroupBy' | 'subGroupSettings'
+>>;
 
 export interface DatabaseViewSettingsChanges {
   subItemsEnabled?: boolean;
@@ -75,7 +77,7 @@ export function ViewSettings({
   onManageSources,
   databaseLock,
   onConditionalColorsChange,
-  onCalendarLayoutChange,
+  onImmediateLayoutChange,
   onSave,
   onDelete,
   onClose,
@@ -99,7 +101,7 @@ export function ViewSettings({
   onManageSources?: () => void;
   databaseLock?: ViewSettingsLock<Promise<unknown>>;
   onConditionalColorsChange?: (operation: DbConditionalColorOperation, rules: DbConditionalColorRule[]) => Promise<DbConditionalColorRule[]>;
-  onCalendarLayoutChange?: (change: CalendarLayoutChange) => Promise<void>;
+  onImmediateLayoutChange?: (change: ImmediateLayoutChange) => Promise<void>;
   onSave: (view: DbView, settings: DatabaseViewSettingsChanges) => Promise<void>;
   onDelete?: () => Promise<void>;
   onClose: () => void;
@@ -124,6 +126,8 @@ export function ViewSettings({
   const panel = !!anchor;
   const blocked = !!databaseLock?.blocked;
   const tab = blocked ? 'overview' : selectedTab;
+  const directGroups = panel && initialTab === 'group.settings' && tab === initialTab && view.type === 'table' &&
+    !!onImmediateLayoutChange && !creating;
   const overview = panel && tab === 'overview';
   const properties = data.schema.properties;
   const initialQuestionCount = creating && draft.type === 'form'
@@ -168,17 +172,18 @@ export function ViewSettings({
     );
   });
   const patch = (fields: Partial<DbView>) => setDraft((current) => ({ ...current, ...fields }));
-  const persistCalendarLayout = async (change: CalendarLayoutChange) => {
-    if (creating || view.type !== 'calendar' || !onCalendarLayoutChange) {
+  const persistLayout = async (change: ImmediateLayoutChange) => {
+    if (creating || (!directGroups && view.type !== 'calendar') || !onImmediateLayoutChange) {
       patch(change);
       return;
     }
     setBusy(true);
     setError('');
     try {
-      await onCalendarLayoutChange(change);
       patch(change);
+      await onImmediateLayoutChange(change);
     } catch (cause) {
+      setDraft(draft);
       setError(cause instanceof Error ? cause.message : t('dbx.saveFailed'));
     } finally {
       setBusy(false);
@@ -214,9 +219,10 @@ export function ViewSettings({
     const element = dialog.current;
     if (!anchor || !element) return;
     const position = () => {
+      if (!anchor.isConnected) return;
       const bounds = anchor.getBoundingClientRect();
       const tools = anchor.closest('.qdb-tools')?.getBoundingClientRect() ?? bounds;
-      const right = Math.min(innerWidth - Math.min(380, innerWidth - 24) - 12, innerWidth - tools.right);
+      const right = Math.min(innerWidth - Math.min(element.offsetWidth, innerWidth - 24) - 12, innerWidth - tools.right);
       element.style.setProperty('--qdb-view-panel-right', `${Math.max(12, right)}px`);
       element.style.setProperty('--qdb-view-panel-top', `${Math.max(12, Math.min(bounds.bottom + 8, innerHeight - 360))}px`);
     };
@@ -305,6 +311,7 @@ export function ViewSettings({
       ref={dialog}
       className={`qdb-settings${panel ? ' qdb-view-settings-panel' : ''}`}
       aria-label={t(creating ? 'dbx.newView' : 'dbx.viewSettings')}
+      data-direct-groups={directGroups || undefined}
       data-view-settings-panel={panel || undefined}
       onClick={(event) => {
         if (!panel || busy || event.target !== event.currentTarget) return;
@@ -317,11 +324,11 @@ export function ViewSettings({
       }}
     >
       <header>
-        {panel && !overview && <button ref={backButton} type="button" data-view-settings-back=""
+        {panel && !overview && !directGroups && <button ref={backButton} type="button" data-view-settings-back=""
           aria-label={t('dbx.viewPanel.back')} disabled={busy} onClick={() => { setError(''); setTab('overview'); }}>
           <ArrowLeft size={17} aria-hidden="true" />
         </button>}
-        <h2>{t(panel && !overview ? `dbx.${tab}` : creating ? 'dbx.newView' : 'dbx.viewSettings')}</h2>
+        <h2>{t(directGroups ? 'dbx.group.title' : panel && !overview ? `dbx.${tab}` : creating ? 'dbx.newView' : 'dbx.viewSettings')}</h2>
         <button type="button" aria-label={t('dbx.close')} onClick={onClose} disabled={busy}>
           <X size={18} />
         </button>
@@ -352,10 +359,14 @@ export function ViewSettings({
         )}
         {tab === 'group.settings' && (
           <DatabaseGroupSettings
+            compact={directGroups}
             data={data}
             view={draft}
             readOnly={readOnly || busy}
-            onChange={patch}
+            onChange={directGroups ? (change) => {
+              if (change.groupSettings?.mode === 'numberRange') patch(change);
+              else void persistLayout(change);
+            } : patch}
           />
         )}
         {canConfigureDatabase && tab === 'dependencies.settings' && (
@@ -561,7 +572,7 @@ export function ViewSettings({
             {draft.type === 'calendar' && <label>
               {t('dbx.calendar.displayUnit')}
               <select value={draft.calendarDisplayUnit ?? 'month'} disabled={readOnly || busy}
-                onChange={(event) => void persistCalendarLayout({
+                onChange={(event) => void persistLayout({
                   calendarDisplayUnit: event.currentTarget.value === 'week' ? 'week' : 'month',
                 })}>
                 <option value="month">{t('dbx.calendar.unit.month')}</option>
@@ -588,7 +599,7 @@ export function ViewSettings({
             {draft.type === 'calendar' && (
               <button type="button" className="qdb-column-action" role="switch"
                 aria-checked={draft.calendarShowWeekends !== false} disabled={readOnly || busy}
-                onClick={() => void persistCalendarLayout({ calendarShowWeekends: draft.calendarShowWeekends === false })}>
+                onClick={() => void persistLayout({ calendarShowWeekends: draft.calendarShowWeekends === false })}>
                 {t('dbx.calendar.showWeekends')}
                 <span className="qdb-column-switch" aria-hidden="true" />
               </button>
@@ -895,7 +906,7 @@ export function ViewSettings({
       {initialQuestionCount > 0 && (
         <p className="qdb-form-start-description">{t('dbx.form.chooseInitialQuestions')}</p>
       )}
-      {(!overview || overviewChanged) && (tab === 'editProperties' || (tab === 'color.settings' && immediateColors) ? (
+      {(!directGroups || draft.groupSettings?.mode === 'numberRange') && (!overview || overviewChanged) && (tab === 'editProperties' || (tab === 'color.settings' && immediateColors) ? (
         <footer>
           <button type="button" onClick={onClose} disabled={busy}>{t('dbx.close')}</button>
         </footer>

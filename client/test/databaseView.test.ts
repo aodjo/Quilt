@@ -7,6 +7,7 @@ import {
   databaseViewRowOrder,
   aggregate,
   rowValue,
+  seedNewFilteredRowTitle,
   seedNewRowStatus,
   valueText,
 } from '../src/lib/databaseView';
@@ -190,6 +191,20 @@ test('adding a row uses required status filters without overriding supplied or t
   data.defaultTemplateId = 'template';
   assert.deepEqual(seedNewRowStatus(data, filtered, {}), {});
   assert.deepEqual(seedNewRowStatus(data, filtered, {}, null), { status: 'review' });
+});
+test('the empty filtered table seeds a title that meets the required title filters', () => {
+  const { data, view } = fixture();
+  const contains: DbFilter = { id: 'contains', propertyId: 'name', operator: 'contains', value: 'Launch' };
+  const startsWith: DbFilter = { id: 'starts', propertyId: 'name', operator: 'starts_with', value: 'Private' };
+  const equals: DbFilter = { id: 'equals', propertyId: 'name', operator: 'equals', value: 'Public Launch' };
+  assert.deepEqual(seedNewFilteredRowTitle(data, { ...view, filters: [contains] }), { name: 'Launch' });
+  assert.deepEqual(seedNewFilteredRowTitle(data, { ...view, filters: [contains, equals] }), { name: 'Public Launch' });
+  assert.equal(seedNewFilteredRowTitle(data, { ...view, filters: [contains, startsWith] }), undefined);
+  assert.equal(seedNewFilteredRowTitle(data, { ...view, filterMode: 'or', filters: [contains, equals] }), undefined);
+  data.templates = [{ id: 'template', name: 'Template title', cells: {}, content: '[]' }];
+  data.defaultTemplateId = 'template';
+  assert.equal(seedNewFilteredRowTitle(data, { ...view, filters: [contains] }), undefined);
+  assert.deepEqual(seedNewFilteredRowTitle(data, { ...view, filters: [contains], defaultTemplateId: null }), { name: 'Launch' });
 });
 test('multiple sorts keep nulls last and preserve stored row order; visibility preserves title', () => {
   const { data, view } = fixture();

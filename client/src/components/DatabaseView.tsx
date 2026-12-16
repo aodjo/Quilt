@@ -1476,6 +1476,7 @@ function DatabasePanel({
         query={query}
         readOnly={!canEdit || archivedOnly}
         archivedOnly={archivedOnly}
+        onEditTableSettings={canConfigure && !archivedOnly ? editView : undefined}
         choices={choices}
         onOpenRow={showRow}
         onOpenRelatedPage={openRelatedRow}
@@ -1852,7 +1853,7 @@ function DatabasePanel({
             const updated = await mutate({ type: 'view.conditionalColor', id: viewDialog.view.id, operation });
             return updated.views.find(({ id }) => id === viewDialog.view.id)?.conditionalColors ?? [];
           } : undefined}
-          onCalendarLayoutChange={canConfigure && !viewDialog.creating ? async (patch) => {
+          onImmediateLayoutChange={canConfigure && !viewDialog.creating ? async (patch) => {
             const id = viewDialog.view.id;
             await mutate({ type: 'view.update', id, patch });
             setViewDialog((current) => current?.view.id === id ? {

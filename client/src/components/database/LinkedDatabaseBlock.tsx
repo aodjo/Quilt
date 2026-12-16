@@ -595,6 +595,7 @@ export function LinkedDatabaseBlock({
         view={selectedView}
         query={query}
         readOnly={!canEdit}
+        onEditTableSettings={canConfigure ? editView : undefined}
         choices={choices}
         columnActions={canConfigure ? {
           filter: selectFilter,
@@ -835,16 +836,16 @@ export function LinkedDatabaseBlock({
             void refresh.current();
             return conditionalColors;
           }}
-          onCalendarLayoutChange={async (patch) => {
+          onImmediateLayoutChange={async (patch) => {
             const view = { ...settings.data.views[0], ...patch, conditionalColors: undefined };
             const { viewRevision } = await api.updateLinkedDatabaseView(linkId, view, settings.viewRevision);
-            const updateCalendarLayout = <Snapshot extends LinkedResult>(snapshot: Snapshot): Snapshot =>
+            const updateLayout = <Snapshot extends LinkedResult>(snapshot: Snapshot): Snapshot =>
               snapshot.viewRevision === settings.viewRevision ? {
                 ...snapshot, viewRevision, data: { ...snapshot.data,
                   views: [{ ...snapshot.data.views[0], ...patch }] },
               } : snapshot;
-            setSettings((current) => current && updateCalendarLayout(current));
-            setResult((current) => current && updateCalendarLayout(current));
+            setSettings((current) => current && updateLayout(current));
+            setResult((current) => current && updateLayout(current));
             void refresh.current();
           }}
           onSave={async (view) => {

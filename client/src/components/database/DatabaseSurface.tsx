@@ -141,6 +141,7 @@ interface Props {
   chartDestinations?: LinkedDestination[];
   onSaveChartDrilldownToPage?: (id: string, pageId: string, slice: DbChartSlice) => Promise<void>;
   onAdd?: (cells?: Record<string, DbValue>, mode?: 'inline' | 'page', options?: { parentRowId?: string }) => Promise<DbRow | undefined>;
+  onEditTableSettings?: (tab: 'filters' | 'group.settings', anchor: HTMLElement) => void;
   onProperty?: (property: DbProperty) => void;
   onAddProperty?: (anchor: HTMLElement) => void;
   onDelete?: (row: DbRow) => void;
@@ -300,6 +301,7 @@ export function DatabaseSurface({
   chartDestinations,
   onSaveChartDrilldownToPage,
   onAdd,
+  onEditTableSettings,
   onProperty,
   onAddProperty,
   onDelete,
@@ -1115,6 +1117,7 @@ export function DatabaseSurface({
         onCreateOption={onCreateOption}
         onChangeOptionColor={onChangeOptionColor}
         onUpload={onUpload}
+        onEditTableSettings={onEditTableSettings}
         onAdd={
           onAdd
             ? async (cells, parentRowId) => {

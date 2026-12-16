@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type DragEventHandler, type KeyboardEvent, type KeyboardEventHandler, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { useDatabasePeekOrder, type DatabasePeekOrder } from './useDatabasePeekOrder';
-import { ArrowUpRight, Check, ChevronDown, ChevronRight, MessageCircle, Minus, Plus } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, LayoutList, ListFilter, MessageCircle, Minus, Plus } from 'lucide-react';
 import type {
   DbViewAggregation,
   DbData,
@@ -15,7 +15,7 @@ import type { DatabaseRowTransferStatusFilter } from '../../../../worker/src/lib
 import type { DbBulkRowMutation, DbTableRowGroupMove, DbTableRowParentMove } from '../../../../worker/src/lib/database-types';
 import { MAX_LIBRARY_MOVE_PAGES } from '../../../../worker/src/lib/library-move-types';
 import { canCommentOnProperty, supportsPropertyComments } from '../../../../worker/src/lib/database-property-comments';
-import { aggregate, rowValue, seedNewTablePasteRow, valueText } from '../../lib/databaseView';
+import { aggregate, isCompleteDatabaseFilter, rowValue, seedNewFilteredRowTitle, seedNewTablePasteRow, valueText } from '../../lib/databaseView';
 import { readTableClipboard, writeTableClipboard } from '../../lib/databaseTableClipboard';
 import { databaseRowSidebarDrag, SIDEBAR_DOCUMENT_DRAG, startDatabaseRowSidebarDrag, TABLE_ROW_DRAG, type DatabaseRowSidebarTarget } from '../../lib/databaseRowSidebarDrag';
 import type { LibraryDatabaseDropGroup, LibraryDatabaseDropPosition } from '../../../../worker/src/lib/library-move-types';
@@ -23,6 +23,7 @@ import { canImportIntoDatabaseGroup } from '../../../../worker/src/lib/database-
 import { databaseRowTransferGroup } from '../../../../worker/src/lib/database-row-transfer-group';
 import { databaseRowTransferStatusFilter } from '../../../../worker/src/lib/database-row-transfer-status';
 import { databaseRowTransferTitleFilter } from '../../../../worker/src/lib/database-row-transfer-title';
+import { filterConditions } from '../../../../worker/src/lib/database-filters';
 import {
   databaseGroupLabel,
   databaseGroupMultiMode,
@@ -106,6 +107,7 @@ interface Props {
   canMoveRow?: (row: DbRow) => boolean;
   onRevealPasteRows?: (ids: string[], appended: number) => void;
   onAdd?: (cells?: Record<string, DbValue>, parentRowId?: string) => Promise<DbRow | undefined>;
+  onEditTableSettings?: (tab: 'filters' | 'group.settings', anchor: HTMLElement) => void;
   onProperty?: (property: DbProperty) => void;
   onAddProperty?: (anchor: HTMLElement) => void;
   onAggregate?: (property: DbProperty, operation: DbViewAggregation | '') => void;
@@ -305,6 +307,7 @@ export function TableGrid({
   canMoveRow,
   onRevealPasteRows,
   onAdd,
+  onEditTableSettings,
   onProperty,
   onAddProperty,
   onAggregate,
@@ -399,6 +402,9 @@ export function TableGrid({
     : [];
   const grouped = !!groupProperty;
   const sorted = !!confirmReorderSorts || view.sorts.length > 0;
+  const emptyGroups = grouped && !sortedGroups.length;
+  const filteredEmpty = !grouped && !quickSearchActive && !selectableRows.length &&
+    filterConditions(view.filters).some(isCompleteDatabaseFilter);
   const transferView = sidebarDocumentTarget?.rowTransferView;
   const hasTransferFilters = !!(view.filters.length || transferView?.saved.filters.length);
   const savedFilterView = transferView && !transferView.hasLocalChanges &&
@@ -1677,12 +1683,42 @@ export function TableGrid({
       <td className="qdb-table-spacer" />
     </tr>;
   };
+  const blankTable = !grouped && !filteredEmpty && !quickSearchActive && !placements.length;
   const renderAddRow = (initialCells?: Record<string, DbValue>, groupKey?: string, parent?: RowPlacement) => {
+    if (filteredEmpty || emptyGroups) {
+      return (
+        <tr className="qdb-new-row" {...tableEdgeDropProps(undefined, 'after')}>
+          <td colSpan={columnCount}>
+            <div className="qdb-table-empty" style={{ width: scrollWidth || undefined }}>
+              {!onEditTableSettings && (readOnly || !onAdd) && (
+                <span>{t(emptyGroups ? 'dbx.group.noneVisible' : 'dbx.filteredEmpty')}</span>
+              )}
+              {(onEditTableSettings || (!readOnly && onAdd)) && <div className="qdb-table-empty-actions">
+                {onEditTableSettings && (
+                  <button type="button" className="qdb-edit-table-settings"
+                    onClick={(event) => onEditTableSettings(emptyGroups ? 'group.settings' : 'filters', event.currentTarget)}>
+                    {emptyGroups ? <LayoutList size={14} aria-hidden="true" /> : <ListFilter size={14} aria-hidden="true" />}
+                    {t(emptyGroups ? 'dbx.editGroups' : 'dbx.editFilters')}
+                  </button>
+                )}
+                {!readOnly && onAdd && (
+                  <button type="button" className="qdb-add-row" disabled={adding}
+                    onClick={() => void add(filteredEmpty ? seedNewFilteredRowTitle(data, view) : undefined)}>
+                    <Plus size={15} aria-hidden="true" />
+                    {t('dbx.tableNewPage')}
+                  </button>
+                )}
+              </div>}
+            </div>
+          </td>
+        </tr>
+      );
+    }
     if (readOnly || !onAdd) return null;
     const depth = parent ? outline?.entries.get(parent.row.id)?.depth ?? 0 : undefined;
     return (
       <tr key={parent ? `add-child:${parent.key}` : undefined}
-        className={`qdb-new-row${parent ? ' qdb-new-subitem-row' : ''}`}
+        className={`qdb-new-row${blankTable ? ' qdb-blank-table' : ''}${parent ? ' qdb-new-subitem-row' : ''}`}
         data-add-subitem-for={parent?.row.id}
         data-subitem-drop={parent && rowDrop?.kind === 'sub-item' && rowDrop.key === parent.key || undefined}
         {...(parent ? {
@@ -1715,7 +1751,7 @@ export function TableGrid({
             onClick={() => void add(initialCells, groupKey, parent?.row.id)}
           >
             <Plus size={15} />
-            {t(parent ? 'dbx.subItems.add' : 'dbx.newRow')}
+            {t(parent ? 'dbx.subItems.add' : 'dbx.tableNewPage')}
           </button>
         </td>
       </tr>
@@ -1776,7 +1812,7 @@ export function TableGrid({
     ? placements.length +
       sortedGroups.length +
       visibleGroupCount * (1 + Number(!!onAdd && !readOnly) + Number(hasSummary))
-    : placements.length + 1 + Number(!!onAdd && !readOnly) + Number(grouped || hasSummary)) + subItemAddCount;
+    : placements.length + Number(!emptyGroups) + Number(emptyGroups || filteredEmpty || (!!onAdd && !readOnly)) + Number(!grouped && hasSummary)) + subItemAddCount;
   return (
     <>
     {sortedDrop?.scope === reorderScope && onReorderRow && !readOnly &&
@@ -1842,7 +1878,7 @@ export function TableGrid({
           {hasPropertyActions && <col style={{ width: 40 }} />}
           <col />
         </colgroup>
-        {(!grouped || !sortedGroups.length) && <thead>{renderHeader()}</thead>}
+        {!grouped && <thead>{renderHeader()}</thead>}
         {groupProperty && sortedGroups.length ? (
           sortedGroups.map((group) => {
             const identity = groupIdentity(group.key);
@@ -1913,11 +1949,6 @@ export function TableGrid({
           })
         ) : (
           <tbody>
-            {grouped && (
-              <tr>
-                <td colSpan={columnCount} className="qdb-empty">{t('dbx.group.noneVisible')}</td>
-              </tr>
-            )}
             {renderPlacements(placements)}
             {renderAddRow()}
           </tbody>

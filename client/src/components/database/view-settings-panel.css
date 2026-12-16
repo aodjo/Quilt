@@ -127,3 +127,20 @@ button.qdb-view-panel-row { cursor: pointer; }
 .qdb-view-settings-panel .qdb-layout-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .qdb-view-settings-panel .qdb-rule { align-items: flex-start; }
 .qdb-view-settings-panel .qdb-rule > select { max-width: 100%; }
+
+.qdb-settings.qdb-view-settings-panel[data-direct-groups] {
+  width: min(290px, calc(100vw - 24px));
+  border: 0;
+  box-shadow: 0 0 0 1px var(--border-color), 0 6px 24px var(--shadow-color);
+}
+.qdb-settings[data-direct-groups] > header {
+  padding: 15px 16px 10px;
+  border: 0;
+}
+.qdb-settings[data-direct-groups] > header button:last-child {
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--bg-hover);
+}
