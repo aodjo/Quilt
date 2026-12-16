@@ -111,10 +111,14 @@ export function exportHtmlBlocks(blocks: readonly Block[], linkedViews: Readonly
     let value: string;
     switch (block.type) {
       case 'heading': {
-        const level = block.props.level === 3 ? 'h4' : block.props.level === 2 ? 'h3' : 'h2';
+        const level = block.props.level === 4 ? 'h5' : block.props.level === 3 ? 'h4' : block.props.level === 2 ? 'h3' : 'h2';
         value = `<${level}${id}>${text}</${level}>`;
         break;
       }
+      case 'toggle':
+        remember(block, id);
+        rendered.push(`<details${id} open><summary>${text}</summary>${children}</details>`);
+        continue;
       case 'quote': remember(block, id); rendered.push(`<blockquote${id}><p>${text}</p>${children}</blockquote>`); continue;
       case 'codeBlock': value = `<pre${id}><code>${raw()}</code></pre>`; break;
       case 'mathBlock': value = `<pre${id}><code>${block.props.latex ? escaped(block.props.latex) : raw()}</code></pre>`; break;

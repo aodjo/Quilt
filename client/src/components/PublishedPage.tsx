@@ -6,6 +6,7 @@ import { parseDatabaseSnapshot, scopePublishedDatabaseView } from '../lib/databa
 import { rowOpenMode } from '../lib/databaseView';
 import type { Block, InlineContent } from '../lib/editor/types';
 import type { HistoryBlockChange } from '../lib/editor/documentHistoryDiff';
+import { listMarker } from '../lib/editor/blockTree';
 import { InlineContentRenderer } from '../lib/editor/InlineContent';
 import { ReadOnlyTextCommentSelection } from '../lib/editor/ReadOnlyTextCommentSelection';
 import { useI18n } from '../i18n';
@@ -50,7 +51,8 @@ function readPublishedBlocks(content: string): Block[] | undefined {
 }
 type HistoryDisplay = { changes: ReadonlyMap<string, HistoryBlockChange>; activeBlock?: string };
 
-function PublishedBlock({ block, ordinal, liveLinkedViews, history }: {
+function PublishedBlock({ block, ordinal, liveLinkedViews, history, listDepth }: {
+  listDepth: number;
   block: Block;
   ordinal: number;
   liveLinkedViews: boolean;
@@ -65,6 +67,11 @@ function PublishedBlock({ block, ordinal, liveLinkedViews, history }: {
     if (kind === 'removed') return <del key={index} data-history-inline="removed">{rendered}</del>;
     return <InlineContentRenderer key={index} content={safeContent(pieces)} />;
   }) : <InlineContentRenderer content={safeContent(block.content)} />;
+  const children = block.children.length > 0 && (
+    <div className="published-children">
+      {renderBlocks(block.children, liveLinkedViews, history, listDepth + Number(block.type.endsWith('ListItem')))}
+    </div>
+  );
   let view;
   switch (block.type) {
     case 'heading':
@@ -79,10 +86,16 @@ function PublishedBlock({ block, ordinal, liveLinkedViews, history }: {
           <h4 data-row-comment-text-surface="">{content}</h4>
         );
       break;
+    case 'toggle':
+      view = <details className="published-toggle" open>
+        <summary data-row-comment-text-surface="">{content}</summary>
+        {children}
+      </details>;
+      break;
     case 'bulletListItem':
       view = (
         <div className="published-list-item">
-          <span>•</span>
+          <span>{listMarker(0, listDepth)}</span>
           <div data-row-comment-text-surface="">{content}</div>
         </div>
       );
@@ -90,7 +103,7 @@ function PublishedBlock({ block, ordinal, liveLinkedViews, history }: {
     case 'numberedListItem':
       view = (
         <div className="published-list-item">
-          <span>{ordinal}.</span>
+          <span>{listMarker(ordinal, listDepth)}</span>
           <div data-row-comment-text-surface="">{content}</div>
         </div>
       );
@@ -172,19 +185,17 @@ function PublishedBlock({ block, ordinal, liveLinkedViews, history }: {
       )}
       {view}
       <RowBlockComments blockId={block.id} />
-      {block.children.length > 0 && (
-        <div className="published-children">{renderBlocks(block.children, liveLinkedViews, history)}</div>
-      )}
+      {block.type !== 'toggle' && children}
     </section>
   );
 }
-function renderBlocks(blocks: Block[], liveLinkedViews = false, history?: HistoryDisplay) {
+function renderBlocks(blocks: Block[], liveLinkedViews = false, history?: HistoryDisplay, listDepth = 0) {
   let ordinal = 0;
   return blocks.map((block) => {
     const change = history?.changes.get(block.id);
     if (change?.kind !== 'removed') ordinal = block.type === 'numberedListItem' ? ordinal + 1 : 0;
     const blockOrdinal = change?.kind === 'removed' ? change.ordinal ?? 1 : ordinal;
-    return <PublishedBlock key={block.id} block={block} ordinal={blockOrdinal} liveLinkedViews={liveLinkedViews} history={history} />;
+    return <PublishedBlock key={block.id} block={block} ordinal={blockOrdinal} listDepth={listDepth} liveLinkedViews={liveLinkedViews} history={history} />;
   });
 }
 function readOnlyBlockStore(blocks: Block[], collaboration?: CollaborationClient | null) {
