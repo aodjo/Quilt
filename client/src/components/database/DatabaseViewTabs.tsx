@@ -382,7 +382,7 @@ export function DatabaseViewTabs<T extends TabView>({
                   setDropAt(undefined);
                 }}
               >
-                {display !== 'text' && <Icon size={15} aria-hidden="true" />}
+                {display !== 'text' && <Icon size={18} strokeWidth={1.6} aria-hidden="true" />}
                 {display !== 'icon' && <span>{name}</span>}
               </button>
               {selected && (

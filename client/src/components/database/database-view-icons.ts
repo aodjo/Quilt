@@ -1,10 +1,10 @@
 import {
   CalendarDays, ChartColumnIncreasing, ChartGantt, ClipboardList, Columns3, LayoutDashboard, LayoutGrid, List,
-  Map as MapIcon, Newspaper, Table2,
+  Map as MapIcon, Newspaper, Table,
 } from 'lucide-react';
 
 export const databaseViewIcons = {
-  table: Table2,
+  table: Table,
   board: Columns3,
   gallery: LayoutGrid,
   list: List,

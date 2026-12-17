@@ -14,20 +14,26 @@
 .qdb-view-tab-item {
   position: relative;
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  height: 40px;
   flex: none;
-  border-bottom: 2px solid transparent;
 }
 
-.qdb-view-tab-item[data-active='true'] {
-  border-bottom-color: var(--text-primary);
+.qdb-view-navigation .qdb-view-tabs .qdb-view-tab[aria-selected='true'] {
+  background: var(--qdb-pill, var(--bg-hover));
+  color: var(--qdb-ink, var(--text-primary));
 }
 
 .qdb-view-navigation .qdb-view-tabs .qdb-view-tab,
 .qdb-view-navigation .qdb-view-tabs .qdb-view-actions-trigger {
-  min-height: 38px;
+  min-height: 32px;
+  height: 32px;
   border: 0;
-  border-radius: 5px 5px 0 0;
+  border-radius: 20px;
+  font-size: 14px;
+  font-weight: 500;
+  padding-inline: 12px;
+  gap: 8px;
 }
 
 .qdb-view-navigation .qdb-view-tabs .qdb-view-tab {
@@ -46,8 +52,18 @@
 }
 
 .qdb-view-navigation .qdb-view-tabs .qdb-view-actions-trigger {
-  padding-inline: 4px;
+  position: absolute;
+  inset-inline-start: 6px;
+  width: 22px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  opacity: 0;
   color: var(--text-secondary);
+}
+.qdb-view-navigation .qdb-view-tabs .qdb-view-actions-trigger:focus-visible {
+  background: var(--bg-primary);
+  opacity: 1;
 }
 
 .qdb-view-navigation .qdb-view-tabs button:focus-visible,
