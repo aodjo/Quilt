@@ -692,6 +692,43 @@ try {
   await press('Enter');
   await page.waitForURL(`${origin}/${subId}`);
   console.log('Verified page conversion, hierarchy, navigation, /page and saved child references.');
+  // Another editor changes the source while the child exists but its response is in flight.
+  const racing = await makePage('하위 페이지 생성 중 동시 편집');
+  await page.goto(`${origin}/${racing.id}`);
+  await editable.first().click();
+  await type('Initial');
+  await page.locator('.document-presence[data-state="saved"]').waitFor();
+  await peer.goto(page.url());
+  const peerText = peer.locator('.quilt-editable').filter({ hasText: 'Initial' });
+  await peerText.waitFor();
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let committed!: () => void;
+  const created = new Promise<void>(resolve => { committed = resolve; });
+  await page.route(`${origin}/api/pages`, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    committed();
+    await hold;
+    await route.fulfill({ response });
+  });
+  await editable.first().press('End');
+  await press('ControlOrMeta+Alt+Digit9');
+  try {
+    await body.getByRole('status').filter({ hasText: '하위 페이지 만드는 중' }).waitFor();
+    await Promise.race([created, page.waitForTimeout(5000).then(() => { throw new Error('No create response'); })]);
+    await peerText.press('End');
+    await peer.keyboard.type(' revised');
+    await editable.filter({ hasText: 'Initial revised' }).waitFor();
+  } finally {
+    release();
+  }
+  await body.getByRole('alert').filter({ hasText: '원문을 유지' }).waitFor();
+  assert.equal(await pageLinks.count(), 0);
+  await page.locator('.document-presence[data-state="saved"]').waitFor();
+  await page.reload();
+  await at(0, 'paragraph', 'Initial revised');
+  console.log('Verified a delayed child creation response never overwrites a concurrent edit.');
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified block shortcuts, heading levels, task state, selection replacement, join, paste, IME guard, peer and reload.');
 } finally {
