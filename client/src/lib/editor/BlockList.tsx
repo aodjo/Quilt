@@ -17,10 +17,10 @@ import { useEditorContext, type CrossBlockSelection } from './EditorContext';
 import { BlockComponent } from './Block';
 import { createBlock, flattenBlocks } from './utils';
 import { flushSync } from 'react-dom';
-import { focusBlock, focusBlockNow, getCursorOffset } from './selection';
+import { focusBlock, focusBlockNow, getCursorOffset, textPoint } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { Block, InlineContent } from './types';
-import { blockKeys, convertBlock } from './blockCommands';
+import { blockKeys, convertBlock, styleShortcut } from './blockCommands';
 import { duplicateTree, keyboardMove } from './blockTree';
 
 /**
@@ -664,7 +664,25 @@ export function BlockList() {
           e.preventDefault();
           restoreEditables(listRef.current);
           selectBlocks(state.blocks);
+          return;
         }
+        const style = styleShortcut(e.code, e.shiftKey);
+        if (!style) return;
+        e.preventDefault();
+        const from = outline.blocks.findIndex(block => block.id === startBlockId);
+        const to = outline.blocks.findIndex(block => block.id === endBlockId);
+        const first = listRef.current.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(startBlockId)}"] .quilt-editable`);
+        const last = listRef.current.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(endBlockId)}"] .quilt-editable`);
+        if (!first || !last || from < 0 || to < from) return;
+        const start = getCharOffset(first, range.startContainer, range.startOffset);
+        const end = getCharOffset(last, range.endContainer, range.endOffset);
+        const reversed = last.contains(sel.anchorNode);
+        const ids = outline.blocks.slice(from, to + 1).map(block => block.id);
+        flushSync(() => dispatch({ type: 'STYLE_RANGE', ids, style, start, end }));
+        const a = textPoint(first, start);
+        const b = textPoint(last, end);
+        if (reversed) sel.setBaseAndExtent(b.node, b.offset, a.node, a.offset);
+        else sel.setBaseAndExtent(a.node, a.offset, b.node, b.offset);
         return;
       }
       if (key === 'Escape' || key.startsWith('Arrow')) {
@@ -795,6 +813,12 @@ export function BlockList() {
           return convertBlock(block, conversion);
         });
       }
+      return;
+    }
+    const style = mod && styleShortcut(e.code, e.shiftKey);
+    if (style) {
+      e.preventDefault();
+      dispatch({ type: 'STYLE_RANGE', ids: [...selectedBlockIds], style });
       return;
     }
     if (mod && !e.shiftKey && e.key === 'Enter') {

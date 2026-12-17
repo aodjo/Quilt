@@ -23,6 +23,7 @@ import type {
   CustomBlockRenderer,
   MentionPageItem,
 } from './types';
+import { toggleRangeStyle, type InlineStyle } from './blockCommands';
 import { deepClone, flattenBlocks } from './utils';
 import { detachBlocks, documentOutline, duplicateTree, editSiblings, moveBlocks, replaceVisibleRange, type MovePosition } from './blockTree';
 import type { CollaborationClient } from './collaboration';
@@ -48,6 +49,7 @@ interface EditorState {
  * Supports block CRUD operations, movement, and type transformations.
  */
 type EditorAction =
+  | { type: 'STYLE_RANGE'; ids: string[]; style: InlineStyle; start?: number; end?: number }
   | { type: 'SET_BLOCKS'; blocks: Block[] }
   | { type: 'REPLACE_VISIBLE_RANGE'; ids: string[]; blocks: Block[] }
   | { type: 'REPLACE_BLOCK_RANGE'; ids: string[]; blocks: Block[] }
@@ -65,6 +67,10 @@ type EditorAction =
 
 function editorReducer(state: EditorState, action: EditorAction): EditorState {
   const roots = state.blocks;
+  if (action.type === 'STYLE_RANGE') {
+    const blocks = toggleRangeStyle(roots, action.ids, action.style, action.start, action.end);
+    return blocks === roots ? state : { blocks };
+  }
   if (action.type === 'SET_BLOCKS') return { blocks: action.blocks };
   if (action.type === 'REPLACE_VISIBLE_RANGE')
     return { blocks: replaceVisibleRange(roots, action.ids, action.blocks) };
