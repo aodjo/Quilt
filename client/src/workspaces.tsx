@@ -191,12 +191,15 @@ export function ManageWorkspace({
   const content = (
       <div className="workspace-settings">
         {!section && <div className="workspace-settings-header">
-          <h1>{t('workspace.manage')}</h1>
+          <div>
+            <h1>{t(focusInvite ? 'workspace.invite' : 'workspace.manage')}</h1>
+            {focusInvite && <small>{workspace.name}</small>}
+          </div>
           <button onClick={onClose}>{t('common.cancel')}</button>
         </div>}
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
-        {section !== 'people' && <form
+        {!focusInvite && section !== 'people' && <form
           className="workspace-form"
           onSubmit={(e) => {
             e.preventDefault();
@@ -220,13 +223,38 @@ export function ManageWorkspace({
           )}
         </form>}
         {section !== 'general' && <>
-        <div className="workspace-directory-tools">
+        {!focusInvite && (<div className="workspace-directory-tools">
           <strong>{t('workspace.members')} {members.length}</strong>
           <input type="search" value={query} onChange={e => setQuery(e.target.value)}
             aria-label={t('workspace.findMember')} placeholder={t('workspace.findMember')} />
           {section && workspace.role === 'owner' && <button type="button" aria-expanded={inviting}
             onClick={() => setInviting(value => !value)}>{inviting ? t('common.cancel') : t('workspace.addMember')}</button>}
-        </div>
+        </div>)}
+            {workspace.role === 'owner' && inviting && <form
+              className="workspace-invite-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void run(async () => {
+                  await api.inviteToWorkspace(workspace.id, email);
+                  setEmail('');
+                  setNotice(t('workspace.invited'));
+                });
+              }}
+            >
+              <label>
+                {t('workspace.inviteEmail')}
+                <input
+                  ref={inviteRef}
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  disabled={busy}
+                />
+              </label>
+              <button disabled={busy || !email.trim()}>{t('workspace.invite')}</button>
+            </form>}
+        {!focusInvite && <>
         {search && visible.length === 0 && <p>{t('workspace.noMember')}</p>}
         <ul className="workspace-members">
           {visible.map((member) => (
@@ -255,32 +283,9 @@ export function ManageWorkspace({
             </li>
           ))}
         </ul>
+        </>}
         {workspace.role === 'owner' && (
           <>
-            {inviting && <form
-              className="workspace-invite-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void run(async () => {
-                  await api.inviteToWorkspace(workspace.id, email);
-                  setEmail('');
-                  setNotice(t('workspace.invited'));
-                });
-              }}
-            >
-              <label>
-                {t('workspace.inviteEmail')}
-                <input
-                  ref={inviteRef}
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  disabled={busy}
-                />
-              </label>
-              <button disabled={busy || !email.trim()}>{t('workspace.invite')}</button>
-            </form>}
             {invitations.length > 0 && (
               <>
                 <h2>{t('workspace.pending')}</h2>

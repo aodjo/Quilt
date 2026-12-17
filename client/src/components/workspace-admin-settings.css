@@ -697,7 +697,13 @@
 .workspace-members li > div > span { font-size: 12px; }
 .workspace-settings .workspace-members button { padding: 4px 8px; background: transparent; }
 .workspace-settings .workspace-members button:hover { background: var(--bg-hover); }
-.workspace-settings .workspace-invite-form { align-items: end; }
+.workspace-settings .workspace-invite-form { align-items: end; margin: 16px 0; }
+.workspace-settings .workspace-settings-header h1 { margin: 0; }
+.workspace-settings .workspace-settings-header small { color: var(--text-secondary); }
+.workspace-settings .workspace-members li > div + span { flex: 0 0 auto; }
+.workspace-members li > span { overflow-wrap: anywhere; }
+.workspace-settings .workspace-members button { flex: none; }
+.modal-box:has(> .workspace-settings) { min-width: 0; }
 .workspace-invite-form label,.workspace-settings .workspace-form label { min-width: 0; }
 .workspace-settings .workspace-invite-form button { min-height: 38px; }
 @media (max-width: 760px) {

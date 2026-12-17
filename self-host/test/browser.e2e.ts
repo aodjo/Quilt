@@ -3401,6 +3401,8 @@ try {
     .getByRole('button', { name: '멤버 초대', exact: true })
     .click();
   const management = a.locator('.workspace-settings');
+  await management.locator('.workspace-invite-form input:focus').waitFor();
+  assert.equal(await management.locator('.workspace-form, .workspace-directory-tools').count(), 0);
   await management
     .getByRole('textbox', { name: '초대할 이메일', exact: true })
     .fill('member@example.test');
