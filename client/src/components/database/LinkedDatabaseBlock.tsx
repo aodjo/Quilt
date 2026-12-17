@@ -282,7 +282,7 @@ export function LinkedDatabaseBlock({
   if (display === 'page') {
     return (
       <section ref={element} data-database-page-link="" id={`linked-${linkId}`} contentEditable={false}>
-        <Link className="quilt-database-page-link" to={linkedDatabaseViewPath(loadedSourceId, linkId)}>
+        <Link className="quilt-database-page-link" to={result.openSourcePage ? sourcePath : linkedDatabaseViewPath(loadedSourceId, linkId)}>
           <Table2 size={16} aria-hidden="true" />
           {data.title || t('sidebar.untitledDatabase')}
         </Link>

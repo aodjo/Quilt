@@ -9107,25 +9107,34 @@ try {
 
   const { database: newFullPage } = await insertSlashDatabase('full-anchor', 'page', '데이터베이스 - 전체 페이지');
   const fullDatabaseDisplayPath = `/${newFullPage.sourceId}?linkedView=${encodeURIComponent(newFullPage.linkId)}`;
-  await slashAuthor.waitForURL(`${origin}${fullDatabaseDisplayPath}`);
-  await slashAuthor.locator('.qdb-page .qdb-table').waitFor();
+  const sourcePath = `/${newFullPage.sourceId}`;
+  const assertFullDatabase = async () => {
+    await slashAuthor.waitForURL(`${origin}${sourcePath}`);
+    const database = slashAuthor.locator('.qdb-page[data-database-history-surface]');
+    await database.locator(':scope > .qdb-table-scroll .qdb-table').waitFor();
+    await database.locator('.qdb-view-tab[aria-selected="true"]').waitFor();
+    assert.equal(await database.locator('.quilt-linked-database').count(), 0);
+    assert.equal(await database.locator('.qdb-page-heading .page-title').count(), 1);
+  };
+  await assertFullDatabase();
   assert.equal(await slashAuthor.locator('.document-page').count(), 0);
   const parentContent = await readSlashParent();
   assertSlashPlacement(parentContent, newInline, 'inline');
   assertSlashPlacement(parentContent, newFullPage, 'page');
-  const fullPageReference = (current = slashAuthor) =>
+  const fullPageReference = (current = slashAuthor, path = fullDatabaseDisplayPath) =>
     current.locator(`[data-block-id="${newFullPage.blockId}"]`).locator(
-      `a[data-database-page-link][href="${fullDatabaseDisplayPath}"], [data-database-page-link] a[href="${fullDatabaseDisplayPath}"]`,
+      `a[data-database-page-link][href="${path}"], [data-database-page-link] a[href="${path}"]`,
     );
-  await fullPageReference(slashPeer).waitFor();
+  await fullPageReference(slashPeer, sourcePath).waitFor();
   await slashAuthor.goto(`${origin}${slashParentPath}`);
-  await fullPageReference().waitFor();
+  await fullPageReference(slashAuthor, sourcePath).waitFor();
   assert.equal(await slashAuthor.locator(`[data-block-id="${newFullPage.blockId}"] .qdb-table`).count(), 0);
   await inlineTitleCell.getByText(inlineSavedText, { exact: true }).waitFor();
   await screenshot('slash-full-page-database-link', slashAuthor);
-  await fullPageReference().click();
-  await slashAuthor.waitForURL(`${origin}${fullDatabaseDisplayPath}`);
-  await slashAuthor.locator('.qdb-page .qdb-table').waitFor();
+  await fullPageReference(slashAuthor, sourcePath).click();
+  await assertFullDatabase();
+  await slashAuthor.reload();
+  await assertFullDatabase();
   console.log('Verified: slash database commands create in-place inline tables and open a real linked child, preserving neighboring text and live parent peers');
 
   stage = 'block handle changes the display of an existing database without moving or recreating it';

@@ -2268,6 +2268,10 @@ async function reorderLinkedViewRows(c: Context<AppEnv>) {
 databaseRouter.post('/linked/:linkId/row-group-move', reorderLinkedViewRows);
 databaseRouter.post('/linked/:linkId/row-move', reorderLinkedViewRows);
 
+// A slash-created child has a companion view for switching to inline display.
+// Only a pristine companion should defer to the database's own current view.
+const initialTableViews = (['ko', 'en'] as const).map(locale => initialDatabaseData('', 'table', locale).views[0]!);
+
 databaseRouter.get('/linked/:linkId', async (c) => {
   try {
     const { source, link, canConfigure, container } = await openLinkedView(c, c.req.param('linkId'), c.req.query('hostPageId'));
@@ -2281,6 +2285,9 @@ databaseRouter.get('/linked/:linkId', async (c) => {
       sourceId: source.id,
       ...(link.previous_source_id && { previousSourceId: link.previous_source_id }),
       ...(native && { sourceViewId: native.id }),
+      ...(link.host_kind === 'document' && source.parentId === link.page_id &&
+        source.id === c.req.param('linkId') && initialTableViews.some(initial =>
+          link.view_json === JSON.stringify({ ...initial, id: source.id })) && { openSourcePage: true }),
       data: await decorate(c, source, { ...data, ...(editsSourceView && { rows: [] }), views: [view], defaultViewId: view.id },
         canConfigure && !editsSourceView, data),
       viewRevision: await requestFingerprint(link.view_json),

@@ -34,6 +34,7 @@ export interface LinkedDatabaseViewData {
   viewRevision: string;
   canConfigure: boolean;
   container?: boolean;
+  openSourcePage?: boolean;
 }
 
 export interface DatabaseSourceView {

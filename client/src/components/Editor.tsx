@@ -17,7 +17,6 @@ import { QuiltEditor, parseContent, serializeBlocks, isParseError } from '../lib
 import type { Block } from '../lib/editor';
 import { DASHBOARD_NAME_LIMIT, type DatabaseBlockMode } from '../../../worker/src/lib/database-block';
 import { ApiError, createDatabaseBlock, createPage, restoreLibraryTrash, trashLibraryPages, type Page } from '../lib/api';
-import { linkedDatabaseViewPath } from '../lib/databaseView';
 import { focusBlock } from '../lib/editor/selection';
 import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
@@ -277,7 +276,7 @@ export function Editor({ pageId, preview }: Props) {
       void refreshPages().catch(() => {});
       if (!mounted.current) return;
       if (mode === 'page') {
-        navigate(linkedDatabaseViewPath(result.sourceId, result.linkId));
+        navigate(`/${encodeURIComponent(result.sourceId)}`);
       } else if (collaboration.mode === 'legacy') {
         if (await reloadWhenClean()) {
           currentBlocksRef.current = [];
