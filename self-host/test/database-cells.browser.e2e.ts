@@ -257,18 +257,24 @@ try {
     const page = element.getBoundingClientRect();
     const heading = element.querySelector('.qdb-page-heading')!.getBoundingClientRect();
     const table = element.querySelector('.qdb-table-scroll')!.getBoundingClientRect();
+    const first = element.querySelector('.qdb-property-row th[scope="col"]')!.getBoundingClientRect();
     return {
       width: element.clientWidth,
       available: element.closest('main')!.clientWidth,
-      leftGutter: table.left - page.left,
+      leftGutter: first.left - page.left,
       rightGutter: page.right - table.right,
-      headingOffset: heading.left - table.left,
+      headingOffset: heading.left - first.left,
     };
   });
   assert.equal(pageBounds.width, pageBounds.available, 'Database must fill the main pane');
-  assert.equal(pageBounds.leftGutter, 104, 'Wide tables must keep the desktop page inset');
+  assert.equal(pageBounds.leftGutter, 96, 'Wide tables must keep the desktop page inset');
   assert.equal(pageBounds.rightGutter, pageBounds.leftGutter);
   assert.equal(pageBounds.headingOffset, 0, 'Heading and table must share the same left edge');
+  assert.equal(await current.locator('.qdb-page-heading .page-title').evaluate(el => getComputedStyle(el).fontSize), '32px');
+  assert.equal((await current.locator('.qdb-view-tab[aria-selected=true]').boundingBox())!.height, 32);
+  assert.equal((await current.locator('.qdb-property-row').boundingBox())!.height, 36);
+  assert.equal((await current.locator('.qdb-table tr[data-row-id="single"]').boundingBox())!.height, 37);
+  assert.equal(await current.locator('.qdb-add-property').textContent(), t('dbx.addProperty'));
   const geometry = await current
     .locator('.qdb-table tbody tr[data-row-id="single"]')
     .evaluate((element) => ({
@@ -338,13 +344,23 @@ try {
       .locator('.qdb-table-scroll')
       .evaluate((element) => element.getBoundingClientRect().right);
     assert.ok(
-      Math.abs(contentRight - add.right) <= 1,
+      Math.abs(contentRight - add.right - 8) <= 1,
       `Table/add right edges differ: ${contentRight}/${add.right}`,
     );
-    assert.deepEqual({ ...share, right: 0 }, { ...add, right: 0 });
+    assert.equal(add.height, share.height);
+    assert.equal(add.font, share.font);
+    assert.equal(add.radius, share.radius);
+    assert.equal(add.color, 'rgb(39, 131, 222)');
+    assert.equal(add.padding, current.viewportSize()!.width <= 440 ? '6px' : '8px');
   };
   await alignedButtons();
   await screenshot('one-column-light');
+  const desktopSize = current.viewportSize()!;
+  await current.setViewportSize({ width: 390, height: 844 });
+  await current.locator('.qdb-add-property span').waitFor({ state: 'detached' });
+  assert.equal(await current.locator('.qdb-add-property').getAttribute('aria-label'), t('dbx.addProperty'));
+  await current.setViewportSize(desktopSize);
+  await current.locator('.qdb-add-property span').waitFor();
 
   stage = 'compact database toolbar and on-demand search';
   const toolsBar = current.locator('.qdb-page .qdb-tools');

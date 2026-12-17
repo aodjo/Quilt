@@ -1102,7 +1102,7 @@ try {
   await page.goto(emptyHostUrl);
   const emptyAddButton = inlineTable(emptyReceiverLink).locator('tr.qdb-new-row button.qdb-add-row');
   await emptyAddButton.waitFor();
-  assert.equal(await emptyAddButton.evaluate((button) => button.getBoundingClientRect().height), 111);
+  assert.equal(await emptyAddButton.evaluate((button) => button.getBoundingClientRect().height), 5 * 37);
   assert.deepEqual((await readDb(emptyTarget)).rows, []);
   assert.deepEqual(await uidRows(emptyReceiverLink), []);
   const transferCount = transfers.length;

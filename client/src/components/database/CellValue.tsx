@@ -2,7 +2,7 @@ import { PageIconMark } from '../PageIconMark';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronLeft, Copy, FileText, LoaderCircle, MapPin, Minus, Palette, Paperclip, Plus, Search, Settings2, X } from 'lucide-react';
+import { Check, ChevronLeft, Copy, File, LoaderCircle, MapPin, Minus, Palette, Paperclip, Plus, Search, Settings2, X } from 'lucide-react';
 import { DATABASE_OPTION_COLORS } from '../../../../worker/src/lib/database-types';
 import type {
   DbOption,
@@ -1378,7 +1378,7 @@ export function CellEditor(props: CellEditorProps) {
   const pageIcon =
     props.pageIcon === undefined ? null : (
       <span className="qdb-cell-page-icon" aria-hidden="true">
-        {props.pageIcon ? <PageIconMark icon={props.pageIcon} /> : <FileText size={15} />}
+        {props.pageIcon ? <PageIconMark icon={props.pageIcon} /> : <File size={18} strokeWidth={1.6} />}
       </span>
     );
   const subItemCount = props.subItemCount ? (

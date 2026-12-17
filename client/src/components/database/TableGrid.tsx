@@ -915,7 +915,8 @@ export function TableGrid({
   }, [activeInteraction]);
   const columnWidth = (property: DbProperty) => widths[property.id] ?? widthFor(view, property);
   const hasRowActions = !readOnly || !!rowDiscussions?.canComment;
-  const rowHandleWidth = hasRowActions ? 24 : 0;
+  const outsideSelectors = hasRowActions && selection.enabled && scrollWidth >= 700 && !grouped;
+  const rowHandleWidth = hasRowActions ? outsideSelectors ? 46 : 24 : 0;
   const hasPropertyActions = !readOnly && !!onAddProperty;
   const frozenIndex = properties.findIndex((property) => property.id === view.frozenThrough);
   const offsets = [0];
@@ -1362,6 +1363,8 @@ export function TableGrid({
               onClick={(event) => onAddProperty(event.currentTarget)}
             >
               <Plus size={16} />
+              {properties.length === 1 && scrollWidth - rowHandleWidth - offsets[1] >= 104 &&
+                <span>{t('dbx.addProperty')}</span>}
             </button>
           )}
         </th>
@@ -1743,6 +1746,9 @@ export function TableGrid({
           },
         } : tableEdgeDropProps(groupKey, 'after'))}>
         <td colSpan={columnCount}>
+          {blankTable && <div className="qdb-empty-grid" aria-hidden="true" style={{ marginInlineStart: rowHandleWidth }}>
+            {properties.map(property => <span key={property.id} style={{ width: columnWidth(property) }} />)}
+          </div>}
           <button
             type="button"
             className="qdb-add-row"
@@ -1840,7 +1846,7 @@ export function TableGrid({
     {(clipboardError || fill.error || sidebarImport.error) && (
       <p role="alert" className="qdb-table-fill-error">{sidebarImport.error || clipboardError || fill.error?.message || t('dbx.saveFailed')}</p>
     )}
-    <div ref={scroller} className="qdb-table-scroll" onKeyDownCapture={handleTableKeys}
+    <div ref={scroller} className="qdb-table-scroll" data-outside-selectors={outsideSelectors || undefined} onKeyDownCapture={handleTableKeys}
       onCopyCapture={copyCells} onCutCapture={(event) => copyCells(event, true)} onPasteCapture={pasteCells}
       onPointerDownCapture={startCellRange} onPointerMoveCapture={moveCellRange}
       onPointerUpCapture={finishCellRange} onPointerCancelCapture={finishCellRange}
