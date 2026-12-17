@@ -3,7 +3,10 @@
   z-index: 970;
   right: max(16px, env(safe-area-inset-right));
   bottom: calc(96px + env(safe-area-inset-bottom));
-  width: min(320px, calc(100vw - 32px));
+  max-height: calc(100dvh - 120px - env(safe-area-inset-bottom));
+  overflow: auto;
+  overflow-wrap: anywhere;
+  width: min(380px, calc(100vw - 32px));
   box-sizing: border-box;
   padding: 16px;
   border: 1px solid var(--border-color);
@@ -28,3 +31,25 @@
 .quilt-update-actions button:hover { background: var(--bg-hover); }
 .quilt-update-actions button + button { background: #1673cf; color: white; border-color: transparent; }
 .quilt-update-actions button + button:hover { background: #1262b2; }
+
+.quilt-update-versions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.quilt-update-versions code {
+  border-radius: 4px;
+  padding: 2px 4px;
+  background: var(--bg-hover);
+  font-size: 12px;
+}
+.quilt-update ul {
+  list-style: disc;
+  margin: 12px 0;
+  padding-left: 18px;
+  word-break: keep-all;
+}
+.quilt-update li + li { margin-top: 5px; }

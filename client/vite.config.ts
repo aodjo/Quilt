@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import notes from './release-notes.json';
 import pkg from './package.json';
 
 export default defineConfig({
@@ -14,7 +15,7 @@ export default defineConfig({
         this.emitFile({
           type: 'asset',
           fileName: 'version.json',
-          source: JSON.stringify({ version: pkg.version, assets }),
+          source: JSON.stringify({ version: pkg.version, assets, builtAt: new Date().toISOString(), notes }),
         });
       },
     },
