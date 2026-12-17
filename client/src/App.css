@@ -424,7 +424,7 @@
   color: var(--admin-subtle);
 }
 .admin-heading svg { flex-shrink: 0; }
-.admin-dashboard-header button:hover, .admin-nav a:hover { background: var(--bg-hover); }
+.admin-dashboard-header button:hover { background: var(--bg-hover); }
 
 .admin-inline-form > button,
 .admin-inline-actions > button,
