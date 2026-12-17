@@ -725,11 +725,13 @@ try {
   await peerText.waitFor();
   let release!: () => void;
   const hold = new Promise<void>(resolve => { release = resolve; });
+  let cancelledId = '';
   let committed!: () => void;
   const created = new Promise<void>(resolve => { committed = resolve; });
   await page.route(`${origin}/api/pages`, async route => {
     if (route.request().method() !== 'POST') return route.continue();
     const response = await route.fetch();
+    cancelledId = (await response.json()).id;
     committed();
     await hold;
     await route.fulfill({ response });
@@ -747,6 +749,10 @@ try {
   }
   await body.getByRole('alert').filter({ hasText: '원문을 유지' }).waitFor();
   assert.equal(await pageLinks.count(), 0);
+  assert.ok(cancelledId);
+  assert.equal((await owner.request.get(`${origin}/api/pages/${cancelledId}`, {
+    headers: { 'X-Workspace-Id': workspace.id },
+  })).status(), 404);
   await page.locator('.document-presence[data-state="saved"]').waitFor();
   await page.reload();
   await at(0, 'paragraph', 'Initial revised');

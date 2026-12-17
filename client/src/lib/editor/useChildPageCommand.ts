@@ -45,12 +45,25 @@ export function useChildPageCommand(actions: QuiltEditorProps['childPages'], edi
       }
       const replacements: Block[] = [];
       const pages: Parameters<typeof actions.trash>[0] = [];
+      const cancelChanged = async () => {
+        const referenced = current.current?.blocks.some(block => block.content.some(
+          item => item.type === 'mention' && item.mentionType === 'page' && pages.some(p => p.id === item.id),
+        ));
+        if (pages.length && referenced === false) {
+          try {
+            await actions.trash(pages);
+            ids.forEach(id => attempts.current.delete(id));
+          } catch {
+            // Keep independently edited children available for recovery.
+            setError(t('editor.pageChanged'));
+            return;
+          }
+        }
+        setError(t(referenced ? 'editor.pageChanged' : 'editor.pageCancelled'));
+      };
       let firstPage = '';
       for (const block of roots) {
-        if (!unchanged()) {
-          setError(t('editor.pageChanged'));
-          return;
-        }
+        if (!unchanged()) return await cancelChanged();
         const title = contentToText(block.content).trim();
         // Retry a lost response using the same creation ID, even in a partial batch.
         const pending = attempts.current.get(block.id);
@@ -66,10 +79,7 @@ export function useChildPageCommand(actions: QuiltEditorProps['childPages'], edi
           content: [{ type: 'mention', mentionType: 'page', id: page.id, name: page.title || t('common.untitled') }],
         });
       }
-      if (!unchanged()) {
-        setError(t('editor.pageChanged'));
-        return;
-      }
+      if (!unchanged()) return await cancelChanged();
       let trashIds: string[] = [];
       const history = async (redo: boolean, apply: () => void) => {
         const element = editor.current;
