@@ -850,11 +850,19 @@ try {
     await blue.nth(background ? 1 : 0).click();
   };
   await chooseColor(false);
-  await editable.nth(1).press('Home');
-  await press('Shift+ArrowRight');
+  const colorStart = await caretPoint(1, 0);
+  const colorEnd = await caretPoint(1, 1);
+  await page.mouse.move(colorStart.x + 1, colorStart.y);
+  await page.mouse.down();
+  await page.mouse.move(colorEnd.x, colorEnd.y, { steps: 5 });
+  await page.mouse.up();
+  await body.locator('.quilt-format-toolbar').waitFor();
   await press('ControlOrMeta+Shift+h');
   const blueText = editable.nth(1).locator('span').filter({ hasText: /^S$/ });
   assert.equal(await blueText.evaluate(el => getComputedStyle(el).color), 'rgb(11, 110, 153)');
+  // Dismiss the floating text toolbar before using the grip on the row above.
+  await press('ArrowRight');
+  await body.locator('.quilt-format-toolbar').waitFor({ state: 'hidden' });
   await chooseColor(true);
   await editable.last().press('End');
   await press('Escape');

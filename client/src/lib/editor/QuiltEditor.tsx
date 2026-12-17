@@ -73,6 +73,8 @@ function EditorInner({ theme, childPages, linkedDatabasePageId, onCreateDatabase
   const handleMouseUp = useCallback(
     (e: React.MouseEvent) => {
       const target = e.target as Node;
+      // Menu clicks must not open a toolbar for a later keyboard selection.
+      if (target instanceof Element && target.closest('.quilt-context-menu, .quilt-drag-handle')) return;
       // Small delay to let selection settle
       requestAnimationFrame(() => {
         const sel = window.getSelection();
@@ -127,7 +129,10 @@ function EditorInner({ theme, childPages, linkedDatabasePageId, onCreateDatabase
           e.key === 'Enter' ||
           e.key === 'Tab' ||
           e.key === 'Process');
-      if (formatToolbar && isEditingKey) {
+      const collapsesSelection = !e.shiftKey && !e.isComposing && !e.altKey &&
+        (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') &&
+        !target.closest('.quilt-format-toolbar, .quilt-ai-panel');
+      if (formatToolbar && (isEditingKey || collapsesSelection)) {
         closeFormatToolbar();
       }
 
