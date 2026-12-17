@@ -206,6 +206,9 @@ try {
     [`${adminPath}/manage/trash/${originalTrashId}`, 'GET'],
     [`${adminPath}/export?status=active`, 'GET'],
   ]) assert.equal((await fetch(path, method, undefined, member)).status(), 403);
+  await memberPage.locator('[data-workspace-settings-tab="people"]').click();
+  await memberPage.locator('.workspace-members li').first().waitFor();
+  assert.equal(await memberPage.locator('.workspace-directory-tools button, .workspace-members button').count(), 0);
   await memberPage.close();
 
   const page = await tracePage(owner);
@@ -260,6 +263,20 @@ try {
 
   stage = 'active default, authorized Open and metadata-only results';
   await openSettings(page);
+  const settingSearch = page.locator('.workspace-settings-navigation input');
+  await settingSearch.fill(messages['workspace.settings.people']);
+  await settingSearch.press('Enter');
+  const people = page.locator('.workspace-members li');
+  await people.nth(2).waitFor();
+  const findMember = page.locator('.workspace-directory-tools input');
+  await findMember.fill('COLLEAGUE@');
+  assert.equal(await people.count(), 1);
+  assert.match(await people.first().innerText(), /colleague@example.test/);
+  await page.locator('.workspace-directory-tools button').click();
+  await page.locator('.workspace-invite-form input:focus').waitFor();
+  await settingSearch.clear();
+  await page.locator('[data-workspace-settings-tab="general"]').click();
+  assert.equal(await page.locator('.workspace-settings .workspace-form input').inputValue(), workspace.name);
   await contentSearch.click();
   await row(liveTeam.id).waitFor();
   assert.equal(await status.inputValue(), 'active');

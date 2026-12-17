@@ -128,18 +128,20 @@ function Invitations({
   );
 }
 
-function ManageWorkspace({
+export function ManageWorkspace({
   workspace,
   onClose,
   onChanged,
   onLeft,
   focusInvite,
+  section,
 }: {
   workspace: Workspace;
   onClose: () => void;
   onChanged: () => Promise<void>;
   onLeft: () => Promise<void>;
   focusInvite?: boolean;
+  section?: 'general' | 'people';
 }) {
   const { t } = useI18n();
   const [name, setName] = useState(workspace.name),
@@ -151,13 +153,18 @@ function ManageWorkspace({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
+  const [query, setQuery] = useState('');
+  const [inviting, setInviting] = useState(!section);
+  const search = query.trim().toLocaleLowerCase();
+  const visible = members.filter(member => [member.name, member.username, member.email]
+    .some(value => value?.toLocaleLowerCase().includes(search)));
   const inviteRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (focusInvite) {
+    if (focusInvite || (section && inviting)) {
       inviteRef.current?.scrollIntoView({ block: 'center' });
       inviteRef.current?.focus();
     }
-  }, [focusInvite]);
+  }, [focusInvite, inviting, section]);
   const load = useCallback(async () => {
     const data = await api.fetchWorkspace(workspace.id);
     setMembers(data.members);
@@ -181,16 +188,15 @@ function ManageWorkspace({
       setBusy(false);
     }
   };
-  return (
-    <Modal open onClose={onClose}>
+  const content = (
       <div className="workspace-settings">
-        <div className="workspace-settings-header">
+        {!section && <div className="workspace-settings-header">
           <h1>{t('workspace.manage')}</h1>
           <button onClick={onClose}>{t('common.cancel')}</button>
-        </div>
+        </div>}
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
-        <form
+        {section !== 'people' && <form
           className="workspace-form"
           onSubmit={(e) => {
             e.preventDefault();
@@ -212,11 +218,20 @@ function ManageWorkspace({
               {t('workspace.saveName')}
             </button>
           )}
-        </form>
-        <h2>{t('workspace.members')}</h2>
+        </form>}
+        {section !== 'general' && <>
+        <div className="workspace-directory-tools">
+          <strong>{t('workspace.members')} {members.length}</strong>
+          <input type="search" value={query} onChange={e => setQuery(e.target.value)}
+            aria-label={t('workspace.findMember')} placeholder={t('workspace.findMember')} />
+          {section && workspace.role === 'owner' && <button type="button" aria-expanded={inviting}
+            onClick={() => setInviting(value => !value)}>{inviting ? t('common.cancel') : t('workspace.addMember')}</button>}
+        </div>
+        {search && visible.length === 0 && <p>{t('workspace.noMember')}</p>}
         <ul className="workspace-members">
-          {members.map((member) => (
+          {visible.map((member) => (
             <li key={member.id}>
+              <i aria-hidden="true">{Array.from(member.name || member.username)[0]}</i>
               <div>
                 <strong>{member.name || member.username}</strong>
                 <span>{member.email || member.username}</span>
@@ -242,7 +257,7 @@ function ManageWorkspace({
         </ul>
         {workspace.role === 'owner' && (
           <>
-            <form
+            {inviting && <form
               className="workspace-invite-form"
               onSubmit={(e) => {
                 e.preventDefault();
@@ -265,7 +280,7 @@ function ManageWorkspace({
                 />
               </label>
               <button disabled={busy || !email.trim()}>{t('workspace.invite')}</button>
-            </form>
+            </form>}
             {invitations.length > 0 && (
               <>
                 <h2>{t('workspace.pending')}</h2>
@@ -288,7 +303,8 @@ function ManageWorkspace({
             )}
           </>
         )}
-        {workspace.role !== 'owner' && (
+        </>}
+        {section !== 'people' && workspace.role !== 'owner' && (
           <button
             className="workspace-leave"
             disabled={busy}
@@ -304,8 +320,8 @@ function ManageWorkspace({
           </button>
         )}
       </div>
-    </Modal>
   );
+  return section ? content : <Modal open onClose={onClose}>{content}</Modal>;
 }
 
 export function WorkspaceProvider({ user, children }: { user: User; children: ReactNode }) {

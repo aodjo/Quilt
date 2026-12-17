@@ -4,7 +4,9 @@ import { useAppContext } from '../App';
 import * as api from '../lib/api';
 import { UnlockMethods } from './UnlockMethods';
 import { useI18n } from '../i18n';
-import { useWorkspaces } from '../workspaces';
+import { Building2, House, Search, ShieldCheck, UserRound, UsersRound } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { ManageWorkspace, useWorkspaces } from '../workspaces';
 import { WorkspaceContentSearch } from './WorkspaceContentSearch';
 import { WorkspaceRetention } from './WorkspaceRetention';
 import { WorkspacePageAnalyticsSettings } from './WorkspacePageAnalyticsSettings';
@@ -16,7 +18,11 @@ interface Props {
   onClose: () => void;
 }
 
-const settingsSections = ['account', 'general', 'security', 'content-search'] as const;
+const settingsIcons = {
+  account: UserRound, general: Building2, people: UsersRound, teamspaces: House,
+  security: ShieldCheck, 'content-search': Search,
+};
+type Section = keyof typeof settingsIcons;
 
 function WorkspaceSettingsSections({ workspace, onClose, children }: {
   workspace: api.Workspace;
@@ -24,22 +30,63 @@ function WorkspaceSettingsSections({ workspace, onClose, children }: {
   children: ReactNode;
 }) {
   const { t } = useI18n();
-  const [section, setSection] = useState<typeof settingsSections[number]>('account');
-  if (workspace.role !== 'owner') return children;
-
+  const { refresh } = useWorkspaces();
+  const { teams, user } = useAppContext();
+  const navigate = useNavigate();
+  const [section, setSection] = useState<Section>('account');
+  const [query, setQuery] = useState('');
+  const allowed = (key: Section) => key === 'account' || workspace.role === 'owner' ||
+    (workspace.role === 'member' && (key === 'people' || key === 'teamspaces' || key === 'general'));
+  const sections = (Object.keys(settingsIcons) as Section[]).filter(key =>
+    allowed(key) && t(`workspace.settings.${key}`).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const groups: [string, Section[]][] = [
+    [t('workspace.settings.account'), ['account']],
+    [t('workspace.label'), ['general', 'people']],
+    [t('workspace.admin'), ['teamspaces', 'security', 'content-search']],
+  ];
   return <>
     <nav className="workspace-settings-navigation" aria-label={t('workspace.manage')}>
-      {settingsSections.map((key) => (
-        <button key={key} type="button" data-workspace-settings-tab={key}
-          aria-current={section === key ? 'page' : undefined} onClick={() => setSection(key)}>
-          {t(`workspace.settings.${key}`)}
-        </button>
-      ))}
+      <label><Search size={15} aria-hidden="true" />
+        <input type="search" value={query} aria-label={t('workspace.searchSettings')}
+          placeholder={t('workspace.searchSettings')} onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && sections.length) setSection(sections[0]);
+          }} />
+      </label>
+      {groups.map(([label, keys]) => {
+        const visible = keys.filter(key => sections.includes(key));
+        return visible.length > 0 && <div key={label}>
+          <strong>{label}</strong>
+          {visible.map(key => {
+            const Icon = settingsIcons[key];
+            return <button key={key} type="button" data-workspace-settings-tab={key}
+              aria-current={section === key ? 'page' : undefined} onClick={() => setSection(key)}>
+              <Icon size={17} strokeWidth={1.6} aria-hidden="true" />
+              {key === 'account' ? user?.name || user?.username : t(`workspace.settings.${key}`)}
+            </button>;
+          })}
+        </div>;
+      })}
     </nav>
-    {section === 'account' && children}
-    {section === 'general' && <WorkspacePageAnalyticsSettings workspaceId={workspace.id} />}
-    {section === 'security' && <WorkspaceRetention workspaceId={workspace.id} workspaceName={workspace.name} />}
-    {section === 'content-search' && <WorkspaceContentSearch workspaceId={workspace.id} workspaceName={workspace.name} onClose={onClose} />}
+    <div className="workspace-settings-scroll" key={section}>
+      <div className="workspace-settings-content">
+        <h1>{t(`workspace.settings.${section}`)}</h1>
+        {section === 'account' && children}
+        {section === 'people' && <p>{t('workspace.peopleDescription')}</p>}
+        {(section === 'general' || section === 'people') && <ManageWorkspace workspace={workspace}
+          section={section} onClose={onClose} onChanged={() => refresh()}
+          onLeft={async () => { onClose(); await refresh(); navigate('/'); }} />}
+        {section === 'teamspaces' && <ul className="workspace-members">
+          {teams.map(team => <li key={team.id}><House size={18} aria-hidden="true" />
+            <div><strong>{team.name}</strong><span>{t('workspace.memberCount', { count: team.members.length })}</span></div>
+            {team.isDefault && <small>{t('workspace.defaultTeam')}</small>}
+          </li>)}
+        </ul>}
+        {section === 'general' && workspace.role === 'owner' && <WorkspacePageAnalyticsSettings workspaceId={workspace.id} />}
+        {section === 'security' && <WorkspaceRetention workspaceId={workspace.id} workspaceName={workspace.name} />}
+        {section === 'content-search' && <WorkspaceContentSearch workspaceId={workspace.id} workspaceName={workspace.name} onClose={onClose} />}
+      </div>
+    </div>
   </>;
 }
 
