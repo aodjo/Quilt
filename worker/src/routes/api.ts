@@ -23,7 +23,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { customAlphabet } from 'nanoid';
 import type { AppEnv, Comment, Invite, Page, Team, WrapperMethod } from '../types';
-import { isDocumentBlockId } from '../lib/document-blocks';
+import { flattenDocumentBlocks, isDocumentBlockId } from '../lib/document-blocks';
 import { isParseError, parseContent } from '../../../client/src/lib/editor/serialization';
 import { normalizeCommentTextAnchor } from '../lib/comment-text-anchor';
 import { isDatabasePropertyCommentId } from '../lib/database-property-comments';
@@ -416,6 +416,7 @@ apiRouter.post('/pages', async (c) => {
       workspaceId?: string;
       databaseView?: string;
       creationId?: string;
+      initialBlocks?: Parameters<typeof flattenDocumentBlocks>[0];
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body))
@@ -516,10 +517,21 @@ apiRouter.post('/pages', async (c) => {
     createdAt: now,
     updatedAt: now,
   };
+  if (body.initialBlocks !== undefined) {
+    if (!creationId || !creationParent || page.type !== 'doc' || page.wrappedKey || creationParent.wrappedKey ||
+        !Array.isArray(body.initialBlocks)) return c.json({ error: 'Invalid child document' }, 400);
+    try {
+      for (const { block } of flattenDocumentBlocks(body.initialBlocks).values()) {
+        if (block.type === 'linkedDatabase') return c.json({ error: 'Linked views require their original page' }, 409);
+      }
+    } catch {
+      return c.json({ error: 'Invalid child document blocks' }, 400);
+    }
+  }
   const initial =
     page.type === 'database'
       ? JSON.stringify(initialDatabaseData(page.title, databaseView, c.get('locale')))
-      : '';
+      : body.initialBlocks?.length ? JSON.stringify(body.initialBlocks) : '';
   const matchesExisting = async () => {
     if (!creationId) return null;
     const existing = await getPage(c.env.DB, creationId);
@@ -535,6 +547,8 @@ apiRouter.post('/pages', async (c) => {
       existing.wrappedKey !== page.wrappedKey
     )
       return c.json({ error: 'This creation identifier belongs to a different page request' }, 409);
+    if (body.initialBlocks && (await getPageContent(c.env.DB, existing.id))?.content !== initial)
+      return c.json({ error: 'The previously created child document differs' }, 409);
     if (existing.type === 'database') {
       try {
         const stored = await getPageContent(c.env.DB, existing.id),

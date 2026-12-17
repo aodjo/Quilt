@@ -49,7 +49,7 @@ export interface QuiltEditorProps {
   linkedDatabasePageId?: string;
   childPages?: {
     save: () => Promise<boolean>;
-    create: (title: string, creationId: string) => Promise<MentionPageItem>;
+    create: (title: string, creationId: string, initialBlocks?: Block[]) => Promise<MentionPageItem>;
     open: (id: string) => void;
     refresh: () => void;
   };

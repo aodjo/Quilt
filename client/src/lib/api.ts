@@ -1026,6 +1026,7 @@ export function createPage(opts: {
   title?: string;
   databaseView?: DbView['type'];
   creationId?: string;
+  initialBlocks?: import('./editor/block-types').Block[];
   workspaceId?: string | null;
 }) {
   return request<Page>(`${BASE}/pages`, {
@@ -1036,6 +1037,7 @@ export function createPage(opts: {
     },
     body: JSON.stringify({
       ...(opts.title !== undefined ? { title: opts.title } : {}),
+      ...(opts.initialBlocks?.length ? { initialBlocks: opts.initialBlocks } : {}),
       ...(opts.creationId ? { creationId: opts.creationId } : {}),
       ...(opts.databaseView ? { databaseView: opts.databaseView } : {}),
       parentId: opts.parentId || null,

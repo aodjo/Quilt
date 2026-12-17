@@ -633,8 +633,8 @@ export function Editor({ pageId, preview }: Props) {
                         (permission === 'edit' || permission === 'full') &&
                         (page.scope === 'team' || page.ownerId === user.id) ? {
                           save: async () => await flush() && (await collaboration.client?.waitForPendingUpdates() ?? true),
-                          create: (title, creationId) => createPage({
-                            parentId: pageId, title, creationId, scope: page.scope,
+                          create: (title, creationId, initialBlocks) => createPage({
+                            parentId: pageId, title, creationId, initialBlocks, scope: page.scope,
                             teamId: page.teamId, workspaceId: page.workspaceId,
                           }),
                           refresh: () => { void refreshPages().catch(() => {}); },

@@ -12,7 +12,7 @@ export function useChildPageCommand(actions: QuiltEditorProps['childPages']) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const creating = useRef(false);
-  const attempts = useRef(new Map<string, { title: string; id: string }>());
+  const attempts = useRef(new Map<string, { signature: string; id: string }>());
   const current = useRef<typeof outline | null>(outline);
   useLayoutEffect(() => {
     current.current = outline;
@@ -53,13 +53,14 @@ export function useChildPageCommand(actions: QuiltEditorProps['childPages']) {
         const title = contentToText(block.content).trim();
         // Retry a lost response using the same creation ID, even in a partial batch.
         const pending = attempts.current.get(block.id);
-        const id = pending?.title === title ? pending.id : crypto.randomUUID();
-        attempts.current.set(block.id, { title, id });
-        const page = await actions.create(title, id);
+        const signature = JSON.stringify([title, block.children]);
+        const id = pending?.signature === signature ? pending.id : crypto.randomUUID();
+        attempts.current.set(block.id, { signature, id });
+        const page = await actions.create(title, id, block.children);
         firstPage ||= page.id;
         const { textColor, backgroundColor, textAlignment } = block.props;
         replacements.push({
-          ...block, type: 'paragraph', props: { textColor, backgroundColor, textAlignment },
+          ...block, children: [], type: 'paragraph', props: { textColor, backgroundColor, textAlignment },
           content: [{ type: 'mention', mentionType: 'page', id: page.id, name: page.title || t('common.untitled') }],
         });
       }
