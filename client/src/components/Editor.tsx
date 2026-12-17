@@ -16,7 +16,7 @@ import { AiChat } from './AiChat';
 import { QuiltEditor, parseContent, serializeBlocks, isParseError } from '../lib/editor';
 import type { Block } from '../lib/editor';
 import { DASHBOARD_NAME_LIMIT, type DatabaseBlockMode } from '../../../worker/src/lib/database-block';
-import { ApiError, createDatabaseBlock, createPage, type Page } from '../lib/api';
+import { ApiError, createDatabaseBlock, createPage, restoreLibraryTrash, trashLibraryPages, type Page } from '../lib/api';
 import { linkedDatabaseViewPath } from '../lib/databaseView';
 import { focusBlock } from '../lib/editor/selection';
 import { useNavigate } from 'react-router-dom';
@@ -637,6 +637,8 @@ export function Editor({ pageId, preview }: Props) {
                             parentId: pageId, title, creationId, initialBlocks, scope: page.scope,
                             teamId: page.teamId, workspaceId: page.workspaceId,
                           }),
+                          trash: pages => trashLibraryPages(page.workspaceId!, pages.map(p => p.id), { parentId: pageId, pages }),
+                          restore: ids => restoreLibraryTrash(page.workspaceId!, ids),
                           refresh: () => { void refreshPages().catch(() => {}); },
                           open: id => navigate(`/${id}`),
                         } : undefined}

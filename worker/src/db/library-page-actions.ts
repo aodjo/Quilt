@@ -1,3 +1,4 @@
+import type { ConversionGuard } from '../lib/library-types';
 import { pagePermissionRankQuery, permissionRank } from './permissions';
 import { DatabaseRowRestoreConflict, restoreFromTrash } from './trash';
 import { trashWindowSql } from './trash-retention';
@@ -135,8 +136,8 @@ const pageSnapshot = (primary: boolean) => `json_object(
 
 const batchSnapshots = `t.retention_workspace_id IS ? AND t.page_meta_json ->> '$._libraryBulkTrash'=?`;
 
-export function trashLibraryPages(db: D1Database, actor: LibraryActor, ids: string[]) {
-  return trashPages(db, actor, ids);
+export function trashLibraryPages(db: D1Database, actor: LibraryActor, ids: string[], conversion?: ConversionGuard) {
+  return trashPages(db, actor, ids, undefined, undefined, conversion);
 }
 
 export function trashOwnedSource(
@@ -153,7 +154,7 @@ export async function trashDatabasePrimarySource(
 
 async function trashPages(
   db: D1Database, actor: { userId: string; workspaceId: string | null }, ids: string[], owned?: OwnedSourcePlacement,
-  primary?: PrimarySourcePlacement,
+  primary?: PrimarySourcePlacement, conversion?: ConversionGuard,
 ) {
   const operation = crypto.randomUUID();
   const stamp = Date.now();
@@ -173,6 +174,17 @@ async function trashPages(
     // Permissions and tree membership are checked again in the same transaction
     // that captures the live bodies, comments and history and removes the pages.
     const statements = await db.batch<{ id: string; trashId: string }>([
+      // Undo may only remove the exact leaf documents produced by the conversion.
+      ...(conversion ? [db.prepare(`SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM json_each(?) expected
+        LEFT JOIN pages_meta p ON p.id=(expected.value ->> '$.id')
+        LEFT JOIN page_content b ON b.page_id=p.id
+        WHERE p.parent_id IS NOT ? OR p.owner_id IS NOT ? OR p.type IS NOT 'doc' OR p.wrapped_key IS NOT NULL
+          OR p.title IS NOT (expected.value ->> '$.title') OR b.content IS NOT (expected.value ->> '$.content')
+          OR EXISTS (SELECT 1 FROM pages_meta child WHERE child.parent_id=p.id)
+          OR EXISTS (SELECT 1 FROM comments comment WHERE comment.page_id=p.id)
+      ) THEN 1 ELSE json('library_trash_changed') END`)
+        .bind(JSON.stringify(conversion.pages), conversion.parentId, actor.userId)] : []),
       db.prepare(`${ctes}
         SELECT CASE WHEN (${guard})='ok' THEN 1 ELSE json('library_trash_changed') END`).bind(...guardInput),
       db.prepare(`${ctes},${managed}

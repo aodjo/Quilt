@@ -48,11 +48,13 @@ interface EditorState {
  *
  * Supports block CRUD operations, movement, and type transformations.
  */
+type HistoryEffect = (redo: boolean, apply: () => void) => Promise<void>;
+
 type EditorAction =
   | { type: 'STYLE_RANGE'; ids: string[]; style: InlineStyle; start?: number; end?: number }
   | { type: 'SET_BLOCKS'; blocks: Block[] }
   | { type: 'REPLACE_VISIBLE_RANGE'; ids: string[]; blocks: Block[] }
-  | { type: 'REPLACE_BLOCK_RANGE'; ids: string[]; blocks: Block[] }
+  | { type: 'REPLACE_BLOCK_RANGE'; ids: string[]; blocks: Block[]; history?: HistoryEffect }
   | { type: 'UPDATE_BLOCK'; id: string; updates: Partial<Block> }
   | { type: 'UPDATE_BLOCK_CONTENT'; id: string; content: InlineContent[] }
   | { type: 'UPDATE_BLOCK_PROPS'; id: string; props: Partial<BlockProps> }
@@ -399,6 +401,14 @@ export function EditorProvider({
     h.future = [];
   }, []);
 
+  // Stack items identify the exact structural edit, even across intervening typing.
+  const effects = useRef(new WeakMap<object, HistoryEffect>());
+  const historyItem = useCallback((redo: boolean) => {
+    if (collaboration) return collaboration.historyItem(redo);
+    const stack = redo ? historyRef.current.future : historyRef.current.past;
+    return stack[stack.length - 1];
+  }, [collaboration]);
+
   /**
    * Enhanced dispatch that manages undo history.
    *
@@ -410,9 +420,16 @@ export function EditorProvider({
    */
   const dispatch: React.Dispatch<EditorAction> = useCallback(
     (action: EditorAction) => {
+      const register = () => {
+        if (action.type === 'REPLACE_BLOCK_RANGE' && action.history) {
+          const item = historyItem(false);
+          if (item) effects.current.set(item, action.history);
+        }
+      };
       if (collaboration) {
         const next = editorReducer(stateRef.current, action);
         collaboration.edit(next.blocks, action.type !== 'UPDATE_BLOCK_CONTENT');
+        register();
         return;
       }
       const now = Date.now();
@@ -444,50 +461,37 @@ export function EditorProvider({
         cd.blockId = '';
       }
 
+      register();
       rawDispatch(action);
     },
-    [pushSnapshot, collaboration],
+    [pushSnapshot, collaboration, historyItem],
   );
 
-  /**
-   * Reverts to the previous state in history.
-   *
-   * Pops the last snapshot from past stack and applies it.
-   * Pushes current state to future stack to enable redo.
-   * Resets content debounce state to ensure clean history.
-   */
-  const undo = useCallback(() => {
-    if (collaboration) {
-      collaboration.undo();
-      return;
-    }
-    const h = historyRef.current;
-    if (h.past.length === 0) return;
-    h.future.push(deepClone(stateRef.current.blocks));
-    const prevBlocks = h.past.pop()!;
-    rawDispatch({ type: 'SET_BLOCKS', blocks: prevBlocks });
-    contentDebounceRef.current = { time: 0, blockId: '' };
-  }, [collaboration]);
-
-  /**
-   * Reapplies a previously undone state.
-   *
-   * Pops the last snapshot from future stack and applies it.
-   * Pushes current state to past stack to enable undo.
-   * Resets content debounce state to ensure clean history.
-   */
-  const redo = useCallback(() => {
-    if (collaboration) {
-      collaboration.redo();
-      return;
-    }
-    const h = historyRef.current;
-    if (h.future.length === 0) return;
-    h.past.push(deepClone(stateRef.current.blocks));
-    const nextBlocks = h.future.pop()!;
-    rawDispatch({ type: 'SET_BLOCKS', blocks: nextBlocks });
-    contentDebounceRef.current = { time: 0, blockId: '' };
-  }, [collaboration]);
+  const stepHistory = useCallback((redo: boolean) => {
+    const item = historyItem(redo);
+    if (!item) return;
+    const effect = effects.current.get(item);
+    const apply = () => {
+      if (historyItem(redo) !== item) return;
+      if (collaboration) {
+        if (redo) collaboration.redo();
+        else collaboration.undo();
+      } else {
+        const { past, future } = historyRef.current;
+        (redo ? past : future).push(deepClone(stateRef.current.blocks));
+        rawDispatch({ type: 'SET_BLOCKS', blocks: (redo ? future : past).pop()! });
+        contentDebounceRef.current = { time: 0, blockId: '' };
+      }
+      if (effect) {
+        const opposite = historyItem(!redo);
+        if (opposite) effects.current.set(opposite, effect);
+      }
+    };
+    if (effect) void effect(redo, apply);
+    else apply();
+  }, [collaboration, historyItem]);
+  const undo = useCallback(() => stepHistory(false), [stepHistory]);
+  const redo = useCallback(() => stepHistory(true), [stepHistory]);
 
   // --- Context Menu State ---
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);

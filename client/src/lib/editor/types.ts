@@ -50,6 +50,8 @@ export interface QuiltEditorProps {
   childPages?: {
     save: () => Promise<boolean>;
     create: (title: string, creationId: string, initialBlocks?: Block[]) => Promise<MentionPageItem>;
+    trash: (pages: import('../../../../worker/src/lib/library-types').ConversionGuard['pages']) => Promise<{ trashIds: string[] }>;
+    restore: (trashIds: string[]) => Promise<{ remainingTrashIds: string[] }>;
     open: (id: string) => void;
     refresh: () => void;
   };

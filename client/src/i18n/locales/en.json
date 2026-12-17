@@ -316,6 +316,7 @@
   "block.page": "Page",
   "editor.creatingChild": "Creating subpages…",
   "editor.pageTextOnly": "Only text blocks can be converted to pages.",
+  "editor.pageHistoryFailed": "Could not apply page conversion history. Check for changes to the child pages or permissions.",
   "editor.pageChanged": "The selected blocks changed. Your text is intact. Check the sidebar for pages already created.",
   "editor.saveFailed": "Could not save. Your changes are kept and will be retried.",
   "editor.parseErrorNotice": "This page's stored content could not be parsed, so the raw content is shown read-only. The editor stays closed because editing it would overwrite the original.",

@@ -6,7 +6,7 @@ import { contentToText } from './inline-text';
 import { focusBlock } from './selection';
 import type { Block, QuiltEditorProps } from './types';
 
-export function useChildPageCommand(actions: QuiltEditorProps['childPages']) {
+export function useChildPageCommand(actions: QuiltEditorProps['childPages'], editor: React.RefObject<HTMLDivElement | null>) {
   const { outline, dispatch, selectedBlockIds, clearSelection } = useEditorContext();
   const { t } = useI18n();
   const [error, setError] = useState('');
@@ -44,6 +44,7 @@ export function useChildPageCommand(actions: QuiltEditorProps['childPages']) {
         return;
       }
       const replacements: Block[] = [];
+      const pages: Parameters<typeof actions.trash>[0] = [];
       let firstPage = '';
       for (const block of roots) {
         if (!unchanged()) {
@@ -57,6 +58,7 @@ export function useChildPageCommand(actions: QuiltEditorProps['childPages']) {
         const id = pending?.signature === signature ? pending.id : crypto.randomUUID();
         attempts.current.set(block.id, { signature, id });
         const page = await actions.create(title, id, block.children);
+        pages.push({ id: page.id, title: page.title, content: block.children.length ? JSON.stringify(block.children) : '' });
         firstPage ||= page.id;
         const { textColor, backgroundColor, textAlignment } = block.props;
         replacements.push({
@@ -68,9 +70,37 @@ export function useChildPageCommand(actions: QuiltEditorProps['childPages']) {
         setError(t('editor.pageChanged'));
         return;
       }
+      let trashIds: string[] = [];
+      const history = async (redo: boolean, apply: () => void) => {
+        const element = editor.current;
+        if (!element || creating.current) return;
+        creating.current = true;
+        element.inert = true;
+        setError('');
+        try {
+          if (!(await actions.save())) {
+            setError(t('dbx.create.waitForSave'));
+            return;
+          }
+          if (redo) {
+            trashIds = (await actions.restore(trashIds)).remainingTrashIds;
+            if (trashIds.length) throw new Error('Incomplete page restore');
+          } else {
+            trashIds = (await actions.trash(pages)).trashIds;
+          }
+          if (current.current) flushSync(apply);
+        } catch {
+          setError(t('editor.pageHistoryFailed'));
+        } finally {
+          element.inert = false;
+          creating.current = false;
+          actions.refresh();
+          if (current.current) focusBlock(ids[ids.length - 1], 'end');
+        }
+      };
       flushSync(() => {
         clearSelection();
-        dispatch({ type: 'REPLACE_BLOCK_RANGE', ids, blocks: replacements });
+        dispatch({ type: 'REPLACE_BLOCK_RANGE', ids, blocks: replacements, history });
       });
       ids.forEach(id => attempts.current.delete(id));
       if (open) {

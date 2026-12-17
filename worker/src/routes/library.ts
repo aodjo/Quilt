@@ -7,7 +7,7 @@ import { copyWorkspacePages, parseWorkspaceCopy, WorkspaceCopyError } from '../d
 import type { AppEnv } from '../types';
 import { applyLibraryNestedMoveHistory } from '../db/library-nested-move-history';
 import { changeLibraryPageIcons, LibraryPageActionError, restoreLibraryTrash, trashLibraryPages } from '../db/library-page-actions';
-import { MAX_LIBRARY_ACTION_PAGES } from '../lib/library-types';
+import { MAX_LIBRARY_ACTION_PAGES, type ConversionGuard } from '../lib/library-types';
 
 export const libraryRouter = new Hono<AppEnv>();
 const isPageId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -69,12 +69,17 @@ libraryRouter.delete('/visits', async (c) => {
 });
 
 libraryRouter.post('/trash', async (c) => {
-  const body = await c.req.json<{ ids?: unknown }>().catch(() => null);
+  const body = await c.req.json<{ ids?: unknown; conversion?: ConversionGuard }>().catch(() => null);
   const ids = actionPageIds(body?.ids);
   const t = c.get('t');
   if (!ids) return c.json({ error: t('api.libraryActionInvalid') }, 400);
+  const conversion = body?.conversion;
+  if (conversion !== undefined && (!conversion || typeof conversion.parentId !== 'string' ||
+      !Array.isArray(conversion.pages) || conversion.pages.length !== ids.length ||
+      conversion.pages.some((p, i) => p?.id !== ids[i] || typeof p.title !== 'string' || typeof p.content !== 'string')))
+    return c.json({ error: t('api.libraryActionInvalid') }, 400);
   try {
-    return c.json(await trashLibraryPages(c.env.DB, { userId: c.get('userId'), workspaceId: c.get('workspaceId')! }, ids));
+    return c.json(await trashLibraryPages(c.env.DB, { userId: c.get('userId'), workspaceId: c.get('workspaceId')! }, ids, conversion));
   } catch (error) {
     if (!(error instanceof LibraryPageActionError)) throw error;
     return c.json({ error: t(`api.libraryAction.${error.reason}`) }, error.reason === 'unavailable' ? 403 : 409);

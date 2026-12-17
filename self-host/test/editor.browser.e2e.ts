@@ -662,6 +662,28 @@ try {
     assert.equal(child.title, i ? 'Part two' : 'Part one');
     assert.equal(child.workspaceId, workspace.id);
   }
+  await editable.first().press('End');
+  await type('!');
+  await press('ControlOrMeta+z');
+  await at(0, 'paragraph', 'keep');
+  assert.equal(await pageLinks.count(), 2);
+  await press('ControlOrMeta+z');
+  await at(2, 'paragraph', 'Part two');
+  assert.deepEqual(await editable.allTextContents(), ['keep', 'Part one', 'Part two']);
+  assert.equal(await pageLinks.count(), 0);
+  await press('ControlOrMeta+Shift+z');
+  await body.locator('.quilt-child-link').nth(1).waitFor();
+  assert.deepEqual(await pageLinks.evaluateAll(els => els.map(el => el.getAttribute('data-mention-id'))), childIds);
+  await request(`/api/pages/${childIds[1]}`, 'PUT', { title: 'Changed elsewhere' });
+  await pageLinks.last().focus();
+  const protectedPages = page.waitForResponse(r => r.url() === origin + '/api/library/trash');
+  await press('ControlOrMeta+z');
+  assert.equal((await protectedPages).status(), 409);
+  await body.getByRole('alert').waitFor();
+  assert.equal(await pageLinks.count(), 2);
+  assert.equal((await request<Page>(`/api/pages/${childIds[0]}`)).title, 'Part one');
+  assert.equal((await request<Page>(`/api/pages/${childIds[1]}`)).title, 'Changed elsewhere');
+  await request(`/api/pages/${childIds[1]}`, 'PUT', { title: 'Part two' });
   await page.locator('.document-presence[data-state="saved"]').waitFor();
   await page.reload();
   await pageLinks.last().waitFor();
@@ -751,6 +773,20 @@ try {
   assert.equal(root.content[0].text, 'Body');
   assert.equal(root.children[0].content[0].text, 'Nested');
   assert.equal(root.children[0].content[0].styles.bold, true);
+  for (let step = 0; step < 2; step++) {
+    await link.focus();
+    const trashed = page.waitForResponse(r => r.url() === origin + '/api/library/trash');
+    await press('ControlOrMeta+z');
+    assert.equal((await trashed).status(), 200);
+    await at(0, 'toggle', 'Chapter');
+    await at(2, 'numberedListItem', 'Nested');
+    assert.equal(await blocks.nth(2).getAttribute('data-depth'), '2');
+    assert.equal((await owner.request.get(`${origin}/api/pages/${treeId}`)).status(), 404);
+    await press('ControlOrMeta+Shift+z');
+    await link.waitFor();
+    assert.equal(await link.getAttribute('data-mention-id'), treeId);
+    assert.equal(await blocks.count(), 1);
+  }
   await link.click();
   await at(0, 'numberedListItem', 'Body');
   await at(1, 'numberedListItem', 'Nested');

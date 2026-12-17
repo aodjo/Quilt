@@ -42,8 +42,8 @@ function EditorInner({ theme, childPages, linkedDatabasePageId, onCreateDatabase
   const { openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo, dispatch, outline,
     linkedDatabaseAnchor, setLinkedDatabaseAnchor } = useEditorContext();
   const { t } = useI18n();
-  const child = useChildPageCommand(childPages);
   const editorRef = useRef<HTMLDivElement>(null);
+  const child = useChildPageCommand(childPages, editorRef);
   useRowTextCommentShortcut(editorRef, collaboration, closeFormatToolbar);
   const dismissPicker = () => {
     setLinkedDatabaseAnchor?.(undefined);

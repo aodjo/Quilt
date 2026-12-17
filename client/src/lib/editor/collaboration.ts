@@ -110,6 +110,10 @@ export class CollaborationClient {
     applyBlocks(this.doc, this.snapshot, blocks);
     if (separateUndo) this.undoManager.stopCapturing();
   }
+  historyItem(redo: boolean) {
+    const stack = redo ? this.undoManager.redoStack : this.undoManager.undoStack;
+    return stack[stack.length - 1];
+  }
   undo() {
     this.undoManager.undo();
   }

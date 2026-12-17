@@ -18,6 +18,11 @@ export interface LibraryResult {
   recent: LibraryVisit[];
 }
 
+export interface ConversionGuard {
+  parentId: string;
+  pages: { id: string; title: string; content: string }[];
+}
+
 export const MAX_LIBRARY_ACTION_PAGES = 100;
 
 export interface LibraryTrashResult {

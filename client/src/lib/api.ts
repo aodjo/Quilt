@@ -9,7 +9,7 @@ import type { PageArchiveStatus } from '../../../worker/src/lib/page-archive-typ
 import type { AccountPageViewMode, PageAnalytics, PageAnalyticsPeriod, PageViewMode, PageViewPreference,
   WorkspacePageAnalyticsPolicy } from '../../../worker/src/lib/page-analytics-types';
 import type { SearchContentStatus } from '../../../worker/src/lib/search-content-status';
-import type { LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
+import type { ConversionGuard, LibraryResult, LibraryPreferences, LibraryTrashResult } from '../../../worker/src/lib/library-types';
 import type { LibraryMoveDestination, LibraryMoveRequest, LibraryMoveResult, LibraryNestedMoveHistoryRequest,
   LibraryNestedMoveHistoryResult, LibraryRowImportHistoryRequest } from '../../../worker/src/lib/library-move-types';
 import type { WorkspaceCopyRequest, WorkspaceCopyResult } from '../../../worker/src/lib/workspace-copy-types';
@@ -914,10 +914,10 @@ export function duplicateWorkspacePages(workspaceId: string, options: WorkspaceC
   });
 }
 
-export function trashLibraryPages(workspaceId: string, ids: string[]) {
+export function trashLibraryPages(workspaceId: string, ids: string[], conversion?: ConversionGuard) {
   return request<LibraryTrashResult>(`${BASE}/library/trash`, {
     method: 'POST', headers: { 'X-Workspace-Id': workspaceId, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ids }),
+    body: JSON.stringify({ ids, conversion }),
   });
 }
 
