@@ -9135,6 +9135,8 @@ try {
   await assertFullDatabase();
   await slashAuthor.reload();
   await assertFullDatabase();
+  await slashAuthor.goto(`${origin}${fullDatabaseDisplayPath}`);
+  await assertFullDatabase();
   console.log('Verified: slash database commands create in-place inline tables and open a real linked child, preserving neighboring text and live parent peers');
 
   stage = 'block handle changes the display of an existing database without moving or recreating it';

@@ -5139,7 +5139,21 @@ test('full database Move distinguishes slash-inserted inline databases from full
       } else {
         assert.equal(response.status, 200, await response.clone().text());
         assert.equal((await response.json() as Page).parentId, target.id);
-        assert.equal((await f.req('owner', `/api/database/linked/${id}`)).status, 200);
+        const path = `/api/database/linked/${id}`;
+        const readLink = async () => {
+          const response = await f.req('owner', path);
+          assert.equal(response.status, 200);
+          return await response.json() as { openSourcePage?: boolean; data: DbData; viewRevision: string };
+        };
+        assert.equal((await readLink()).openSourcePage, true);
+        assert.equal((await f.req('owner', `/api/database/${id}/move`, 'POST', { parentId: null })).status, 200);
+        const original = await readLink();
+        assert.equal(original.openSourcePage, true);
+        const edited = await f.req('owner', path, 'PATCH', {
+          view: { ...original.data.views[0], name: 'Custom' }, viewRevision: original.viewRevision,
+        });
+        assert.equal(edited.status, 200, await edited.clone().text());
+        assert.ok(!(await readLink()).openSourcePage);
       }
     }
   } finally {

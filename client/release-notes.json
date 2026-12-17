@@ -1,5 +1,6 @@
 {
   "ko": [
+    "다른 위치로 옮긴 데이터베이스도 기존 상위 문서에서 전체 페이지로 열립니다.",
     "관리자 대시보드에서 운영 안내 탭을 삭제했습니다.",
     "관리자 사용자 목록에서 로그인 및 초대 상태를 텍스트로만 표시합니다.",
     "업데이트 알림에 빌드 ID와 변경 내역을 추가했습니다.",
@@ -7,6 +8,7 @@
     "관리자 화면에 사용자 검색을 추가하고 초대 대기 수를 바로잡았습니다."
   ],
   "en": [
+    "Full-page databases now open correctly from the original document after a move.",
     "Removed the Operations Guide tab from the admin dashboard.",
     "The admin user list now shows sign-in and invitation status as plain text.",
     "Update notices now show build IDs and release notes.",

@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { DatabasePeekOrder } from './useDatabasePeekOrder';
 import { ArrowUpRight, Pin, PinOff, Table2 } from 'lucide-react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { databaseRowDescendants, structureLockedFor } from '../../../../worker/src/lib/database';
 import { DATABASE_FILTER_LIMIT, isDatabaseViewRowOrderMutation, pruneDatabaseSorts, type DbFilterExpression, type DbLinkedPropertyOperation, type DbRowOpenMode, type DbViewRowOrderMutation } from '../../../../worker/src/lib/database-types';
 import { countFilterExpressions, filterConditions, isFilterGroup, pruneFilterExpressions } from '../../../../worker/src/lib/database-filters';
@@ -106,7 +106,7 @@ export function LinkedDatabaseBlock({
   const context = useAppContext();
   const workspace = useOptionalWorkspaces()?.active;
   const actorId = context.user?.id;
-  const { hash } = useLocation();
+  const { hash, search } = useLocation();
   const navigate = useNavigate();
   const element = useRef<HTMLElement>(null);
   const workspaceId = useRef(api.getWorkspaceId());
@@ -249,6 +249,12 @@ export function LinkedDatabaseBlock({
   if (!result) return <p role="status">{t('common.loading')}</p>;
 
   const { data, sourceId: loadedSourceId } = result;
+  // Old bookmarks may still point at the companion instead of the full page.
+  if (expectedSourceId === loadedSourceId && result.openSourcePage) {
+    const params = new URLSearchParams(search);
+    params.delete('linkedView');
+    return <Navigate replace to={{ pathname: '/' + encodeURIComponent(loadedSourceId), search: params.toString(), hash }} />;
+  }
   const nativeView = result.sourceViewId;
   const sourcePath = `/${encodeURIComponent(loadedSourceId)}${nativeView ? `?view=${encodeURIComponent(nativeView)}` : ''}`;
   if (result.container && display !== 'page') {
