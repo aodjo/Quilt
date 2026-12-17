@@ -21,6 +21,7 @@ import { focusBlock, focusBlockNow, getCursorOffset, textPoint } from './selecti
 import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { Block, InlineContent } from './types';
 import { blockKeys, convertBlock, styleShortcut } from './blockCommands';
+import { lastColorStyle } from './colors';
 import { isSafeDocumentLink } from '../../../../worker/src/lib/document-blocks';
 import { duplicateTree, keyboardMove } from './blockTree';
 
@@ -695,7 +696,9 @@ export function BlockList() {
       const pasted = e.type === 'paste' && e instanceof ClipboardEvent ? e.clipboardData?.getData('text/plain') : '';
       const link = pasted && /^(https?:\/\/|mailto:)/i.test(pasted) && !/\s/.test(pasted) &&
         isSafeDocumentLink(pasted) && URL.canParse(pasted) ? pasted : undefined;
-      if (startBlockId === endBlockId && !link) return;
+      const color = e instanceof KeyboardEvent && (e.metaKey || e.ctrlKey) && e.shiftKey &&
+        e.code === 'KeyH' ? lastColorStyle() : undefined;
+      if (startBlockId === endBlockId && !link && !color) return;
       if (link || (e instanceof KeyboardEvent && (e.ctrlKey || e.metaKey))) {
         // Cross-block selections have no focused editing host. Never let Select
         // All expand into the page title, navigation or surrounding workspace.
@@ -705,7 +708,7 @@ export function BlockList() {
           selectBlocks(state.blocks);
           return;
         }
-        const style = e instanceof KeyboardEvent ? styleShortcut(e.code, e.shiftKey) : link ? { link } : undefined;
+        const style = e instanceof KeyboardEvent ? color ?? styleShortcut(e.code, e.shiftKey) : link ? { link } : undefined;
         if (!style) return;
         const from = outline.blocks.findIndex(block => block.id === startBlockId);
         const to = outline.blocks.findIndex(block => block.id === endBlockId);
@@ -857,7 +860,7 @@ export function BlockList() {
       }
       return;
     }
-    const style = mod && styleShortcut(e.code, e.shiftKey);
+    const style = mod && (e.code === 'KeyH' && e.shiftKey ? lastColorStyle() : styleShortcut(e.code, e.shiftKey));
     if (style) {
       e.preventDefault();
       dispatch({ type: 'STYLE_RANGE', ids: [...selectedBlockIds], style });

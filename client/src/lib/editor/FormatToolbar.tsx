@@ -12,7 +12,7 @@
  */
 import { useState, useRef, useEffect, useCallback, useMemo, useContext, type RefObject } from 'react';
 import { useEditorContext } from './EditorContext';
-import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP, BG_COLOR_MAP_DARK } from './colors';
+import { rememberColor, TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP, BG_COLOR_MAP_DARK } from './colors';
 import { BLOCK_TYPES } from './ContextMenu';
 import { AiToolbarPanel } from './AiToolbarPanel';
 import { contentToText, splitContentAt, mergeContent } from './inline';
@@ -868,6 +868,7 @@ export function FormatToolbar({ editorRef, collaboration }: {
    */
   const handleTextColor = useCallback(
     (color: string) => {
+      rememberColor('textColor', color);
       const hex = COLOR_MAP[color] || color;
       if (color === 'default') {
         execFormat('removeFormat');
@@ -888,6 +889,7 @@ export function FormatToolbar({ editorRef, collaboration }: {
    */
   const handleBgColor = useCallback(
     (color: string) => {
+      rememberColor('backgroundColor', color);
       const hex = currentBgColorMap[color] || color;
       if (color === 'default') {
         execFormat('hiliteColor', 'transparent');

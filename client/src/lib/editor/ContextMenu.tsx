@@ -26,7 +26,7 @@ import {
   FileText,
   Table2,
 } from 'lucide-react';
-import { TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP } from './colors';
+import { rememberColor, TEXT_COLORS, BG_COLORS, COLOR_MAP, BG_COLOR_MAP } from './colors';
 import { useI18n } from '../../i18n';
 
 /** Common icon properties for consistency. */
@@ -143,11 +143,13 @@ export function ContextMenu() {
   };
 
   const handleTextColor = (color: string) => {
+    rememberColor('textColor', color);
     dispatch({ type: 'UPDATE_BLOCK_PROPS', id: blockId, props: { textColor: color as BlockProps['textColor'] } });
     onClose();
   };
 
   const handleBgColor = (color: string) => {
+    rememberColor('backgroundColor', color);
     dispatch({ type: 'UPDATE_BLOCK_PROPS', id: blockId, props: { backgroundColor: color as BlockProps['backgroundColor'] } });
     onClose();
   };
