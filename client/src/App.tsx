@@ -435,6 +435,13 @@ function AuthenticatedApp({
                     </ErrorBoundary>
                   </DatabaseRowMoveNoticeProvider>
                 </WorkspaceCopyCompletion>
+                <div className="workspace-credit">
+                  Powered by{' '}
+                  <a href="https://github.com/aodjo/Quilt" target="_blank" rel="noopener noreferrer">
+                    Quilt
+                  </a>{' '}
+                  v{__APP_VERSION__}
+                </div>
               </main>
               {navigation.open && (
                 <button type="button" className="qdb-mobile-backdrop" data-workspace-navigation-backdrop=""

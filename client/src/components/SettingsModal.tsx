@@ -339,14 +339,6 @@ export function SettingsModal({ open, onClose }: Props) {
               </select>
             </div>
           </div>
-      <div className="sidebar-credit">
-        Powered by{' '}
-        <a href="https://github.com/aodjo/Quilt" target="_blank" rel="noopener noreferrer">
-          Quilt
-        </a>{' '}
-        v{__APP_VERSION__}
-      </div>
-
         </WorkspaceSettingsSections>
       </div>
     </Modal>

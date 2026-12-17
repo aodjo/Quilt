@@ -3376,19 +3376,25 @@
   padding: 6px 8px;
   border-top: 1px solid var(--border-color);
 }
-.sidebar-credit {
-  flex: none;
-  padding: 12px 12px;
-  font-size: 13px;
+.workspace-credit {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: calc(6px + env(safe-area-inset-bottom));
+  z-index: 3;
+  font-size: 12px;
+  line-height: 18px;
   color: var(--text-muted);
-  text-align: center;
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: none;
 }
-.sidebar-credit a {
+.workspace-credit a {
+  pointer-events: auto;
   color: var(--text-secondary);
   text-decoration: none;
   font-weight: 600;
 }
-.sidebar-credit a:hover {
+.workspace-credit a:hover {
   color: var(--text-primary);
 }
 
@@ -3401,7 +3407,7 @@
 /* Floating AI Button */
 .ai-fab {
   position: fixed;
-  bottom: 24px;
+  bottom: calc(32px + env(safe-area-inset-bottom));
   right: 24px;
   width: 48px;
   height: 48px;
