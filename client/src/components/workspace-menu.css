@@ -326,3 +326,109 @@
 .workspace-login-accounts small {
   color: var(--text-secondary);
 }
+
+.sidebar .sidebar-toolbar {
+  padding: 12px 10px 4px;
+  border-bottom: 0;
+}
+.sidebar-search-row, .sidebar-workspace-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.sidebar-search-button {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--input-border);
+  padding: 0 7px;
+  font: inherit;
+  font-size: 14px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.sidebar-search-button kbd {
+  font: inherit;
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+}
+.sidebar .sidebar-tabs-area { margin-block: 12px; }
+.sidebar .sidebar-tabs button {
+  font-size: 14px;
+  min-height: 32px;
+  padding: 0 8px;
+  gap: 8px;
+  border-radius: 8px;
+}
+.sidebar .sidebar-actions { margin-top: 0; }
+.sidebar .sidebar-action-btn {
+  gap: 10px;
+  padding-inline: 6px;
+  color: color-mix(in srgb,var(--text-primary) 78%,var(--text-secondary));
+  text-decoration: none;
+  border-radius: 6px;
+}
+.sidebar .sidebar-action-btn svg { color: var(--text-secondary); stroke-width: 1.65; }
+.sidebar-team-label {
+  padding: 9px 15px 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.sidebar [data-sidebar-library-section='teamspaces'] .sidebar-section-title {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.sidebar [data-sidebar-library-section='teamspaces'] .sidebar-section-left > svg:first-child {
+  background: var(--bg-hover);
+  border-radius: 4px;
+  padding: 3px;
+  width: 20px;
+  height: 20px;
+  margin-inline-end: 6px;
+}
+.sidebar .sidebar-workspace-row {
+  flex: none;
+  padding: 7px 8px;
+  border-top: 1px solid var(--border-color);
+}
+.sidebar-workspace-row .sidebar-header-btn {
+  min-width: 0;
+  min-height: 28px;
+  padding-block: 4px;
+  grid-template-columns: 20px minmax(0,1fr) 16px;
+}
+.sidebar-workspace-row .sidebar-icon {
+  width: 20px;
+  height: 20px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+.sidebar-workspace-row .sidebar-action-btn {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  justify-content: center;
+  padding: 0;
+  flex: none;
+}
+.sidebar-search-button:hover { background: var(--bg-hover); }
+.workspace-account-menu[role='dialog'] {
+  padding: 8px;
+  background: var(--bg-primary);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 10%);
+}
+.workspace-account-menu .workspace-account-row { min-height: 28px; padding: 4px 6px; }
+@media (max-height: 480px) {
+  .sidebar .sidebar-toolbar { padding-block: 4px; }
+  .sidebar .sidebar-tabs-area { margin-block: 3px; }
+  .sidebar .sidebar-new-page { margin-top: 0; }
+  .workspace-account-menu .workspace-menu-actions { padding-block: 2px; }
+}

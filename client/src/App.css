@@ -1,7 +1,7 @@
 /* ── CSS Variables (Theme) ── */
 :root {
-  --sidebar-width: 248px;
-  --sidebar-row-height: 28px;
+  --sidebar-width: 270px;
+  --sidebar-row-height: 31px;
   --page-width: 840px;
   --page-gutter: 24px;
   --bg-primary: #fff;

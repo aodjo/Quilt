@@ -38,6 +38,8 @@
   "login.ssoErrorFailed": "Sign-in could not be completed. Try again.",
   "sidebar.settings": "Settings",
   "sidebar.logout": "Log out",
+  "sidebar.teamAdd": "Add new",
+  "sidebar.searchPrompt": "Search or ask anything",
   "sidebar.search": "Search",
   "inbox.title": "Inbox",
   "inbox.pin": "Pin inbox",

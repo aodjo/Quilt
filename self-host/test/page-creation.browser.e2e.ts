@@ -1105,7 +1105,15 @@ try {
   const workspaceButton = page.locator('.sidebar-header-btn');
   const beforeScroll = (await workspaceButton.boundingBox())!;
   const actionPosition = (await newPageButton.boundingBox())!;
-  assert.ok(beforeScroll.y >= 8);
+  assert.ok(beforeScroll.y > 350 && beforeScroll.y + beforeScroll.height <= 408);
+  await workspaceButton.click();
+  const switcherBounds = (await workspaceMenu.boundingBox())!;
+  assert.equal(switcherBounds.width, 300);
+  assert.ok(switcherBounds.y >= 8 && switcherBounds.y + switcherBounds.height <= beforeScroll.y);
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await workspaceMenu.locator('.workspace-menu-actions button').nth(1).evaluate(button => button === document.activeElement));
+  await page.keyboard.press('Escape');
+  await workspaceButton.and(page.locator(':focus')).waitFor();
   const sidebarList = page.locator('.sidebar-nav');
   await sidebarList.hover();
   await page.mouse.wheel(0, 360);

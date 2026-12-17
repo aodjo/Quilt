@@ -89,12 +89,22 @@ export function WorkspaceMenu({ user, onClose, onOpenSettings, anchor, menuRef }
       aria-label={t('workspace.switcher')}
       style={{
         width: menuWidth,
-        top: anchor.top,
+        bottom: window.innerHeight - anchor.top,
         left: Math.max(8, Math.min(anchor.left, window.innerWidth - menuWidth - 8)),
-        maxHeight: Math.min(560, Math.max(120, window.innerHeight - anchor.top - 12)),
+        maxHeight: Math.min(560, Math.max(120, anchor.top - 8)),
       }}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
+        if (!more && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+          const actions = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:enabled,a[href]'));
+          if (!actions.length) return;
+          const index = actions.indexOf(document.activeElement as HTMLElement);
+          const next = e.key === 'Home' ? 0 : e.key === 'End' ? actions.length - 1 :
+            (index + (e.key === 'ArrowDown' ? 1 : -1) + actions.length) % actions.length;
+          e.preventDefault();
+          e.stopPropagation();
+          actions[next].focus();
+        }
         if (e.key === 'Escape') {
           e.stopPropagation();
           if (more) {

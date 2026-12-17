@@ -8,7 +8,7 @@ import type { LibraryPreferences } from '../../../worker/src/lib/library-types';
 
 import { useState, useCallback, useRef, useEffect, type Ref } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronsUpDown, House, LibraryBig, SquarePen, X } from 'lucide-react';
+import { ChevronDown, House, LibraryBig, SquarePen, X } from 'lucide-react';
 import { useNavigate, Link, NavLink } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
@@ -97,7 +97,7 @@ export function Sidebar({
   };
 
   const toggleSection = (key: string) => {
-    setSectionOpen((prev) => ({ ...prev, [key]: !prev[key] }));
+    setSectionOpen((prev) => ({ ...prev, [key]: prev[key] === false }));
   };
 
   useEffect(() => {
@@ -265,26 +265,10 @@ export function Sidebar({
 
   const toolbar = (
     <div className="sidebar-toolbar">
-      <div className="sidebar-workspace-row">
-        <button
-          type="button"
-          className="sidebar-header-btn"
-          aria-label={t('workspace.switcher')}
-          aria-haspopup="dialog"
-          aria-expanded={userMenu}
-          onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            setMenuAnchor({ top: rect.bottom + 6, left: rect.left });
-            setUserMenu((v) => !v);
-            void workspace.refresh().catch(() => {});
-          }}
-          ref={userMenuRef}
-        >
-          <span className="sidebar-icon" aria-hidden="true">
-            {Array.from(workspace.active.name)[0]}
-          </span>
-          <span className="sidebar-title">{workspace.active.name}</span>
-          <ChevronsUpDown size={14} aria-hidden="true" />
+      <div className="sidebar-search-row">
+        <button type="button" className="sidebar-search-button" onClick={onSearchOpen} aria-label={t('sidebar.search')}>
+          <span>{t('sidebar.searchPrompt')}</span>
+          <kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}</kbd>
         </button>
         {onCloseNavigation && (
           <button type="button" className="workspace-nav-close" data-workspace-navigation-close=""
@@ -293,22 +277,6 @@ export function Sidebar({
           </button>
         )}
       </div>
-      {userMenu &&
-        user &&
-        createPortal(
-          <WorkspaceMenu
-            user={user}
-            anchor={menuAnchor}
-            menuRef={menuRef}
-            onClose={(restore) => {
-              setUserMenu(false);
-              if (restore) userMenuRef.current?.focus();
-            }}
-            onOpenSettings={() => setShowSettings(true)}
-          />,
-          document.body,
-        )}
-
       <SidebarTabsBar />
 
       {workspace.active.role !== 'guest' && (
@@ -342,78 +310,10 @@ export function Sidebar({
           <House size={16} aria-hidden="true" />
           {t('sidebar.layout.workspaceHome')}
         </NavLink>
-        <button className="sidebar-action-btn" onClick={onSearchOpen}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path
-              d="M11.5 11.5L14 14"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-            <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.5" />
-          </svg>
-          {t('sidebar.search')}
-          <span className="sidebar-action-kbd">Ctrl+K</span>
-        </button>
         <InboxNav />
         <NavLink to="/library" className="sidebar-action-btn sidebar-library-link" data-library-nav="">
           <LibraryBig size={16} aria-hidden="true" />{t('library.title')}
         </NavLink>
-        <Link to="/trash" className="sidebar-action-btn" style={{ textDecoration: 'none' }} onClick={(event) => {
-          if (!onTrashOpen || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
-              event.shiftKey || event.altKey) return;
-          event.preventDefault();
-          onTrashOpen(event.currentTarget);
-        }}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path d="M2.5 4.5h11" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
-            <path
-              d="M6.5 2.5h3a1 1 0 011 1v1h-5v-1a1 1 0 011-1z"
-              stroke="currentColor"
-              strokeWidth="1.25"
-            />
-            <path
-              d="M4 4.5l.5 8.5a1 1 0 001 1h5a1 1 0 001-1l.5-8.5"
-              stroke="currentColor"
-              strokeWidth="1.25"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M6.5 7v4M9.5 7v4"
-              stroke="currentColor"
-              strokeWidth="1.25"
-              strokeLinecap="round"
-            />
-          </svg>
-          {t('sidebar.trash')}
-        </Link>
-        {onToggleTheme && (
-          <button className="sidebar-action-btn" onClick={onToggleTheme}>
-            {theme === 'dark' ? (
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <circle cx="8" cy="8" r="3.5" stroke="currentColor" strokeWidth="1.25" />
-                <path
-                  d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.75 3.75l1.06 1.06M11.19 11.19l1.06 1.06M3.75 12.25l1.06-1.06M11.19 4.81l1.06-1.06"
-                  stroke="currentColor"
-                  strokeWidth="1.25"
-                  strokeLinecap="round"
-                />
-              </svg>
-            ) : (
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M13.5 9.5a5.5 5.5 0 01-7-7 5.5 5.5 0 107 7z"
-                  stroke="currentColor"
-                  strokeWidth="1.25"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            )}
-            {theme === 'dark' ? t('sidebar.lightMode') : t('sidebar.darkMode')}
-          </button>
-        )}
       </div>
     </div>
   );
@@ -465,6 +365,72 @@ export function Sidebar({
           </ul>
         </div>
       )}
+      {sidebarSections?.teamspaces !== false && teams.length > 0 &&
+        <div className="sidebar-team-label">{t('library.teamspaces')}</div>}
+      {/* Team pages */}
+      {sidebarSections?.teamspaces !== false && teams.map((team) => (
+        <div className="sidebar-section" key={team.id} data-sidebar-library-section="teamspaces">
+          <div className="sidebar-section-title" onClick={() => toggleSection(team.id)}>
+            <span className="sidebar-section-left">
+              <House size={16} aria-hidden="true" />
+              {team.isDefault ? t('workspace.sharedPages') : team.name}
+              <svg
+                className={`sidebar-section-chevron-right ${sectionOpen[team.id] !== false ? 'open' : ''}`}
+                width="10"
+                height="10"
+                viewBox="0 0 10 10"
+                fill="none"
+              >
+                <path
+                  d="M3.5 2L6.5 5L3.5 8"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </span>
+            <button
+              type="button"
+              className="sidebar-section-add"
+              disabled={creation.creating}
+              aria-label={t('creation.addTo', { location: team.name })}
+              onClick={(e) => {
+                e.stopPropagation();
+                createDocument({ scope: 'team', teamId: team.id });
+              }}
+            >
+              +
+            </button>
+          </div>
+          {sectionOpen[team.id] !== false && (
+            <>
+              <ul>
+                {(teamTrees[team.id] || []).filter((page) => !page.archived).map((item) => (
+                  <SidebarItem
+                    key={item.id}
+                    item={item}
+                    depth={0}
+                    onContextMenu={handleContextMenu}
+                    onDropItem={handleDropItem}
+                    onNewSubPage={createChildDocument}
+                  />
+                ))}
+              </ul>
+              <button type="button" className="sidebar-empty-add sidebar-team-add"
+                disabled={creation.creating} onClick={() => createDocument({ scope: 'team', teamId: team.id })}>
+                +　{t('sidebar.teamAdd')}
+              </button>
+              <button
+                className="sidebar-team-action"
+                onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}
+              >
+                {t('sidebar.inviteMember')}
+              </button>
+            </>
+          )}
+        </div>
+      ))}
       {/* Personal pages */}
       {workspace.active.role !== 'guest' && sidebarSections?.private !== false && (
         <div className="sidebar-section" data-sidebar-library-section="private">
@@ -526,65 +492,6 @@ export function Sidebar({
             ))}
         </div>
       )}
-      {/* Team pages */}
-      {sidebarSections?.teamspaces !== false && teams.map((team) => (
-        <div className="sidebar-section" key={team.id} data-sidebar-library-section="teamspaces">
-          <div className="sidebar-section-title" onClick={() => toggleSection(team.id)}>
-            <span className="sidebar-section-left">
-              {team.isDefault ? t('workspace.sharedPages') : team.name}
-              <svg
-                className={`sidebar-section-chevron-right ${sectionOpen[team.id] !== false ? 'open' : ''}`}
-                width="10"
-                height="10"
-                viewBox="0 0 10 10"
-                fill="none"
-              >
-                <path
-                  d="M3.5 2L6.5 5L3.5 8"
-                  stroke="currentColor"
-                  strokeWidth="1.25"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </span>
-            <button
-              type="button"
-              className="sidebar-section-add"
-              disabled={creation.creating}
-              aria-label={t('creation.addTo', { location: team.name })}
-              onClick={(e) => {
-                e.stopPropagation();
-                createDocument({ scope: 'team', teamId: team.id });
-              }}
-            >
-              +
-            </button>
-          </div>
-          {sectionOpen[team.id] !== false && (
-            <>
-              <ul>
-                {(teamTrees[team.id] || []).filter((page) => !page.archived).map((item) => (
-                  <SidebarItem
-                    key={item.id}
-                    item={item}
-                    depth={0}
-                    onContextMenu={handleContextMenu}
-                    onDropItem={handleDropItem}
-                    onNewSubPage={createChildDocument}
-                  />
-                ))}
-              </ul>
-              <button
-                className="sidebar-team-action"
-                onClick={() => setModal({ type: 'inviteTeam', teamId: team.id })}
-              >
-                {t('sidebar.inviteMember')}
-              </button>
-            </>
-          )}
-        </div>
-      ))}
       </>}
     </div>
   );
@@ -593,6 +500,99 @@ export function Sidebar({
     <nav id={workspaceNavigationId} className="sidebar" ref={navigationRef} inert={inert} aria-label={t('sidebar.navigation')}>
       {toolbar}
       {navigation}
+      <div className="sidebar-workspace-row">
+        <button
+          type="button"
+          className="sidebar-header-btn"
+          aria-label={t('workspace.switcher')}
+          aria-haspopup="dialog"
+          aria-expanded={userMenu}
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setMenuAnchor({ top: rect.top - 3, left: rect.left });
+            setUserMenu((v) => !v);
+            void workspace.refresh().catch(() => {});
+          }}
+          ref={userMenuRef}
+        >
+          <span className="sidebar-icon" aria-hidden="true">
+            {Array.from(workspace.active.name)[0]}
+          </span>
+          <span className="sidebar-title">{workspace.active.name}</span>
+          <ChevronDown size={14} aria-hidden="true" />
+        </button>
+        <Link to="/trash" className="sidebar-action-btn" aria-label={t('sidebar.trash')} title={t('sidebar.trash')} style={{ textDecoration: 'none' }} onClick={(event) => {
+          if (!onTrashOpen || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+              event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          onTrashOpen(event.currentTarget);
+        }}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="M2.5 4.5h11" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+            <path
+              d="M6.5 2.5h3a1 1 0 011 1v1h-5v-1a1 1 0 011-1z"
+              stroke="currentColor"
+              strokeWidth="1.25"
+            />
+            <path
+              d="M4 4.5l.5 8.5a1 1 0 001 1h5a1 1 0 001-1l.5-8.5"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M6.5 7v4M9.5 7v4"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+            />
+          </svg>
+        </Link>
+        {onToggleTheme && (
+          <button className="sidebar-action-btn" onClick={onToggleTheme}
+            aria-label={theme === 'dark' ? t('sidebar.lightMode') : t('sidebar.darkMode')}
+            title={theme === 'dark' ? t('sidebar.lightMode') : t('sidebar.darkMode')}>
+            {theme === 'dark' ? (
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <circle cx="8" cy="8" r="3.5" stroke="currentColor" strokeWidth="1.25" />
+                <path
+                  d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.75 3.75l1.06 1.06M11.19 11.19l1.06 1.06M3.75 12.25l1.06-1.06M11.19 4.81l1.06-1.06"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                />
+              </svg>
+            ) : (
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M13.5 9.5a5.5 5.5 0 01-7-7 5.5 5.5 0 107 7z"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            )}
+          </button>
+        )}
+      </div>
+      {userMenu &&
+        user &&
+        createPortal(
+          <WorkspaceMenu
+            user={user}
+            anchor={menuAnchor}
+            menuRef={menuRef}
+            onClose={(restore) => {
+              setUserMenu(false);
+              if (restore) userMenuRef.current?.focus();
+            }}
+            onOpenSettings={() => setShowSettings(true)}
+          />,
+          document.body,
+        )}
+
 
       {menu && (
         <ContextMenu
@@ -648,14 +648,6 @@ export function Sidebar({
         }}
         onClose={closeModal}
       />
-
-      <div className="sidebar-credit">
-        Powered by{' '}
-        <a href="https://github.com/aodjo/Quilt" target="_blank" rel="noopener noreferrer">
-          Quilt
-        </a>{' '}
-        v{__APP_VERSION__}
-      </div>
 
       <SettingsModal open={showSettings} onClose={() => setShowSettings(false)} />
     </nav>
