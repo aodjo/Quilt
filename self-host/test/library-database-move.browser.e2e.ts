@@ -1902,8 +1902,12 @@ try {
     weekDate(day).locator(`[data-row-id="${id}"] .qdb-calendar-row, .qdb-calendar-row[data-row-id="${id}"]`);
   const dragExistingEvent = async (id: string, from: string, to: string) => {
     const event = calendarSpanAt(from, id).locator('.qdb-calendar-row');
-    await event.dragTo(weekDate(to), {
-      sourcePosition: { x: await calendarX(event, from), y: 8 }, targetPosition: { x: 12, y: 76 },
+    // The number of overlapping events varies by weekday. Drop below the
+    // event lanes so an existing range cannot intercept the target.
+    const destination = weekDate(to);
+    const y = await destination.evaluate(el => el.clientHeight - 6);
+    await event.dragTo(destination, {
+      sourcePosition: { x: await calendarX(event, from), y: 8 }, targetPosition: { x: 12, y },
     });
   };
   await eventButton(calendarThursday, singleEventId).waitFor();
