@@ -28,6 +28,7 @@ export interface CustomBlockRenderer {
  * @property icon - Icon emoji or URL for the page
  */
 export interface MentionPageItem {
+  isChild?: boolean;
   id: string;
   title: string;
   icon: string;

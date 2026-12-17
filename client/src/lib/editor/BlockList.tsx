@@ -198,7 +198,16 @@ export function BlockList() {
     const current = editable.closest<HTMLElement>('.quilt-block')!;
     const neighbor = previous ? current.previousElementSibling : current.nextElementSibling;
     const next = neighbor?.querySelector<HTMLElement>('.quilt-editable');
-    if (!next || next.closest('.quilt-block-list') !== listRef.current) return;
+    if (!next) {
+      const child = neighbor?.querySelector<HTMLElement>(':scope > .quilt-child-link');
+      if (child && !e.shiftKey && (previous ? getCursorOffset(editable) === 0 :
+          getCursorOffset(editable) === editable.textContent?.length)) {
+        e.preventDefault();
+        child.focus();
+      }
+      return;
+    }
+    if (next.closest('.quilt-block-list') !== listRef.current) return;
 
     let point = normalizeToTextNode(next, 0, previous);
     if (vertical) {
@@ -295,6 +304,26 @@ export function BlockList() {
     const target = e.target as HTMLElement;
     if (target.closest('.quilt-block-list') !== listRef.current ||
         target.closest('input, textarea, select, button')) return;
+    const link = target.closest<HTMLElement>('.quilt-child-link');
+    if (link) {
+      if (!e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.startsWith('Arrow')) {
+        e.preventDefault();
+        const index = outline.blocks.findIndex(block => block.id === findBlockId(link));
+        const back = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
+        const adjacent = outline.blocks[index + (back ? -1 : 1)];
+        if (adjacent) focusBlockNow(adjacent.id, back ? 'end' : 'start');
+      } else if (e.key === 'Escape') {
+        const block = outline.blocks.find(block => block.id === findBlockId(link));
+        if (block) {
+          e.preventDefault();
+          selectBlocks([block]);
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA' && !e.shiftKey) {
+        e.preventDefault();
+        selectBlocks(state.blocks);
+      }
+      return;
+    }
     const editable = target.closest<HTMLElement>('.quilt-editable');
     const selection = window.getSelection();
     if (!selection || !editable || contextMenu) return;
@@ -386,7 +415,12 @@ export function BlockList() {
         // Clicking empty area below blocks moves cursor to end of the last block.
         if (target === listRef.current && outline.blocks.length > 0) {
           e.preventDefault();
-          focusBlock(outline.blocks[outline.blocks.length - 1].id, 'end');
+          const last = outline.blocks[outline.blocks.length - 1];
+          if (listRef.current?.querySelector(':scope > .quilt-block:last-child > .quilt-child-link')) {
+            const paragraph = createBlock('paragraph');
+            flushSync(() => dispatch({ type: 'INSERT_BLOCK_AFTER', afterId: last.id, block: paragraph }));
+            focusBlockNow(paragraph.id, 'start');
+          } else focusBlock(last.id, 'end');
           dragState.current = null;
           return;
         }
@@ -404,7 +438,7 @@ export function BlockList() {
         };
       }
     },
-    [selectedBlockIds.size, clearSelection, outline.blocks, formatToolbar],
+    [selectedBlockIds.size, clearSelection, outline.blocks, formatToolbar, dispatch],
   );
 
   /**

@@ -26,7 +26,10 @@ export function focusBlockNow(blockId: string, position: 'start' | 'end' | numbe
   const el = document.querySelector(
     `[data-block-id="${blockId}"] [contenteditable="true"]`,
   ) as HTMLElement | null;
-  if (!el) return;
+  if (!el) {
+    document.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(blockId)}"] > .quilt-child-link`)?.focus();
+    return;
+  }
   el.focus();
 
   const sel = window.getSelection();

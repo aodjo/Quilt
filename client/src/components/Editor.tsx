@@ -649,6 +649,7 @@ export function Editor({ pageId, preview }: Props) {
                       onChange={handleChange}
                       theme={theme}
                       mentionPages={Object.values(pages).map((p) => ({
+                        isChild: p.type === 'doc' && p.parentId === pageId,
                         id: p.id,
                         title: p.title,
                         icon: p.icon,

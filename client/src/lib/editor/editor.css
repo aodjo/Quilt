@@ -1769,3 +1769,38 @@ body.quilt-grabbing * {
 [data-theme='dark'] .quilt-code-content .token.variable {
   color: #ffa657;
 }
+
+
+/* A standalone reference to a direct child follows the current page metadata. */
+.quilt-block > .quilt-child-link.quilt-mention-page {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px;
+  border-radius: 4px;
+  color: var(--text-primary);
+  background: transparent;
+  text-decoration: none;
+}
+.quilt-block > .quilt-child-link.quilt-mention-page:hover {
+  background: var(--bg-hover);
+}
+.quilt-child-link > :first-child {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  flex: none;
+  color: var(--text-secondary);
+}
+.quilt-child-link > :last-child {
+  overflow-wrap: anywhere;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 24%, transparent);
+  text-underline-offset: 3px;
+}
+.quilt-block:has(> .quilt-child-link) > .quilt-drag-handle {
+  top: 7px;
+  height: 26px;
+}
