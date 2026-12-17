@@ -256,11 +256,13 @@ function LoginRedirect() {
 
 function AuthenticatedApp({
   user,
+  isAdmin,
   refreshUser,
   theme,
   toggleTheme,
 }: {
   user: User;
+  isAdmin: boolean;
   refreshUser: () => void;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
@@ -402,6 +404,7 @@ function AuthenticatedApp({
                 libraryPreferences={library.data?.preferences}
                 onRefresh={refresh}
                 user={user}
+                isAdmin={isAdmin}
                 onSearchOpen={() => { closeNavigation(false); setSearchOpen(true); }}
                 onTrashOpen={openTrash}
                 theme={theme}
@@ -530,6 +533,7 @@ export default function App() {
                 user ? (
                   <WorkspaceProvider key={user.id} user={user}>
                     <AuthenticatedApp
+                      isAdmin={isAdmin}
                       user={user}
                       refreshUser={refreshUser}
                       theme={theme}

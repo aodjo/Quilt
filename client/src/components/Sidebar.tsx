@@ -8,7 +8,7 @@ import type { LibraryPreferences } from '../../../worker/src/lib/library-types';
 
 import { useState, useCallback, useRef, useEffect, type Ref } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, House, LibraryBig, SquarePen, X } from 'lucide-react';
+import { ChevronDown, House, LibraryBig, ShieldCheck, SquarePen, X } from 'lucide-react';
 import { useNavigate, Link, NavLink } from 'react-router-dom';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
@@ -30,6 +30,7 @@ interface Props {
   libraryPreferences?: LibraryPreferences;
   onRefresh: () => void;
   user?: User | null;
+  isAdmin: boolean;
   onSearchOpen?: () => void;
   onTrashOpen?: (button: HTMLAnchorElement) => void;
   theme?: 'light' | 'dark';
@@ -58,6 +59,7 @@ export function Sidebar({
   libraryPreferences,
   onRefresh,
   user,
+  isAdmin,
   onSearchOpen,
   onTrashOpen,
   theme,
@@ -314,6 +316,12 @@ export function Sidebar({
         <NavLink to="/library" className="sidebar-action-btn sidebar-library-link" data-library-nav="">
           <LibraryBig size={16} aria-hidden="true" />{t('library.title')}
         </NavLink>
+        {isAdmin && (
+          <Link to="/admin" className="sidebar-action-btn">
+            <ShieldCheck size={16} aria-hidden="true" />
+            {t('workspace.admin')}
+          </Link>
+        )}
       </div>
     </div>
   );
