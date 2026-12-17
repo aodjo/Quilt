@@ -220,3 +220,23 @@ test('concurrent username claims have one winner and never overwrite the losing 
     f.close();
   }
 });
+
+test('admin overview counts invites until the first Google sign-in', async () => {
+  const f = fixture();
+  try {
+    const admin = await f.cookie('admin');
+    const pending = async () => {
+      const response = await f.request('/api/auth/admin/overview', admin);
+      assert.equal(response.status, 200);
+      const data = await response.json() as { counts: { pendingInvites: number } };
+      return data.counts.pendingInvites;
+    };
+    f.db.sqlite.exec(`INSERT INTO users(id,username,email,created_at,updated_at)
+      VALUES ('invite','invite','invite@example.test',1,1)`);
+    assert.equal(await pending(), 1);
+    f.db.sqlite.exec("UPDATE users SET google_sub='invite-sub',email_verified=1 WHERE id='invite'");
+    assert.equal(await pending(), 0);
+  } finally {
+    f.close();
+  }
+});

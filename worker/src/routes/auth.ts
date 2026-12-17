@@ -460,7 +460,7 @@ authRouter.get('/admin/overview', async (c) => {
       counts: {
         users: users.length,
         teams: teams.length,
-        pendingInvites: 0,
+        pendingInvites: users.filter((user) => !user.googleSub).length,
         configuredProviders: providers.filter((p) => Boolean(p.key)).length,
       },
       admin: toAdminUser(c.get('user'), c.env.ADMIN_EMAIL),
