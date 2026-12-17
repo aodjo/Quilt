@@ -16,7 +16,7 @@ import { AiChat } from './AiChat';
 import { QuiltEditor, parseContent, serializeBlocks, isParseError } from '../lib/editor';
 import type { Block } from '../lib/editor';
 import { DASHBOARD_NAME_LIMIT, type DatabaseBlockMode } from '../../../worker/src/lib/database-block';
-import { ApiError, createDatabaseBlock, type Page } from '../lib/api';
+import { ApiError, createDatabaseBlock, createPage, type Page } from '../lib/api';
 import { linkedDatabaseViewPath } from '../lib/databaseView';
 import { focusBlock } from '../lib/editor/selection';
 import { useNavigate } from 'react-router-dom';
@@ -629,6 +629,17 @@ export function Editor({ pageId, preview }: Props) {
                     <QuiltEditor
                       key={`${pageId}-${editorKey}-${collaboration.mode}`}
                       initialBlocks={initialBlocks}
+                      childPages={page?.type === 'doc' && !page.wrappedKey && user &&
+                        (permission === 'edit' || permission === 'full') &&
+                        (page.scope === 'team' || page.ownerId === user.id) ? {
+                          save: async () => await flush() && (await collaboration.client?.waitForPendingUpdates() ?? true),
+                          create: (title, creationId) => createPage({
+                            parentId: pageId, title, creationId, scope: page.scope,
+                            teamId: page.teamId, workspaceId: page.workspaceId,
+                          }),
+                          refresh: () => { void refreshPages().catch(() => {}); },
+                          open: id => navigate(`/${id}`),
+                        } : undefined}
                       linkedDatabasePageId={page?.type === 'doc' && !page.wrappedKey ? pageId : undefined}
                       onCreateDatabase={page?.type === 'doc' && !page.wrappedKey &&
                         (permission === 'edit' || permission === 'full')

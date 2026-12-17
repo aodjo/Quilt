@@ -6,6 +6,8 @@
  */
 import { useCallback, useRef, useEffect } from 'react';
 import { EditorProvider, useEditorContext } from './EditorContext';
+import { useChildPageCommand } from './useChildPageCommand';
+import { useI18n } from '../../i18n';
 import { BlockList } from './BlockList';
 import { ContextMenu } from './ContextMenu';
 import { SlashMenu } from './SlashMenu';
@@ -30,14 +32,17 @@ import './editor.css';
  * @param props.theme - Color theme ('light' or 'dark')
  * @returns Editor UI with block list and overlay menus
  */
-function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaboration }: {
+function EditorInner({ theme, childPages, linkedDatabasePageId, onCreateDatabase, collaboration }: {
   theme: string;
+  childPages?: QuiltEditorProps['childPages'];
   linkedDatabasePageId?: string;
   onCreateDatabase?: QuiltEditorProps['onCreateDatabase'];
   collaboration?: QuiltEditorProps['collaboration'];
 }) {
   const { openFormatToolbar, closeFormatToolbar, formatToolbar, undo, redo, dispatch, outline,
     linkedDatabaseAnchor, setLinkedDatabaseAnchor } = useEditorContext();
+  const { t } = useI18n();
+  const child = useChildPageCommand(childPages);
   const editorRef = useRef<HTMLDivElement>(null);
   useRowTextCommentShortcut(editorRef, collaboration, closeFormatToolbar);
   const dismissPicker = () => {
@@ -169,10 +174,13 @@ function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaborat
   }, [undo, redo, formatToolbar, closeFormatToolbar]);
 
   return (
-    <div ref={editorRef} className="quilt-editor" data-theme={theme} onMouseUp={handleMouseUp}>
+    <div ref={editorRef} className="quilt-editor" data-theme={theme} onMouseUp={handleMouseUp} onKeyDown={child.onKeyDown}>
+      {child.busy && <p role="status" className="document-database-creation-status">{t('editor.creatingChild')}</p>}
+      {child.error && <p role="alert" className="document-database-creation-status">{child.error}</p>}
       <BlockList />
       <ContextMenu />
       <SlashMenu
+        onCreateChild={child.insert}
         onLinkedDatabase={linkedDatabasePageId ? addDatabasePlaceholder : undefined}
         onCreateDatabase={onCreateDatabase}
       />
@@ -209,6 +217,7 @@ function EditorInner({ theme, linkedDatabasePageId, onCreateDatabase, collaborat
  */
 export function QuiltEditor({
   initialBlocks,
+  childPages,
   linkedDatabasePageId,
   onCreateDatabase,
   collaboration,
@@ -227,6 +236,7 @@ export function QuiltEditor({
       mentionPages={mentionPages}
     >
       <EditorInner
+        childPages={childPages}
         theme={theme}
         linkedDatabasePageId={linkedDatabasePageId}
         onCreateDatabase={onCreateDatabase}

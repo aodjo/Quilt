@@ -13,11 +13,12 @@ import { AiPromptInput } from './AiPromptInput';
 import type { BlockType, BlockProps, QuiltEditorProps } from './types';
 import type { DatabaseBlockMode } from '../../../../worker/src/lib/database-block';
 import { focusBlock, focusBlockNow } from './selection';
-import { ClipboardList, Database, LayoutDashboard, Map as MapIcon, Newspaper, Sparkles, Table2 } from 'lucide-react';
+import { ClipboardList, Database, FileText, LayoutDashboard, Map as MapIcon, Newspaper, Sparkles, Table2 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
 /** Search aliases mapping labels to searchable terms. */
 const SEARCH_ALIASES: Record<string, string[]> = {
+  'block.page': ['page', 'subpage', '페이지', '하위 페이지'],
   'block.paragraph': ['text', 'paragraph', 'p', '텍스트', '텍', '텍스'],
   'block.heading1': ['h1', 'heading1', 'heading 1', '제목1', '제목', '제'],
   'block.heading2': ['h2', 'heading2', 'heading 2', '제목2', '제목', '제'],
@@ -126,6 +127,10 @@ const BLOCK_ITEMS: SlashItem[] = BLOCK_TYPES.map((item) => ({
   ...item,
   searchAliasKey: item.labelKey,
 }));
+const CHILD_PAGE_ITEM: SlashItem = {
+  type: 'paragraph', labelKey: 'block.page', searchAliasKey: 'block.page',
+  icon: <FileText size={18} strokeWidth={1.75} />,
+};
 const LINKED_DATABASE_ITEM: SlashItem = {
   type: 'linkedDatabase',
   labelKey: 'dbx.link.insert',
@@ -232,11 +237,13 @@ function searchScore(item: SlashItem, label: string, query: string) {
 function SlashCommands({
   menu,
   onAiAction,
+  onCreateChild,
   onLinkedDatabase,
   onCreateDatabase,
 }: {
   menu: SlashMenuState;
   onAiAction: (action: string, blockId: string) => void;
+  onCreateChild?: (blockId: string) => void;
   onLinkedDatabase?: (blockId: string) => void;
   onCreateDatabase?: QuiltEditorProps['onCreateDatabase'];
 }) {
@@ -252,6 +259,7 @@ function SlashCommands({
     listId = useId();
   const blockItems = [
     ...BLOCK_ITEMS,
+    ...(onCreateChild ? [CHILD_PAGE_ITEM] : []),
     ...(onCreateDatabase ? CREATE_DATABASE_ITEMS : []),
     ...(onLinkedDatabase ? [LINKED_DATABASE_ITEM] : []),
   ];
@@ -336,6 +344,11 @@ function SlashCommands({
   }, [selectedIndex, menu.filter]);
 
   const select = (item: SlashItem) => {
+    if (item === CHILD_PAGE_ITEM) {
+      closeSlashMenu();
+      onCreateChild?.(menu.blockId);
+      return;
+    }
     if (item.databaseMode) {
       closeSlashMenu();
       onCreateDatabase?.(menu.blockId, item.databaseMode);
@@ -514,7 +527,8 @@ function SlashCommands({
   );
 }
 
-export function SlashMenu({ onLinkedDatabase, onCreateDatabase }: {
+export function SlashMenu({ onCreateChild, onLinkedDatabase, onCreateDatabase }: {
+  onCreateChild?: (blockId: string) => void;
   onLinkedDatabase?: (blockId: string) => void;
   onCreateDatabase?: QuiltEditorProps['onCreateDatabase'];
 }) {
@@ -533,6 +547,7 @@ export function SlashMenu({ onLinkedDatabase, onCreateDatabase }: {
       key={`${slashMenu.blockId}-${slashMenu.mode}`}
       menu={slashMenu}
       onAiAction={(action, blockId) => setAiAction({ action, blockId })}
+      onCreateChild={onCreateChild}
       onLinkedDatabase={onLinkedDatabase}
       onCreateDatabase={onCreateDatabase}
     />

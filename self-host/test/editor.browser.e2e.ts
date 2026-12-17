@@ -626,6 +626,57 @@ try {
   assert.deepEqual(await styled('[style*="line-through"]'), ['o', 'Ch']);
   assert.deepEqual(await editable.allTextContents(), initial);
   console.log('Verified whole-block and partial text formatting, combined styles, undo and persistence.');
+  const pageDoc = await makePage('하위 페이지 만들기');
+  await page.goto(`${origin}/${pageDoc.id}`);
+  await editable.first().click();
+  await type('keep');
+  await press('Enter');
+  await type('Part one');
+  await press('Enter');
+  await type('Part two');
+  await press('Escape');
+  await press('Shift+ArrowUp');
+  const creationIds: string[] = [];
+  await page.route(`${origin}/api/pages`, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    creationIds.push(route.request().postDataJSON().creationId);
+    if (creationIds.length !== 2) return route.continue();
+    const committed = await route.fetch();
+    assert.equal(committed.status(), 200);
+    await route.fulfill({ status: 503, json: { error: 'Lost response' } });
+  });
+  await press('ControlOrMeta+Alt+Digit9');
+  await body.getByRole('alert').waitFor();
+  assert.deepEqual(await editable.allTextContents(), ['keep', 'Part one', 'Part two']);
+  await press('ControlOrMeta+Alt+Digit9');
+  const pageLinks = body.locator('.quilt-mention-page');
+  await pageLinks.nth(1).waitFor();
+  assert.deepEqual(await pageLinks.allTextContents(), ['Part one', 'Part two']);
+  const childIds = await pageLinks.evaluateAll(els => els.map(el => el.getAttribute('data-mention-id')));
+  assert.equal(new Set(childIds).size, 2);
+  assert.deepEqual(creationIds, [...childIds, ...childIds]);
+  await page.unroute(`${origin}/api/pages`);
+  for (const [i, id] of childIds.entries()) {
+    const child = await request<Page>(`/api/pages/${id}`);
+    assert.equal(child.parentId, pageDoc.id);
+    assert.equal(child.title, i ? 'Part two' : 'Part one');
+    assert.equal(child.workspaceId, workspace.id);
+  }
+  await page.locator('.document-presence[data-state="saved"]').waitFor();
+  await page.reload();
+  await pageLinks.last().waitFor();
+  await pageLinks.last().click();
+  await page.waitForURL(`${origin}/${childIds[1]}`);
+  await editable.first().click();
+  await type('/page');
+  await query.press('Enter');
+  await page.waitForURL(url => url.pathname !== '/' + childIds[1]);
+  const subId = new URL(page.url()).pathname.slice(1);
+  assert.equal((await request<Page>(`/api/pages/${subId}`)).parentId, childIds[1]);
+  await page.goto(`${origin}/${childIds[1]}`);
+  await pageLinks.first().waitFor();
+  assert.equal(await pageLinks.first().getAttribute('data-mention-id'), subId);
+  console.log('Verified page conversion, hierarchy, navigation, /page and saved child references.');
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified block shortcuts, heading levels, task state, selection replacement, join, paste, IME guard, peer and reload.');
 } finally {
