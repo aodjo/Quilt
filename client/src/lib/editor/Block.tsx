@@ -25,17 +25,8 @@ import { createBlock } from './utils';
 import { focusBlockNow, isCursorAtStart, getCursorOffset } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
 
-type Conversion = { type: BlockType['type']; props?: BlockType['props'] };
-const blockKeys: Record<string, Conversion> = {
-  Digit0: { type: 'paragraph' },
-  Digit1: { type: 'heading', props: { level: 1 } },
-  Digit2: { type: 'heading', props: { level: 2 } },
-  Digit3: { type: 'heading', props: { level: 3 } },
-  Digit4: { type: 'checkListItem', props: { checked: false } },
-  Digit5: { type: 'bulletListItem' },
-  Digit6: { type: 'numberedListItem' },
-  Digit7: { type: 'toggle' },
-};
+import { blockKeys, convertBlock, type Conversion } from './blockCommands';
+
 const prefixes = new Map<string, Conversion>([
   ['#', blockKeys.Digit1], ['##', blockKeys.Digit2], ['###', blockKeys.Digit3],
   ['####', { type: 'heading', props: { level: 4 } }],
@@ -226,11 +217,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         focusBlockNow(target, offset);
       };
       const convert = (conversion: Conversion, offset: number, content = block.content) => {
-        const props = { ...block.props };
-        if (conversion.type !== 'heading') delete props.level;
-        if (conversion.type !== 'checkListItem') delete props.checked;
-        replace([block.id], [{ ...block, type: conversion.type, props: { ...props, ...conversion.props }, content }],
-          block.id, offset);
+        replace([block.id], [convertBlock({ ...block, content }, conversion)], block.id, offset);
       };
       const move = (target: BlockType | undefined, position: MovePosition) => {
         if (!target) return;
@@ -271,7 +258,7 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         return;
       }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !slashMenu && !mentionMenu) {
-        if (e.altKey && blockKeys[e.code] && block.type !== 'codeBlock') {
+        if (e.altKey && blockKeys[e.code]) {
           e.preventDefault();
           const conversion = blockKeys[e.code];
           if (conversion.type !== block.type || conversion.props?.level !== block.props.level)

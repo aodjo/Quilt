@@ -20,6 +20,7 @@ import { flushSync } from 'react-dom';
 import { focusBlock, focusBlockNow, getCursorOffset } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { Block, InlineContent } from './types';
+import { blockKeys, convertBlock } from './blockCommands';
 import { duplicateTree, keyboardMove } from './blockTree';
 
 /**
@@ -776,9 +777,42 @@ export function BlockList() {
     };
   }, [outline.blocks, dispatch, closeFormatToolbar, selectBlocks, state.blocks]);
 
+  const updateSelected = (roots: Block[], change: (block: Block) => Block) => {
+    const blocks = roots.map(change);
+    if (!blocks.some((block, index) => block !== roots[index])) return;
+    dispatch({ type: 'REPLACE_BLOCK_RANGE', ids: roots.map(block => block.id), blocks });
+  };
+
   const handleSelectedKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229 || e.altKey) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const mod = e.ctrlKey || e.metaKey;
+    if (e.altKey) {
+      const conversion = blockKeys[e.code];
+      if (mod && !e.shiftKey && conversion) {
+        e.preventDefault();
+        updateSelected(selectedRoots(), block => {
+          if (block.type === conversion.type && block.props.level === conversion.props?.level) return block;
+          return convertBlock(block, conversion);
+        });
+      }
+      return;
+    }
+    if (mod && !e.shiftKey && e.key === 'Enter') {
+      e.preventDefault();
+      const roots = selectedRoots();
+      const task = roots.find(block => block.type === 'checkListItem');
+      if (task) {
+        const checked = !task.props.checked;
+        updateSelected(roots, block => block.type === 'checkListItem' && !!block.props.checked !== checked
+          ? { ...block, props: { ...block.props, checked } } : block);
+      }
+      const toggle = roots.find(block => block.type === 'toggle');
+      if (toggle) {
+        const collapse = !closed.has(toggle.id);
+        for (const block of roots) if (block.type === 'toggle') setClosed(block.id, collapse);
+      }
+      return;
+    }
     if ((!mod && e.key === 'Tab') || (mod && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))) {
       e.preventDefault();
       const roots = selectedRoots();

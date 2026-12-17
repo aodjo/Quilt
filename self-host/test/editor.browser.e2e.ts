@@ -564,6 +564,40 @@ try {
   assert.deepEqual(await editable.allTextContents(), initial);
   assert.deepEqual(await group.allTextContents(), ['Bravo', 'Charlie']);
   console.log('Verified group indentation, movement, selection retention, undo and redo.');
+  const groupTypes = () => selected.evaluateAll(rows => rows.map(row => row.getAttribute('data-type')));
+  for (const [digit, kind] of [[2, 'heading'], [5, 'bulletListItem'], [6, 'numberedListItem'], [4, 'checkListItem']] as const) {
+    await press('ControlOrMeta+Alt+Digit' + digit);
+    assert.deepEqual(await groupTypes(), [kind, kind]);
+    assert.deepEqual(await editable.allTextContents(), initial);
+  }
+  await press('ControlOrMeta+Enter');
+  const checked = body.locator('[role=checkbox][aria-checked=true]');
+  assert.equal(await checked.count(), 2);
+  await press('ControlOrMeta+Alt+Digit4');
+  assert.equal(await checked.count(), 2);
+  await editable.nth(2).press('End');
+  await press('ControlOrMeta+Enter');
+  assert.equal(await checked.count(), 1);
+  await press('Escape');
+  await press('Shift+ArrowUp');
+  await press('ControlOrMeta+Enter');
+  assert.equal(await checked.count(), 0);
+  await press('ControlOrMeta+z');
+  assert.equal(await checked.count(), 1);
+  await press('ControlOrMeta+Alt+Digit7');
+  assert.equal(await selected.locator('.quilt-toggle-empty').count(), 2);
+  await press('ControlOrMeta+Enter');
+  assert.equal(await selected.locator('[aria-expanded=false]').count(), 2);
+  await press('ControlOrMeta+Enter');
+  assert.equal(await selected.locator('.quilt-toggle-empty').count(), 2);
+  await press('ControlOrMeta+Alt+Digit8');
+  assert.deepEqual(await groupTypes(), ['codeBlock', 'codeBlock']);
+  await press('ControlOrMeta+Alt+Digit0');
+  assert.deepEqual(await groupTypes(), ['paragraph', 'paragraph']);
+  assert.deepEqual(await editable.allTextContents(), initial);
+  await at(0, 'paragraph', 'Alpha');
+  await at(3, 'paragraph', 'Delta');
+  console.log('Verified group conversions, mixed checkbox states and toggle shortcuts.');
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified block shortcuts, heading levels, task state, selection replacement, join, paste, IME guard, peer and reload.');
 } finally {
