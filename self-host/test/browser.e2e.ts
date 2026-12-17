@@ -293,6 +293,10 @@ try {
   );
   await admin.goto(`${origin}/admin`);
   await admin.getByRole('heading', { name: 'Admin Dashboard', exact: true }).waitFor();
+  const adminSearch = admin.getByRole('searchbox');
+  await adminSearch.fill('member@example.test');
+  assert.equal(await admin.locator('.admin-table tbody tr').count(), 1);
+  await admin.getByRole('link', { name: 'Google 로그인', exact: true }).click();
   await admin.reload();
   const ssoPanel = admin
     .locator('section')

@@ -1,6 +1,7 @@
 import { UpdateNotice } from './UpdateNotice';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { ArrowLeft, BookOpen, Image, KeyRound, LogOut, Mail, Plus, RefreshCw, Search, ShieldCheck, Users, UsersRound } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type {
   AdminAiProvider,
   AdminOverview,
@@ -73,7 +74,16 @@ function isLogoImage(value: string): boolean {
   return /^\/uploads\/|^https?:\/\//i.test(value.trim());
 }
 
+const sections = [
+  ['users', Users], ['teams', UsersRound], ['aiKeys', KeyRound],
+  ['loginBranding', Image], ['sso', ShieldCheck], ['opsGuide', BookOpen],
+] as const;
+
 export function AdminDashboardPage() {
+  const { hash } = useLocation();
+  const active = sections.find(([key]) => hash === '#' + key)?.[0] ?? 'users';
+  const [query, setQuery] = useState('');
+  const [inviting, setInviting] = useState(false);
   const { t } = useI18n();
   const navigate = useNavigate();
   const [overview, setOverview] = useState<AdminOverview | null>(null);
@@ -129,15 +139,14 @@ export function AdminDashboardPage() {
       setSsoConfig(ssoRes.config);
       setWhitelistText(accessListText(ssoRes.config.allowedEmails, ssoRes.config.allowedDomains));
       setBlacklistText(accessListText(ssoRes.config.blockedEmails, ssoRes.config.blockedDomains));
-      if (!teamOwnerId && usersRes.users.length > 0) {
-        setTeamOwnerId(usersRes.users[0].id);
-      }
-    } catch (e: any) {
-      setError(e?.message || t('admin.errorLoadFailed'));
+      setTeamOwnerId(current => usersRes.users.some(user => user.id === current)
+        ? current : usersRes.users[0]?.id ?? '');
+    } catch (e) {
+      setError((e instanceof Error && e.message) || t('admin.errorLoadFailed'));
     } finally {
       setLoading(false);
     }
-  }, [teamOwnerId, t]);
+  }, [t]);
 
   useEffect(() => {
     load();
@@ -150,8 +159,8 @@ export function AdminDashboardPage() {
     try {
       await task();
       await load();
-    } catch (e: any) {
-      setError(e?.message || t('admin.errorActionFailed'));
+    } catch (e) {
+      setError((e instanceof Error && e.message) || t('admin.errorActionFailed'));
     } finally {
       setBusy(false);
     }
@@ -171,6 +180,8 @@ export function AdminDashboardPage() {
       await createAdminUser({ email: newEmail.trim(), name: newName.trim() });
       setNewEmail('');
       setNewName('');
+      setInviting(false);
+      setQuery('');
     });
   };
 
@@ -284,7 +295,10 @@ export function AdminDashboardPage() {
   const handleLogout = async () => {
     try {
       await logout();
-    } catch {}
+    } catch (e) {
+      setError((e instanceof Error && e.message) || t('admin.errorActionFailed'));
+      return;
+    }
     window.location.href = '/login';
   };
 
@@ -292,52 +306,71 @@ export function AdminDashboardPage() {
     return <div className="admin-dashboard-loading">{t('admin.loading')}</div>;
   }
 
+  const filter = query.trim().toLowerCase();
+  const visibleUsers = users.filter(user => [user.name, user.username, user.email]
+    .some(value => value?.toLowerCase().includes(filter)));
+  const metrics = [
+    ['users', Users, overview?.counts.users],
+    ['teams', UsersRound, overview?.counts.teams],
+    ['pendingInvites', Mail, overview?.counts.pendingInvites],
+    ['aiKeys', KeyRound, overview?.counts.configuredProviders],
+  ] as const;
+
   return (
     <div className="admin-dashboard-page">
-      <div className="admin-dashboard-shell">
-        <header className="admin-dashboard-header">
-          <div>
-            <h1>{t('admin.title')}</h1>
-            <p>{t('admin.subtitle', { username: overview?.admin?.username || 'admin' })}</p>
-          </div>
-          <div className="admin-dashboard-actions">
-            <UpdateNotice manual />
-            <button onClick={() => navigate('/')}>{t('admin.backToSite')}</button>
-            <button onClick={load} disabled={busy}>
-              {t('admin.refresh')}
-            </button>
-            <button onClick={handleLogout}>{t('admin.logout')}</button>
-          </div>
-        </header>
+      <header className="admin-dashboard-header">
+        <button onClick={() => navigate('/')} aria-label={t('admin.backToSite')}>
+          <ArrowLeft size={16} /><span>{t('admin.backToSite')}</span>
+        </button>
+        <div className="admin-dashboard-actions">
+          <UpdateNotice manual />
+          <button onClick={load} disabled={busy} aria-label={t('admin.refresh')} title={t('admin.refresh')}>
+            <RefreshCw size={15} />
+          </button>
+          <button onClick={handleLogout} aria-label={t('admin.logout')} title={t('admin.logout')}>
+            <LogOut size={16} /><span>{t('admin.logout')}</span>
+          </button>
+        </div>
+      </header>
+      <main className="admin-dashboard-shell">
+        <div className="admin-heading">
+          <h1>{t('admin.title')}</h1>
+          <span><ShieldCheck size={15} />{overview?.admin.username}</span>
+        </div>
+        <dl className="admin-dashboard-cards">
+          {metrics.map(([key, Icon, count]) => (
+            <div key={key}>
+              <dt><Icon size={16} />{t('admin.cards.' + key)}</dt>
+              <dd>{count ?? '—'}</dd>
+            </div>
+          ))}
+        </dl>
+        <nav className="admin-nav" aria-label={t('admin.title')}>
+          {sections.map(([key, Icon]) => (
+            <Link key={key} to={'#' + key} aria-current={active === key ? 'page' : undefined}>
+              <Icon size={16} />{t('admin.sections.' + key)}
+            </Link>
+          ))}
+        </nav>
+        {busy && <div className="admin-dashboard-busy" role="status">{t('admin.busy')}</div>}
+        {error && <div className="admin-dashboard-error" role="alert">{error}</div>}
 
-        {busy && <div className="admin-dashboard-busy">{t('admin.busy')}</div>}
-        {error && <div className="admin-dashboard-error">{error}</div>}
-
-        <section className="admin-dashboard-cards">
-          <div className="admin-card">
-            <strong>{t('admin.cards.users')}</strong>
-            <span>{overview?.counts.users ?? 0}</span>
-          </div>
-          <div className="admin-card">
-            <strong>{t('admin.cards.teams')}</strong>
-            <span>{overview?.counts.teams ?? 0}</span>
-          </div>
-          <div className="admin-card">
-            <strong>{t('admin.cards.pendingInvites')}</strong>
-            <span>{overview?.counts.pendingInvites ?? 0}</span>
-          </div>
-          <div className="admin-card">
-            <strong>{t('admin.cards.aiKeys')}</strong>
-            <span>{overview?.counts.configuredProviders ?? 0}</span>
-          </div>
-        </section>
-
-        <div className="admin-panel-grid">
+        {active === 'users' && (
           <section className="admin-panel">
-            <h2>{t('admin.sections.users')}</h2>
-            <form className="admin-inline-form is-single-line" onSubmit={handleCreateUser}>
+            <div className="admin-user-tools">
+              <h2>{t('admin.sections.users')}</h2>
+              <label className="admin-search">
+                <Search size={16} />
+                <input type="search" value={query} onChange={e => setQuery(e.target.value)}
+                  aria-label={t('admin.search')} placeholder={t('admin.search')} />
+              </label>
+              <button className="admin-primary" aria-expanded={inviting} onClick={() => setInviting(!inviting)}>
+                <Plus size={15} />{t('admin.invite')}
+              </button>
+            </div>
+            {inviting && <form className="admin-inline-form admin-invite" onSubmit={handleCreateUser}>
               <input
-                type="email"
+                type="email" required autoFocus
                 value={newEmail}
                 onChange={(e) => setNewEmail(e.target.value)}
                 placeholder={t('admin.placeholder.email')}
@@ -350,47 +383,55 @@ export function AdminDashboardPage() {
               <button type="submit" disabled={busy}>
                 {t('admin.actions.create')}
               </button>
-            </form>
+            </form>}
             <div className="admin-table-wrap">
               <table className="admin-table">
                 <thead>
                   <tr>
-                    <th>{t('admin.table.username')}</th>
-                    <th>{t('admin.table.email')}</th>
                     <th>{t('admin.table.name')}</th>
+                    <th>{t('admin.table.email')}</th>
                     <th>{t('admin.table.status')}</th>
                     <th>{t('admin.table.actions')}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map((user) => (
+                  {visibleUsers.map(user => (
                     <tr key={user.id}>
                       <td>
-                        {user.username}
-                        {user.isDefaultAdmin ? ` ${t('admin.defaultAdminSuffix')}` : ''}
-                      </td>
-                      <td>{user.email || '-'}</td>
-                      <td>{user.name || '-'}</td>
-                      <td>
-                        {user.activated ? t('admin.status.active') : t('admin.status.invited')}
-                      </td>
-                      <td>
-                        <div className="admin-table-actions">
-                          <button
-                            onClick={() => handleDeleteUser(user)}
-                            disabled={busy || user.isDefaultAdmin}
-                          >
-                            {t('admin.actions.delete')}
-                          </button>
+                        <div className="admin-identity">
+                          <span className="admin-avatar">{(user.name || user.username).slice(0, 1).toUpperCase()}</span>
+                          <div>
+                            <strong>{user.name || user.username}</strong>
+                            {user.isDefaultAdmin && <ShieldCheck size={14} aria-label={t('workspace.admin')} />}
+                            <small>@{user.username}</small>
+                          </div>
                         </div>
+                      </td>
+                      <td>{user.email || '—'}</td>
+                      <td>
+                        <span className={user.activated ? 'admin-status active' : 'admin-status'}>
+                          {user.activated ? t('admin.status.active') : t('admin.status.invited')}
+                        </span>
+                      </td>
+                      <td>
+                        {user.isDefaultAdmin ? t('workspace.admin') : (
+                          <div className="admin-table-actions">
+                            <button onClick={() => handleDeleteUser(user)} disabled={busy}>
+                              {t('admin.actions.delete')}
+                            </button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ))}
+                  {!visibleUsers.length && <tr><td colSpan={4}>{t('admin.noResults')}</td></tr>}
                 </tbody>
               </table>
             </div>
           </section>
+        )}
 
+        {active === 'teams' && (
           <section className="admin-panel">
             <h2>{t('admin.sections.teams')}</h2>
             <form className="admin-inline-form" onSubmit={handleCreateTeam}>
@@ -454,184 +495,193 @@ export function AdminDashboardPage() {
               </div>
             ))}
           </section>
-        </div>
+        )}
 
-        <section className="admin-panel">
-          <h2>{t('admin.sections.aiKeys')}</h2>
-          <p className="admin-note">{t('admin.ai.clearToDelete')}</p>
-          <div className="admin-ai-grid">
-            {providers.map((provider) => {
-              const isEditing = Boolean(keyEditByProvider[provider.provider]);
-              const value = isEditing
-                ? keyInputs[provider.provider] || ''
-                : provider.configured
-                  ? provider.masked
-                  : '';
+        {active === 'aiKeys' && (
+          <section className="admin-panel">
+            <h2>{t('admin.sections.aiKeys')}</h2>
+            <p className="admin-note">{t('admin.ai.clearToDelete')}</p>
+            <div className="admin-ai-grid">
+              {providers.map((provider) => {
+                const isEditing = Boolean(keyEditByProvider[provider.provider]);
+                const value = isEditing
+                  ? keyInputs[provider.provider] || ''
+                  : provider.configured
+                    ? provider.masked
+                    : '';
 
-              return (
-                <div key={provider.provider} className="admin-ai-item">
-                  <div className="admin-ai-head">
-                    <div className="admin-ai-provider">
-                      <span className="admin-ai-provider-icon" aria-hidden="true">
-                        {getProviderIcon(provider.provider)}
-                      </span>
-                      <strong>{provider.provider}</strong>
+                return (
+                  <div key={provider.provider} className="admin-ai-item">
+                    <div className="admin-ai-head">
+                      <div className="admin-ai-provider">
+                        <span className="admin-ai-provider-icon" aria-hidden="true">
+                          {getProviderIcon(provider.provider)}
+                        </span>
+                        <strong>{provider.provider}</strong>
+                      </div>
+                      {provider.configured && <span>{provider.masked}</span>}
                     </div>
-                    {provider.configured && <span>{provider.masked}</span>}
-                  </div>
-                  <div className="admin-inline-form is-single-line">
-                    <input
-                      value={value}
-                      onChange={(e) =>
-                        setKeyInputs((prev) => ({ ...prev, [provider.provider]: e.target.value }))
-                      }
-                      placeholder={
-                        isEditing ? t('admin.placeholder.newApiKey') : t('admin.ai.clickEdit')
-                      }
-                      disabled={!isEditing || busy}
-                    />
-                    <div className="admin-inline-actions">
-                      <button
-                        onClick={() =>
-                          handleToggleOrSaveKey(provider.provider, provider.configured)
+                    <div className="admin-inline-form is-single-line">
+                      <input
+                        type={isEditing ? 'password' : 'text'}
+                        value={value}
+                        onChange={(e) =>
+                          setKeyInputs((prev) => ({ ...prev, [provider.provider]: e.target.value }))
                         }
-                        disabled={busy}
-                      >
-                        {isEditing ? t('admin.actions.save') : t('admin.actions.edit')}
-                      </button>
+                        placeholder={
+                          isEditing ? t('admin.placeholder.newApiKey') : t('admin.ai.clickEdit')
+                        }
+                        disabled={!isEditing || busy}
+                      />
+                      <div className="admin-inline-actions">
+                        <button
+                          onClick={() =>
+                            handleToggleOrSaveKey(provider.provider, provider.configured)
+                          }
+                          disabled={busy}
+                        >
+                          {isEditing ? t('admin.actions.save') : t('admin.actions.edit')}
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
-        <section className="admin-panel">
-          <h2>{t('admin.sections.loginBranding')}</h2>
-          <p className="admin-note">{t('admin.note.loginBranding')}</p>
-          <form
-            className="admin-inline-form admin-login-branding-form"
-            onSubmit={handleSaveLoginBranding}
-          >
-            <div className="admin-login-branding-row">
-              <button
-                type="button"
-                className={`admin-login-branding-logo${isLogoImage(loginBranding.logo) ? ' has-image' : ''}`}
-                onClick={() => logoFileRef.current?.click()}
-                disabled={busy}
-                aria-label={t('admin.actions.uploadLogo')}
-                title={t('admin.actions.uploadLogo')}
-              >
-                {isLogoImage(loginBranding.logo) ? (
-                  <img src={loginBranding.logo} alt={t('login.logoAlt')} />
-                ) : (
-                  loginBranding.logo || 'Q'
-                )}
-                <span className="admin-login-branding-logo-overlay" aria-hidden="true">
-                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                    <path
-                      d="M14.5 2.5l3 3L6 17H3v-3L14.5 2.5z"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d="M12 5l3 3"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                </span>
+        {active === 'loginBranding' && (
+          <section className="admin-panel">
+            <h2>{t('admin.sections.loginBranding')}</h2>
+            <p className="admin-note">{t('admin.note.loginBranding')}</p>
+            <form
+              className="admin-inline-form admin-login-branding-form"
+              onSubmit={handleSaveLoginBranding}
+            >
+              <div className="admin-login-branding-row">
+                <button
+                  type="button"
+                  className={`admin-login-branding-logo${isLogoImage(loginBranding.logo) ? ' has-image' : ''}`}
+                  onClick={() => logoFileRef.current?.click()}
+                  disabled={busy}
+                  aria-label={t('admin.actions.uploadLogo')}
+                  title={t('admin.actions.uploadLogo')}
+                >
+                  {isLogoImage(loginBranding.logo) ? (
+                    <img src={loginBranding.logo} alt={t('login.logoAlt')} />
+                  ) : (
+                    loginBranding.logo || 'Q'
+                  )}
+                  <span className="admin-login-branding-logo-overlay" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                      <path
+                        d="M14.5 2.5l3 3L6 17H3v-3L14.5 2.5z"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M12 5l3 3"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </span>
+                </button>
+                <input
+                  value={loginBranding.title}
+                  onChange={(e) => setLoginBranding((prev) => ({ ...prev, title: e.target.value }))}
+                  placeholder={t('admin.placeholder.loginTitle')}
+                  maxLength={60}
+                />
+              </div>
+              {/* The description row deliberately has no logo button: there is one
+                  logo, and the copy of this control that used to sit here opened
+                  the same file picker as the one above it. */}
+              <div className="admin-login-branding-row is-full">
+                <input
+                  value={loginBranding.description}
+                  onChange={(e) =>
+                    setLoginBranding((prev) => ({ ...prev, description: e.target.value }))
+                  }
+                  placeholder={t('admin.placeholder.loginDescription')}
+                  maxLength={160}
+                />
+              </div>
+              <input
+                ref={logoFileRef}
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={handleLogoFileChange}
+              />
+              <button className="admin-login-branding-save" type="submit" disabled={busy}>
+                {t('admin.actions.save')}
               </button>
-              <input
-                value={loginBranding.title}
-                onChange={(e) => setLoginBranding((prev) => ({ ...prev, title: e.target.value }))}
-                placeholder={t('admin.placeholder.loginTitle')}
-                maxLength={60}
-              />
-            </div>
-            {/* The description row deliberately has no logo button: there is one
-                logo, and the copy of this control that used to sit here opened
-                the same file picker as the one above it. */}
-            <div className="admin-login-branding-row is-full">
-              <input
-                value={loginBranding.description}
-                onChange={(e) =>
-                  setLoginBranding((prev) => ({ ...prev, description: e.target.value }))
-                }
-                placeholder={t('admin.placeholder.loginDescription')}
-                maxLength={160}
-              />
-            </div>
-            <input
-              ref={logoFileRef}
-              type="file"
-              accept="image/*"
-              style={{ display: 'none' }}
-              onChange={handleLogoFileChange}
-            />
-            <button className="admin-login-branding-save" type="submit" disabled={busy}>
-              {t('admin.actions.save')}
-            </button>
-          </form>
-        </section>
+            </form>
+          </section>
+        )}
 
-        <section className="admin-panel">
-          <h2>{t('admin.sections.sso')}</h2>
-          <p className="admin-note">{t('admin.note.sso')}</p>
-          <form className="admin-inline-form admin-sso-form" onSubmit={handleSaveSsoConfig}>
-            <label className="admin-sso-toggle">
-              <input
-                type="checkbox"
-                checked={ssoConfig.enabled}
-                onChange={(e) => setSsoConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
-                disabled={busy}
-              />
-              <span>{t('admin.sso.enable')}</span>
-            </label>
-
-            <div className="admin-access-lists">
-              <label className="admin-sso-field">
-                <span className="admin-sso-label">{t('admin.sso.whitelist')}</span>
-                <textarea
-                  aria-label={t('admin.sso.whitelist')}
-                  value={whitelistText}
-                  onChange={(e) => setWhitelistText(e.target.value)}
-                  placeholder={t('admin.placeholder.accessList')}
-                  rows={5}
+        {active === 'sso' && (
+          <section className="admin-panel">
+            <h2>{t('admin.sections.sso')}</h2>
+            <p className="admin-note">{t('admin.note.sso')}</p>
+            <form className="admin-inline-form admin-sso-form" onSubmit={handleSaveSsoConfig}>
+              <label className="admin-sso-toggle">
+                <input
+                  type="checkbox"
+                  checked={ssoConfig.enabled}
+                  onChange={(e) => setSsoConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
                   disabled={busy}
                 />
-                <span className="admin-note">{t('admin.note.whitelist')}</span>
+                <span>{t('admin.sso.enable')}</span>
               </label>
-              <label className="admin-sso-field">
-                <span className="admin-sso-label">{t('admin.sso.blacklist')}</span>
-                <textarea
-                  aria-label={t('admin.sso.blacklist')}
-                  value={blacklistText}
-                  onChange={(e) => setBlacklistText(e.target.value)}
-                  placeholder={t('admin.placeholder.accessList')}
-                  rows={5}
-                  disabled={busy}
-                />
-                <span className="admin-note">{t('admin.note.blacklist')}</span>
-              </label>
-            </div>
 
-            <button className="admin-login-branding-save" type="submit" disabled={busy}>
-              {t('admin.actions.save')}
-            </button>
-          </form>
-        </section>
+              <div className="admin-access-lists">
+                <label className="admin-sso-field">
+                  <span className="admin-sso-label">{t('admin.sso.whitelist')}</span>
+                  <textarea
+                    aria-label={t('admin.sso.whitelist')}
+                    value={whitelistText}
+                    onChange={(e) => setWhitelistText(e.target.value)}
+                    placeholder={t('admin.placeholder.accessList')}
+                    rows={5}
+                    disabled={busy}
+                  />
+                  <span className="admin-note">{t('admin.note.whitelist')}</span>
+                </label>
+                <label className="admin-sso-field">
+                  <span className="admin-sso-label">{t('admin.sso.blacklist')}</span>
+                  <textarea
+                    aria-label={t('admin.sso.blacklist')}
+                    value={blacklistText}
+                    onChange={(e) => setBlacklistText(e.target.value)}
+                    placeholder={t('admin.placeholder.accessList')}
+                    rows={5}
+                    disabled={busy}
+                  />
+                  <span className="admin-note">{t('admin.note.blacklist')}</span>
+                </label>
+              </div>
 
-        <section className="admin-panel">
-          <h2>{t('admin.sections.opsGuide')}</h2>
-          <p className="admin-note">{t('admin.note.noPasswords')}</p>
-          <p className="admin-note">{t('admin.note.defaultAdminProtected')}</p>
-        </section>
-      </div>
+              <button className="admin-login-branding-save" type="submit" disabled={busy}>
+                {t('admin.actions.save')}
+              </button>
+            </form>
+          </section>
+        )}
+
+        {active === 'opsGuide' && (
+          <section className="admin-panel">
+            <h2>{t('admin.sections.opsGuide')}</h2>
+            <p className="admin-note">{t('admin.note.noPasswords')}</p>
+            <p className="admin-note">{t('admin.note.defaultAdminProtected')}</p>
+          </section>
+        )}
+      </main>
     </div>
   );
 }
