@@ -1,3 +1,4 @@
+import { UpdateNotice } from './UpdateNotice';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type {
@@ -300,6 +301,7 @@ export function AdminDashboardPage() {
             <p>{t('admin.subtitle', { username: overview?.admin?.username || 'admin' })}</p>
           </div>
           <div className="admin-dashboard-actions">
+            <UpdateNotice manual />
             <button onClick={() => navigate('/')}>{t('admin.backToSite')}</button>
             <button onClick={load} disabled={busy}>
               {t('admin.refresh')}

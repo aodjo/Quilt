@@ -3,7 +3,22 @@ import react from '@vitejs/plugin-react';
 import pkg from './package.json';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'quilt-update-manifest',
+      generateBundle(_, bundle) {
+        const entry = Object.values(bundle).find(file => file.type === 'chunk' && file.isEntry);
+        if (!entry || entry.type !== 'chunk') this.error('Missing Quilt entry point');
+        const assets = [entry.fileName, ...(entry.viteMetadata?.importedCss ?? [])];
+        this.emitFile({
+          type: 'asset',
+          fileName: 'version.json',
+          source: JSON.stringify({ version: pkg.version, assets }),
+        });
+      },
+    },
+  ],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
   },

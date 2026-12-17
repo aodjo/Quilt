@@ -1,3 +1,4 @@
+import { UpdateNotice } from './components/UpdateNotice';
 import { useState, useEffect, useEffectEvent, useCallback, useRef, createContext, useContext } from 'react';
 import {
   BrowserRouter,
@@ -446,6 +447,7 @@ function AuthenticatedApp({
                   v{__APP_VERSION__}
                 </div>
               </main>
+              {isAdmin && <UpdateNotice key={user.id} />}
               {navigation.open && (
                 <button type="button" className="qdb-mobile-backdrop" data-workspace-navigation-backdrop=""
                   tabIndex={-1} aria-label={t('dbx.closeNavigation')} onClick={() => closeNavigation()} />
