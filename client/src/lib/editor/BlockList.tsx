@@ -20,7 +20,7 @@ import { flushSync } from 'react-dom';
 import { focusBlock, focusBlockNow, getCursorOffset } from './selection';
 import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { Block, InlineContent } from './types';
-import { duplicateTree } from './blockTree';
+import { duplicateTree, keyboardMove } from './blockTree';
 
 /**
  * Gets caret position from screen coordinates.
@@ -778,6 +778,20 @@ export function BlockList() {
 
   const handleSelectedKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229 || e.altKey) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if ((!mod && e.key === 'Tab') || (mod && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))) {
+      e.preventDefault();
+      const roots = selectedRoots();
+      if (!roots.length) return;
+      const firstRow = outline.rows.find(row => row.block === roots[0]);
+      const lastRow = outline.rows.find(row => row.block === roots[roots.length - 1]);
+      if (!firstRow || !lastRow) return;
+      const plan = keyboardMove(firstRow, lastRow, e.key, e.shiftKey, closed);
+      if (!plan) return;
+      if (plan.position === 'inside' || plan.position === 'firstChild') setClosed(plan.target.id, false);
+      dispatch({ type: 'MOVE_BLOCKS', ids: roots.map(block => block.id), toId: plan.target.id, position: plan.position });
+      return;
+    }
     if (e.ctrlKey || e.metaKey) {
       if (e.code === 'KeyA' && !e.shiftKey) {
         e.preventDefault();
@@ -793,11 +807,12 @@ export function BlockList() {
         const sources = new Set(restore ? origin.sources : []);
         const originals = outline.blocks.filter(block => sources.has(block.id));
         duplicateOrigin.current = null;
-        e.currentTarget.blur();
         flushSync(isRedo ? redo : undo);
         if (restore && originals.length && !listRef.current?.querySelector(`[data-block-id="${origin.copies[0]}"]`)) {
           if (origin.offset !== undefined) focusBlockNow(originals[0].id, origin.offset);
           else selectBlocks(originals, origin.anchor);
+        } else if (!listRef.current?.querySelector('.quilt-block-selected')) {
+          e.currentTarget.blur();
         }
       }
       return;

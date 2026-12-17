@@ -18,7 +18,7 @@ import { MathBlock } from './blocks/MathBlock';
 import { UrlEmbedBlock } from './blocks/UrlEmbedBlock';
 import { LinkedDatabaseBlock } from '../../components/database/LinkedDatabaseBlock';
 import type { Block as BlockType, InlineContent } from './types';
-import { type MovePosition } from './blockTree';
+import { keyboardMove, type MovePosition } from './blockTree';
 import { useI18n } from '../../i18n';
 import { EditableContent } from './EditableContent';
 import { createBlock } from './utils';
@@ -258,12 +258,9 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
         }
         if (!e.altKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
           e.preventDefault();
-          const up = e.key === 'ArrowUp';
-          const adjacent = up ? previous : outline.rows[index].next;
-          const into = adjacent && !closed.has(adjacent.id) &&
-            (adjacent.type === 'toggle' || adjacent.children.length > 0);
-          if (into) move(adjacent, up ? 'inside' : 'firstChild');
-          else move(adjacent ?? parent, up ? 'before' : 'after');
+          const row = outline.rows[index];
+          const plan = keyboardMove(row, row, e.key, true, closed);
+          if (plan) move(plan.target, plan.position);
           return;
         }
       }

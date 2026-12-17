@@ -536,6 +536,34 @@ try {
   await type('!');
   await at(0, 'paragraph', 'abcd!ef');
   console.log('Verified block range expansion, contraction and caret or selection restoration after duplicate undo.');
+  const multi = await makePage('다중 블록 편집');
+  await page.goto(`${origin}/${multi.id}`);
+  await editable.first().click();
+  const initial = ['Alpha', 'Bravo', 'Charlie', 'Delta'];
+  for (const label of initial) {
+    if (label !== initial[0]) await press('Enter');
+    await type(label);
+  }
+  await editable.nth(1).press('End');
+  await press('Escape');
+  await press('Shift+ArrowDown');
+  const group = selected.locator('.quilt-editable');
+  const depths = () => blocks.evaluateAll(rows => rows.map(row => Number(row.getAttribute('data-depth'))));
+  await press('Tab');
+  assert.deepEqual(await depths(), [0, 1, 1, 0]);
+  assert.deepEqual(await group.allTextContents(), ['Bravo', 'Charlie']);
+  await press('Shift+Tab');
+  assert.deepEqual(await depths(), [0, 0, 0, 0]);
+  await press('ControlOrMeta+Shift+ArrowDown');
+  assert.deepEqual(await editable.allTextContents(), ['Alpha', 'Delta', 'Bravo', 'Charlie']);
+  await press('ControlOrMeta+Shift+ArrowUp');
+  assert.deepEqual(await editable.allTextContents(), initial);
+  await press('ControlOrMeta+z');
+  assert.deepEqual(await editable.allTextContents(), ['Alpha', 'Delta', 'Bravo', 'Charlie']);
+  await press('ControlOrMeta+Shift+z');
+  assert.deepEqual(await editable.allTextContents(), initial);
+  assert.deepEqual(await group.allTextContents(), ['Bravo', 'Charlie']);
+  console.log('Verified group indentation, movement, selection retention, undo and redo.');
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified block shortcuts, heading levels, task state, selection replacement, join, paste, IME guard, peer and reload.');
 } finally {

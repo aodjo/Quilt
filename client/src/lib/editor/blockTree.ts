@@ -65,6 +65,26 @@ function height(block: Block): number {
 
 export type MovePosition = 'before' | 'after' | 'inside' | 'firstChild';
 
+// For a selected range, only its outside neighbors are valid destinations.
+// Moving into an open branch places the group at the nearest visible edge.
+export function keyboardMove(
+  first: OutlineRow, last: OutlineRow, key: 'Tab' | 'ArrowUp' | 'ArrowDown',
+  shift: boolean, closed: ReadonlySet<string>,
+): { target: Block; position: MovePosition } | undefined {
+  if (first.parent !== last.parent) return;
+  if (key === 'Tab') {
+    const target = shift ? first.parent : first.previous;
+    return target && { target, position: shift ? 'after' : 'inside' };
+  }
+  const up = key === 'ArrowUp';
+  const adjacent = up ? first.previous : last.next;
+  if (adjacent && !closed.has(adjacent.id) && (adjacent.type === 'toggle' || adjacent.children.length)) {
+    return { target: adjacent, position: up ? 'inside' : 'firstChild' };
+  }
+  const target = adjacent ?? first.parent;
+  return target && { target, position: up ? 'before' : 'after' };
+}
+
 export function moveBlocks(
   blocks: Block[], ids: string[], targetId: string, position: MovePosition,
 ): Block[] {
