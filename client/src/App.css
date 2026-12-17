@@ -558,25 +558,7 @@
 .admin-identity strong { font-weight: 550; }
 .admin-identity svg { margin-left: 6px; vertical-align: middle; color: var(--accent); }
 .admin-identity small { display: block; color: var(--admin-subtle); font-size: 12px; }
-.admin-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: 16px;
-  padding: 2px 9px;
-  font-size: 12px;
-  white-space: nowrap;
-  --status-color: #c58b29;
-  background: color-mix(in srgb, var(--status-color) 13%, transparent);
-}
-.admin-status.active { --status-color: #399772; }
-.admin-status::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  background: var(--status-color);
-  border-radius: 50%;
-}
+.admin-status { white-space: nowrap; }
 
 .admin-inline-form {
   display: flex;

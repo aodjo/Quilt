@@ -408,10 +408,8 @@ export function AdminDashboardPage() {
                         </div>
                       </td>
                       <td>{user.email || '—'}</td>
-                      <td>
-                        <span className={user.activated ? 'admin-status active' : 'admin-status'}>
-                          {user.activated ? t('admin.status.active') : t('admin.status.invited')}
-                        </span>
+                      <td className="admin-status">
+                        {user.activated ? t('admin.status.active') : t('admin.status.invited')}
                       </td>
                       <td>
                         {user.isDefaultAdmin ? t('workspace.admin') : (

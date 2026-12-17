@@ -1,10 +1,12 @@
 {
   "ko": [
+    "관리자 사용자 목록에서 로그인 및 초대 상태를 텍스트로만 표시합니다.",
     "업데이트 알림에 빌드 ID와 변경 내역을 추가했습니다.",
     "관리자 메뉴에 마우스를 올려도 배경색이 바뀌지 않습니다.",
     "관리자 화면에 사용자 검색을 추가하고 초대 대기 수를 바로잡았습니다."
   ],
   "en": [
+    "The admin user list now shows sign-in and invitation status as plain text.",
     "Update notices now show build IDs and release notes.",
     "Admin navigation tabs no longer change background on hover.",
     "Added user search and corrected the pending invite count in the admin dashboard."
