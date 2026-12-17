@@ -23,7 +23,7 @@ import type {
   CustomBlockRenderer,
   MentionPageItem,
 } from './types';
-import { toggleRangeStyle, type InlineStyle } from './blockCommands';
+import { toggleRangeStyle, type RangeStyle } from './blockCommands';
 import { deepClone, flattenBlocks } from './utils';
 import { detachBlocks, documentOutline, duplicateTree, editSiblings, moveBlocks, replaceVisibleRange, type MovePosition } from './blockTree';
 import type { CollaborationClient } from './collaboration';
@@ -51,7 +51,7 @@ interface EditorState {
 type HistoryEffect = (redo: boolean, apply: () => void) => Promise<void>;
 
 type EditorAction =
-  | { type: 'STYLE_RANGE'; ids: string[]; style: InlineStyle; start?: number; end?: number }
+  | { type: 'STYLE_RANGE'; ids: string[]; style: RangeStyle; start?: number; end?: number }
   | { type: 'SET_BLOCKS'; blocks: Block[] }
   | { type: 'REPLACE_VISIBLE_RANGE'; ids: string[]; blocks: Block[] }
   | { type: 'REPLACE_BLOCK_RANGE'; ids: string[]; blocks: Block[]; history?: HistoryEffect }

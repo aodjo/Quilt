@@ -42,8 +42,10 @@ export function styleShortcut(code: string, shift: boolean): InlineStyle | undef
 
 // Collect ranges first so a mixed selection receives one consistent change.
 // Text selection omits folded descendants, block selection includes them.
+export type RangeStyle = InlineStyle | { link: string } | { textColor: string } | { backgroundColor: string };
+
 export function toggleRangeStyle(
-  roots: Block[], ids: string[], style: InlineStyle, start = 0, end?: number,
+  roots: Block[], ids: string[], style: RangeStyle, start = 0, end?: number,
 ): Block[] {
   const selected = new Set(ids);
   const parts = new Map<string, [InlineContent[], InlineContent[], InlineContent[]]>();
@@ -59,7 +61,7 @@ export function toggleRangeStyle(
       const [prefix, rest] = splitContentAt(block.content, from);
       const [middle, suffix] = splitContentAt(rest, to - from);
       if (!middle.some(eligible)) continue;
-      if (middle.some(run => run.type === 'text' && eligible(run) && !run.styles[style])) remove = false;
+      if (typeof style === 'string' && middle.some(run => run.type === 'text' && eligible(run) && !run.styles[style])) remove = false;
       parts.set(block.id, [prefix, middle, suffix]);
     }
   }
@@ -74,7 +76,7 @@ export function toggleRangeStyle(
       if (range) {
         const [prefix, middle, suffix] = range;
         const styled = middle.map(run => run.type === 'text' && eligible(run)
-          ? { ...run, styles: { ...run.styles, [style]: !remove } } : run);
+          ? { ...run, styles: { ...run.styles, ...(typeof style === 'string' ? { [style]: !remove } : style) } } : run);
         content = mergeContent(mergeContent(prefix, styled), suffix);
       }
       if (result === blocks) result = blocks.slice();

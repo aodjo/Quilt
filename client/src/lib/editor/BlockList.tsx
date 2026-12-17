@@ -21,6 +21,7 @@ import { focusBlock, focusBlockNow, getCursorOffset, textPoint } from './selecti
 import { contentToText, splitContentAt, mergeContent } from './inline';
 import type { Block, InlineContent } from './types';
 import { blockKeys, convertBlock, styleShortcut } from './blockCommands';
+import { isSafeDocumentLink } from '../../../../worker/src/lib/document-blocks';
 import { duplicateTree, keyboardMove } from './blockTree';
 
 /**
@@ -688,29 +689,36 @@ export function BlockList() {
       const startBlockId = findBlockId(range.startContainer);
       const endBlockId = findBlockId(range.endContainer);
 
-      if (!startBlockId || !endBlockId || startBlockId === endBlockId) return;
+      if (!startBlockId || !endBlockId) return;
 
       if (!listRef.current?.contains(range.startContainer) || !listRef.current.contains(range.endContainer)) return;
-      if (e instanceof KeyboardEvent && (e.ctrlKey || e.metaKey)) {
+      const pasted = e.type === 'paste' && e instanceof ClipboardEvent ? e.clipboardData?.getData('text/plain') : '';
+      const link = pasted && /^(https?:\/\/|mailto:)/i.test(pasted) && !/\s/.test(pasted) &&
+        isSafeDocumentLink(pasted) && URL.canParse(pasted) ? pasted : undefined;
+      if (startBlockId === endBlockId && !link) return;
+      if (link || (e instanceof KeyboardEvent && (e.ctrlKey || e.metaKey))) {
         // Cross-block selections have no focused editing host. Never let Select
         // All expand into the page title, navigation or surrounding workspace.
-        if (!e.shiftKey && (e.code === 'KeyA' || key.toLowerCase() === 'a')) {
+        if (e instanceof KeyboardEvent && !e.shiftKey && (e.code === 'KeyA' || key.toLowerCase() === 'a')) {
           e.preventDefault();
           restoreEditables(listRef.current);
           selectBlocks(state.blocks);
           return;
         }
-        const style = styleShortcut(e.code, e.shiftKey);
+        const style = e instanceof KeyboardEvent ? styleShortcut(e.code, e.shiftKey) : link ? { link } : undefined;
         if (!style) return;
-        e.preventDefault();
         const from = outline.blocks.findIndex(block => block.id === startBlockId);
         const to = outline.blocks.findIndex(block => block.id === endBlockId);
         const first = listRef.current.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(startBlockId)}"] .quilt-editable`);
         const last = listRef.current.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(endBlockId)}"] .quilt-editable`);
         if (!first || !last || from < 0 || to < from) return;
+        if (link && outline.blocks.slice(from, to + 1).some(block =>
+          ['codeBlock', 'mathBlock', 'linkedDatabase', 'urlEmbed'].includes(block.type))) return;
+        e.preventDefault();
+        if (link) e.stopPropagation();
         const start = getCharOffset(first, range.startContainer, range.startOffset);
         const end = getCharOffset(last, range.endContainer, range.endOffset);
-        const reversed = last.contains(sel.anchorNode);
+        const reversed = sel.anchorNode === range.endContainer && sel.anchorOffset === range.endOffset;
         const ids = outline.blocks.slice(from, to + 1).map(block => block.id);
         flushSync(() => dispatch({ type: 'STYLE_RANGE', ids, style, start, end }));
         const a = textPoint(first, start);
@@ -823,9 +831,9 @@ export function BlockList() {
     };
 
     const events = ['keydown', 'copy', 'cut', 'paste'] as const;
-    for (const event of events) document.addEventListener(event, handleRange);
+    for (const event of events) document.addEventListener(event, handleRange, event === 'paste');
     return () => {
-      for (const event of events) document.removeEventListener(event, handleRange);
+      for (const event of events) document.removeEventListener(event, handleRange, event === 'paste');
     };
   }, [outline.blocks, dispatch, closeFormatToolbar, selectBlocks, state.blocks]);
 
