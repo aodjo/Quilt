@@ -1,6 +1,6 @@
 import { UpdateNotice } from './UpdateNotice';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, BookOpen, Image, KeyRound, LogOut, Mail, Plus, RefreshCw, Search, ShieldCheck, Users, UsersRound } from 'lucide-react';
+import { ArrowLeft, Image, KeyRound, LogOut, Mail, Plus, RefreshCw, Search, ShieldCheck, Users, UsersRound } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type {
   AdminAiProvider,
@@ -76,7 +76,7 @@ function isLogoImage(value: string): boolean {
 
 const sections = [
   ['users', Users], ['teams', UsersRound], ['aiKeys', KeyRound],
-  ['loginBranding', Image], ['sso', ShieldCheck], ['opsGuide', BookOpen],
+  ['loginBranding', Image], ['sso', ShieldCheck],
 ] as const;
 
 export function AdminDashboardPage() {
@@ -669,14 +669,6 @@ export function AdminDashboardPage() {
                 {t('admin.actions.save')}
               </button>
             </form>
-          </section>
-        )}
-
-        {active === 'opsGuide' && (
-          <section className="admin-panel">
-            <h2>{t('admin.sections.opsGuide')}</h2>
-            <p className="admin-note">{t('admin.note.noPasswords')}</p>
-            <p className="admin-note">{t('admin.note.defaultAdminProtected')}</p>
           </section>
         )}
       </main>
