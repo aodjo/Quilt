@@ -722,3 +722,23 @@
   .workspace-settings-scroll { padding: 20px 16px 48px; }
   .workspace-directory-tools input { width: 116px; }
 }
+
+.workspace-teams .workspace-directory-tools, .workspace-team-row { justify-content: space-between; }
+.workspace-teams button, .workspace-team-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.workspace-team-row {
+  min-height: 52px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 14px;
+}
+.workspace-team-row button { background: transparent; border: 0; padding: 6px; }
+.workspace-team-row button:hover { background: var(--bg-hover); }
+.workspace-team-row button:first-child { flex: 1; min-width: 0; text-align: start; }
+.workspace-team-row button[aria-expanded=false] svg:first-child { transform: rotate(-90deg); }
+.workspace-team-row button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workspace-team-row svg { flex: none; }
+.workspace-team-row small { color: var(--text-secondary); }
+.workspace-teams ul { padding-inline-start: 26px; }

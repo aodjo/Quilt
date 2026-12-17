@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useId, type ReactNode } from 'react';
+import { TeamspaceSettings } from './TeamspaceSettings';
 import { Modal } from './Modal';
 import { useAppContext } from '../App';
 import * as api from '../lib/api';
@@ -31,7 +32,7 @@ function WorkspaceSettingsSections({ workspace, onClose, children }: {
 }) {
   const { t } = useI18n();
   const { refresh } = useWorkspaces();
-  const { teams, user } = useAppContext();
+  const { user } = useAppContext();
   const navigate = useNavigate();
   const [section, setSection] = useState<Section>('account');
   const [query, setQuery] = useState('');
@@ -76,12 +77,7 @@ function WorkspaceSettingsSections({ workspace, onClose, children }: {
         {(section === 'general' || section === 'people') && <ManageWorkspace workspace={workspace}
           section={section} onClose={onClose} onChanged={() => refresh()}
           onLeft={async () => { onClose(); await refresh(); navigate('/'); }} />}
-        {section === 'teamspaces' && <ul className="workspace-members">
-          {teams.map(team => <li key={team.id}><House size={18} aria-hidden="true" />
-            <div><strong>{team.name}</strong><span>{t('workspace.memberCount', { count: team.members.length })}</span></div>
-            {team.isDefault && <small>{t('workspace.defaultTeam')}</small>}
-          </li>)}
-        </ul>}
+        {section === 'teamspaces' && <TeamspaceSettings />}
         {section === 'general' && workspace.role === 'owner' && <WorkspacePageAnalyticsSettings workspaceId={workspace.id} />}
         {section === 'security' && <WorkspaceRetention workspaceId={workspace.id} workspaceName={workspace.name} />}
         {section === 'content-search' && <WorkspaceContentSearch workspaceId={workspace.id} workspaceName={workspace.name} onClose={onClose} />}

@@ -373,7 +373,7 @@ export function Sidebar({
           <div className="sidebar-section-title" onClick={() => toggleSection(team.id)}>
             <span className="sidebar-section-left">
               <House size={16} aria-hidden="true" />
-              {team.isDefault ? t('workspace.sharedPages') : team.name}
+              {team.isDefault && team.name === 'General' ? t('workspace.sharedPages') : team.name}
               <svg
                 className={`sidebar-section-chevron-right ${sectionOpen[team.id] !== false ? 'open' : ''}`}
                 width="10"
