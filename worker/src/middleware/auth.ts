@@ -6,9 +6,7 @@
  * the session on the spot, which is how an admin removing an account revokes it
  * everywhere.
  *
- * The mustChangePassword gate that used to live here is gone with the passwords
- * it guarded. Sign-in is Google-only, so there is no default credential to force
- * anyone off.
+ * A temporary local password must be replaced before a session is issued.
  */
 import type { Context, MiddlewareHandler, Next } from 'hono';
 import type { AppEnv, User } from '../types';
@@ -21,15 +19,9 @@ import { authorizeLinkVisitor } from '../lib/link-visitor';
 /**
  * Whether a user is the administrator.
  *
- * Matched against the ADMIN_EMAIL secret rather than a username or a role
- * column. With Google-only sign-in the email is the one identifier the operator
- * controls before the account exists, so it is the only thing that can safely
- * designate an admin at first boot — a username could be claimed by whoever
- * signs in first.
- *
- * Requires a Google-verified email. An unverified one is a claim, not a fact,
- * and admitting it here would let anyone who can set a profile field become the
- * administrator.
+ * ADMIN_EMAIL identifies the deployment operator. The account is activated
+ * either at first local setup with the operator token or via verified Google
+ * email. An invitation alone never confers administrator access.
  *
  * @param user User to test.
  * @param adminEmail The configured administrator address.

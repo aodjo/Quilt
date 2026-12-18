@@ -20,6 +20,7 @@ const host = createHost(
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
     ADMIN_EMAIL: process.env.ADMIN_EMAIL,
+    SETUP_TOKEN: process.env.SETUP_TOKEN,
     SSO_ALLOWED_DOMAINS: process.env.SSO_ALLOWED_DOMAINS,
     FORM_EMAIL_FROM: process.env.FORM_EMAIL_FROM,
     RESEND_API_KEY: process.env.RESEND_API_KEY,

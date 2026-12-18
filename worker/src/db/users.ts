@@ -226,8 +226,8 @@ export async function countUsers(db: D1Database): Promise<number> {
  * @param user Complete user row.
  * @return Nothing.
  */
-export async function insertUser(db: D1Database, user: User): Promise<void> {
-  await db
+export async function insertUser(db: D1Database, user: User, password?: D1PreparedStatement): Promise<void> {
+  const insert = db
     .prepare(
       `
       INSERT INTO users(
@@ -246,8 +246,9 @@ export async function insertUser(db: D1Database, user: User): Promise<void> {
       user.googleSub ?? null,
       user.createdAt,
       user.updatedAt,
-    )
-    .run();
+    );
+  if (password) await db.batch([insert, password]);
+  else await insert.run();
 }
 
 /**

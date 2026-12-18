@@ -9,10 +9,10 @@
  * preserved and must not be relaxed: every /admin/* handler calls
  * requireDefaultAdmin as its first statement.
  *
- * There is no password endpoint here, and adding one would undo the point.
- * Sign-in is Google-only: this service stores no credential, so there is
- * nothing here to steal, guess, throttle, reset, or leak.
+ * Only the selected login provider can issue new browser sessions.
  */
+import { hashPassword, matchesPassword, matchSetupToken, savePassword, validPassword } from '../lib/local-password';
+import { googleClient, googleClientSummary, needsLoginSetup, sealGoogleClient } from '../lib/google-credentials';
 import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { nanoid } from 'nanoid';
@@ -35,6 +35,7 @@ import {
   deleteAiKey,
   getLoginBranding,
   setLoginBranding,
+  initializeLogin,
   getLoginSsoConfig,
   getSsoConfig,
   setSsoConfig,
@@ -55,6 +56,7 @@ import { defaultWorkspace, listWorkspaces, workspaceRole } from '../db/workspace
 import {
   isGoogleConfigured,
   publicOrigin,
+  callbackUrl,
   createPkcePair,
   createState,
   buildAuthorizeUrl,
@@ -208,8 +210,12 @@ authRouter.get('/login-branding', async (c) => {
  */
 authRouter.get('/sso-status', async (c) => {
   const config = await getLoginSsoConfig(c.env);
-  const enabled = isGoogleConfigured(c.env) && config.enabled;
-  return c.json({ google: enabled, clientId: enabled ? (c.env.GOOGLE_CLIENT_ID ?? '') : '' });
+  c.header('Cache-Control', 'no-store');
+  if (config.mode === 'local') return c.json({ google: false, clientId: '', local: true });
+  const { bindings } = await googleClient(c.env);
+  const enabled = config.enabled && isGoogleConfigured(bindings);
+  return c.json({ google: enabled, clientId: enabled ? bindings.GOOGLE_CLIENT_ID : '',
+    ...(!enabled && await needsLoginSetup(c.env) ? { setup: true, callbackUrl: callbackUrl(c.env, c.req.url) } : {}) });
 });
 
 /** POST /api/auth/logout */
@@ -231,7 +237,8 @@ authRouter.get('/accounts', async (c) => {
       workspaces: await listWorkspaces(c.env.DB, account.user.id),
     });
   const config = await getLoginSsoConfig(c.env);
-  return c.json({ accounts, canAddAccount: config.enabled && isGoogleConfigured(c.env) });
+  if (config.mode === 'local') return c.json({ accounts, canAddAccount: true, local: true });
+  return c.json({ accounts, canAddAccount: config.enabled && isGoogleConfigured((await googleClient(c.env)).bindings) });
 });
 
 function foreignAccountAction(c: {
@@ -241,6 +248,75 @@ function foreignAccountAction(c: {
   const origin = c.req.header('Origin');
   return Boolean(origin && origin !== publicOrigin(c.env, c.req.url));
 }
+
+// Only an operator with the one-time deployment token can initialize a fresh installation.
+authRouter.post('/setup', async (c) => {
+  const body = await readJson<{ token: unknown; mode: unknown; password: unknown; google: unknown }>(c);
+  const t = c.get('t');
+  if (foreignAccountAction(c) || !matchSetupToken(c.env.SETUP_TOKEN, body.token) ||
+      !await needsLoginSetup(c.env)) return c.json({ error: t('auth.setupDenied') }, 403);
+  const local = body.mode === 'local';
+  if (!local && body.mode !== 'google') return c.json({ error: t('errors.forbidden') }, 400);
+  const hash = local && validPassword(body.password) ? await hashPassword(body.password) : undefined;
+  const sealed = !local ? await sealGoogleClient(c.env, body.google) : null;
+  if (local ? !hash : !sealed)
+    return c.json({ error: t(local ? 'auth.passwordLength' : 'auth.invalidOAuth') }, 400);
+  if (!await initializeLogin(c.env, sealed ?? undefined, hash))
+    return c.json({ error: t('auth.setupDenied') }, 409);
+  return c.json({ success: true });
+});
+
+authRouter.post('/login', async (c) => {
+  const db = c.env.DB, t = c.get('t');
+  const policy = await getSsoConfig(db);
+  if (foreignAccountAction(c) || policy.mode !== 'local')
+    return c.json({ error: t('errors.forbidden') }, 403);
+  const body = await readJson<{ email: unknown; password: unknown; newPassword: unknown }>(c);
+  if (typeof body.email !== 'string' || typeof body.password !== 'string' || body.password.length > 256)
+    return c.json({ error: t('auth.invalidLogin') }, 401);
+  const user = await getUserByEmail(db, body.email.trim().toLowerCase());
+  const now = Date.now(), cutoff = now - 15 * 60_000;
+  // Reserve a verification attempt atomically before running the expensive hash.
+  const record = user && await db.prepare(`UPDATE local_passwords
+    SET attempts=CASE WHEN window_start < ? THEN 1 ELSE attempts+1 END,
+        window_start=CASE WHEN window_start < ? THEN ? ELSE window_start END
+    WHERE user_id=? AND (attempts<10 OR window_start < ?) RETURNING password_hash,temporary`)
+    .bind(cutoff, cutoff, now, user.id, cutoff).first<{ password_hash: string; temporary: number }>();
+  const verified = await matchesPassword(body.password, record?.password_hash);
+  if (!user || !record || !verified ||
+      isBlockedIdentity(user, policy, c.env.ADMIN_EMAIL))
+    return c.json({ error: t('auth.invalidLogin') }, 401);
+  if (record.temporary && body.newPassword === undefined)
+    return c.json({ changeRequired: true });
+  const changing = body.newPassword !== undefined;
+  if (changing && (!validPassword(body.newPassword) || body.password === body.newPassword))
+    return c.json({ error: t('auth.passwordLength') }, 400);
+  const hash = changing ? await hashPassword(body.newPassword as string) : record.password_hash;
+  const saved = await db.prepare(`UPDATE local_passwords SET attempts=0,window_start=0,
+    password_hash=?,temporary=0 WHERE user_id=? AND password_hash=? RETURNING user_id`)
+    .bind(hash, user.id, record.password_hash).first();
+  if (!saved || (await getSsoConfig(db)).mode !== 'local')
+    return c.json({ error: t('auth.invalidLogin') }, 401);
+  if (changing) await deleteUserSessions(db, user.id);
+  await startSession(c, { userId: user.id, locale: c.get('locale'), createdAt: Date.now() });
+  return c.json({ success: true });
+});
+
+authRouter.put('/admin/users/:userId/password', async (c) => {
+  const gate = await requireDefaultAdmin(c);
+  if (gate) return gate;
+  const db = c.env.DB, t = c.get('t');
+  const target = await getUserById(db, c.req.param('userId'));
+  if (!target || target.id === c.get('userId') || foreignAccountAction(c) ||
+      (await getSsoConfig(db)).mode !== 'local') return c.json({ error: t('errors.forbidden') }, 403);
+  const { password } = await readJson<{ password: unknown }>(c);
+  if (!validPassword(password)) return c.json({ error: t('auth.passwordLength') }, 400);
+  await db.batch([
+    savePassword(db, target.id, await hashPassword(password), true),
+    db.prepare("DELETE FROM sessions WHERE json_extract(sess,'$.userId')=?").bind(target.id),
+  ]);
+  return c.json({ success: true });
+});
 
 authRouter.post('/accounts/switch', async (c) => {
   if (foreignAccountAction(c)) return c.json({ error: c.get('t')('errors.forbidden') }, 403);
@@ -341,7 +417,8 @@ function ssoFailureRedirect(origin: string, code: string): Response {
 authRouter.get('/google', async (c) => {
   const t = c.get('t');
   const config = await getLoginSsoConfig(c.env);
-  if (!isGoogleConfigured(c.env) || !config.enabled) {
+  const { bindings } = await googleClient(c.env);
+  if (!isGoogleConfigured(bindings) || !config.enabled) {
     return c.json({ error: t('auth.ssoDisabled') }, 400);
   }
 
@@ -361,7 +438,7 @@ authRouter.get('/google', async (c) => {
   const { verifier, challenge } = await createPkcePair();
   await putOAuthState(c.env.DB, state, verifier, redirectPath, OAUTH_STATE_TTL_MS);
 
-  return c.redirect(buildAuthorizeUrl(c.env, c.req.url, state, challenge), 302);
+  return c.redirect(buildAuthorizeUrl(bindings, c.req.url, state, challenge), 302);
 });
 
 /** GET /api/auth/google/callback — completes the flow and issues a session. */
@@ -374,7 +451,8 @@ authRouter.get('/google/callback', async (c) => {
   });
   try {
     const config = await getSsoConfig(c.env.DB, c.env.SSO_ALLOWED_DOMAINS);
-    if (!isGoogleConfigured(c.env) || !config.enabled) {
+    const { bindings } = await googleClient(c.env);
+    if (!isGoogleConfigured(bindings) || !config.enabled) {
       return ssoFailureRedirect(origin, 'disabled');
     }
 
@@ -388,7 +466,7 @@ authRouter.get('/google/callback', async (c) => {
     const pending = await consumeOAuthState(c.env.DB, state);
     if (!pending) return ssoFailureRedirect(origin, 'failed');
 
-    const identity = await exchangeCode(c.env, c.req.url, code, pending.codeVerifier);
+    const identity = await exchangeCode(bindings, c.req.url, code, pending.codeVerifier);
     if (!identity) return ssoFailureRedirect(origin, 'failed');
 
     const resolution = await resolveGoogleAccount(
@@ -457,11 +535,12 @@ authRouter.get('/admin/overview', async (c) => {
   try {
     const [users, providers] = await Promise.all([listUsers(c.env.DB), listAiProviders(c.env.DB)]);
     const teams = await listTeamsForUser(c.env.DB, c.get('user').id);
+    const local = await localAccountStates(c.env.DB);
     return c.json({
       counts: {
         users: users.length,
         teams: teams.length,
-        pendingInvites: users.filter((user) => !user.googleSub).length,
+        pendingInvites: users.filter((user) => local ? local.get(user.id) !== 0 : !user.googleSub).length,
         configuredProviders: providers.filter((p) => Boolean(p.key)).length,
       },
       admin: toAdminUser(c.get('user'), c.env.ADMIN_EMAIL),
@@ -472,28 +551,35 @@ authRouter.get('/admin/overview', async (c) => {
   }
 });
 
+async function localAccountStates(db: D1Database) {
+  if ((await getSsoConfig(db)).mode !== 'local') return null;
+  const rows = await db.prepare('SELECT user_id, temporary FROM local_passwords')
+    .all<{ user_id: string; temporary: number }>();
+  return new Map(rows.results.map(row => [row.user_id, row.temporary]));
+}
+
 /** GET /api/auth/admin/users */
 authRouter.get('/admin/users', async (c) => {
   const gate = await requireDefaultAdmin(c);
   if (gate) return gate;
   const users = await listUsers(c.env.DB);
-  return c.json({ users: users.map((u) => toAdminUser(u, c.env.ADMIN_EMAIL)) });
+  const local = await localAccountStates(c.env.DB);
+  return c.json({ users: users.map((u) => ({
+    ...toAdminUser(u, c.env.ADMIN_EMAIL),
+    ...(local ? { activated: local.get(u.id) === 0, hasPassword: local.has(u.id) } : {}),
+  })) });
 });
 
-/**
- * POST /api/auth/admin/users — invite someone by email.
- *
- * Creates the account but not the credential: there is no password to set, and
- * the row stays dormant until that person signs in with Google and the verified
- * email links them to it. Inviting is therefore how a deployment admits someone
- * whose domain is not on the auto-provision allow list.
- */
+/** Local accounts start with a temporary password. Google invitations wait for email verification. */
 authRouter.post('/admin/users', async (c) => {
   const gate = await requireDefaultAdmin(c);
   if (gate) return gate;
   const t = c.get('t');
 
-  const body = await readJson<{ email?: string; name?: string }>(c);
+  const body = await readJson<{ email?: string; name?: string; password?: unknown }>(c);
+  const local = (await getSsoConfig(c.env.DB)).mode === 'local';
+  if (local && !validPassword(body.password)) return c.json({ error: t('auth.passwordLength') }, 400);
+  if (!local && body.password !== undefined) return c.json({ error: t('errors.forbidden') }, 400);
   const email = String(body.email ?? '')
     .trim()
     .toLowerCase();
@@ -517,15 +603,14 @@ authRouter.post('/admin/users', async (c) => {
     name: String(body.name ?? '').trim(),
     profileImage: '',
     email,
-    // Not verified: an admin typing an address is a claim about it. Google
-    // verifying it at sign-in is what makes it a fact, and only then does the
-    // account become usable.
+    // A temporary password does not prove ownership of the email address.
     emailVerified: false,
     googleSub: null,
     createdAt: now,
     updatedAt: now,
   };
-  await insertUser(c.env.DB, user);
+  await insertUser(c.env.DB, user, local
+    ? savePassword(c.env.DB, user.id, await hashPassword(body.password as string), true) : undefined);
   return c.json({ user: toAdminUser(user, c.env.ADMIN_EMAIL) });
 });
 
@@ -715,7 +800,9 @@ authRouter.put('/admin/login-branding', async (c) => {
 authRouter.get('/admin/sso-config', async (c) => {
   const gate = await requireDefaultAdmin(c);
   if (gate) return gate;
-  return c.json({ config: await getSsoConfig(c.env.DB, c.env.SSO_ALLOWED_DOMAINS) });
+  c.header('Cache-Control', 'no-store');
+  return c.json({ config: await getSsoConfig(c.env.DB, c.env.SSO_ALLOWED_DOMAINS),
+    google: await googleClientSummary(c.env, c.req.url) });
 });
 
 /** PUT /api/auth/admin/sso-config */
@@ -723,12 +810,16 @@ authRouter.put('/admin/sso-config', async (c) => {
   const gate = await requireDefaultAdmin(c);
   if (gate) return gate;
 
-  const body = await readJson<Partial<Record<keyof SsoConfig, unknown>>>(c);
+  if (foreignAccountAction(c)) return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  const body = await readJson<Record<keyof SsoConfig | 'google' | 'password', unknown>>(c);
   const current = await getSsoConfig(c.env.DB, c.env.SSO_ALLOWED_DOMAINS);
+  const mode = body.mode ?? current.mode ?? 'google';
+  if (mode !== 'local' && mode !== 'google') return c.json({ error: c.get('t')('errors.forbidden') }, 400);
   let config: SsoConfig;
   try {
     config = {
-      enabled: body.enabled === undefined ? current.enabled : body.enabled === true,
+      mode,
+      enabled: mode === 'google' && (body.enabled === undefined ? current.enabled : body.enabled === true),
       allowedDomains: normalizeAccessEntries(
         body.allowedDomains ?? current.allowedDomains,
         'domain',
@@ -749,11 +840,34 @@ authRouter.put('/admin/sso-config', async (c) => {
   } catch {
     return c.json({ error: c.get('t')('auth.invalidAccessList') }, 400);
   }
-  await setSsoConfig(c.env.DB, config);
+  const db = c.env.DB, t = c.get('t');
+  const extra: D1PreparedStatement[] = [];
+  const switchMode = mode !== (current.mode ?? 'google');
+  let sealed: string | null | undefined;
+  if (mode === 'local') {
+    if (body.google !== undefined) return c.json({ error: t('errors.forbidden') }, 400);
+    if (switchMode) {
+      if (!validPassword(body.password)) return c.json({ error: t('auth.passwordLength') }, 400);
+      extra.push(savePassword(db, c.get('userId'), await hashPassword(body.password), false));
+    }
+  } else {
+    if (body.google !== undefined) {
+      if (body.google === null && isGoogleConfigured(c.env)) sealed = null;
+      else {
+        sealed = await sealGoogleClient(c.env, body.google);
+        if (!sealed) return c.json({ error: t('auth.invalidOAuth') }, 400);
+      }
+    }
+    if ((switchMode || (body.mode === 'google' && config.enabled)) &&
+        (!config.enabled || (sealed === undefined && !isGoogleConfigured((await googleClient(c.env)).bindings))))
+      return c.json({ error: t('auth.invalidOAuth') }, 400);
+  }
+  if (switchMode) extra.push(db.prepare('DELETE FROM sessions WHERE sid<>?').bind(c.get('sessionId')));
+  await setSsoConfig(db, config, sealed, extra);
   // Revoke every existing session as well as refusing future sign-ins.
   for (const user of await listUsers(c.env.DB)) {
     if (isBlockedIdentity(user, config, c.env.ADMIN_EMAIL))
       await deleteUserSessions(c.env.DB, user.id);
   }
-  return c.json({ config: await getSsoConfig(c.env.DB) });
+  return c.json({ config: await getSsoConfig(db), google: await googleClientSummary(c.env, c.req.url) });
 });

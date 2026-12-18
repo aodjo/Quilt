@@ -203,6 +203,7 @@ export function createHost(
       response.ok &&
       c.req.method !== 'GET' &&
       (c.req.path.includes('/sharing') ||
+        c.req.path.endsWith('/password') || c.req.path === '/api/auth/login' ||
         (c.req.method === 'PATCH' && c.req.path.startsWith('/api/access-requests/')) ||
         c.req.path.startsWith('/api/workspaces/') ||
         c.req.path.startsWith('/api/auth/accounts/') ||

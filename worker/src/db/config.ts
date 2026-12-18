@@ -6,6 +6,7 @@
  */
 import type { Bindings, LoginBranding, SsoConfig } from '../types';
 import { parseJsonSafe, toInt } from './util';
+import { GOOGLE_CREDENTIALS_KEY } from '../lib/google-credentials';
 import { isGoogleConfigured } from '../lib/google-oauth';
 import { normalizeAccessEntries } from '../lib/access-policy';
 
@@ -202,20 +203,35 @@ export async function getLoginSsoConfig(env: Bindings): Promise<SsoConfig> {
   if (raw !== null || !env.ADMIN_EMAIL?.trim() || !isGoogleConfigured(env))
     return parseSsoConfig(raw, env.SSO_ALLOWED_DOMAINS);
 
+  await initializeLogin(env);
+  return getSsoConfig(db, env.SSO_ALLOWED_DOMAINS);
+}
+
+export async function initializeLogin(env: Bindings, sealed?: string, passwordHash?: string) {
+  const db = env.DB;
   const [email] = normalizeAccessEntries([env.ADMIN_EMAIL], 'email');
   const id = `u_${crypto.randomUUID()}`;
   const now = Date.now();
-  await db.batch([
+  const [invitation] = await db.batch([
     db.prepare(`INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at)
-      SELECT ?,?,'Administrator',?,0,?,?
+      SELECT ?,?,'Administrator',?,?,?,?
       WHERE NOT EXISTS (SELECT 1 FROM users)
-        AND NOT EXISTS (SELECT 1 FROM app_config WHERE config_key=?)`)
-      .bind(id, `admin_${crypto.randomUUID()}`, email, now, now, SSO_KEY),
+        AND NOT EXISTS (SELECT 1 FROM app_config WHERE config_key IN (?,?))`)
+      .bind(id, 'admin', email, passwordHash ? 1 : 0, now, now, SSO_KEY, GOOGLE_CREDENTIALS_KEY),
     db.prepare(`INSERT INTO app_config(config_key,value_json,updated_at)
       SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM users WHERE id=?)`)
-      .bind(SSO_KEY, JSON.stringify({ enabled: true, allowedDomains: [] }), now, id),
+      .bind(SSO_KEY, JSON.stringify({ enabled: !passwordHash, mode: passwordHash ? 'local' : 'google' }), now, id),
+    ...(passwordHash ? [
+      db.prepare(`INSERT INTO local_passwords(user_id,password_hash,temporary)
+        SELECT id,?,0 FROM users WHERE id=?`).bind(passwordHash, id),
+    ] : []),
+    ...(sealed ? [
+      db.prepare(`INSERT INTO app_config(config_key,value_json,updated_at)
+        SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM users WHERE id=?)`)
+        .bind(GOOGLE_CREDENTIALS_KEY, sealed, now, id),
+    ] : []),
   ]);
-  return getSsoConfig(db, env.SSO_ALLOWED_DOMAINS);
+  return invitation?.meta.changes === 1;
 }
 
 /**
@@ -256,7 +272,8 @@ function parseSsoConfig(raw: unknown, envDomains = ''): SsoConfig {
         .filter(Boolean),
     );
   return {
-    enabled: value.enabled === true,
+    ...(value.mode === 'local' ? { mode: 'local' as const } : {}),
+    enabled: value.mode !== 'local' && value.enabled === true,
     allowedDomains: [...new Set(domains)],
     allowedEmails: list('allowedEmails'),
     blockedEmails: list('blockedEmails'),
@@ -271,13 +288,28 @@ function parseSsoConfig(raw: unknown, envDomains = ''): SsoConfig {
  * @param config SSO settings.
  * @return Nothing.
  */
-export async function setSsoConfig(db: D1Database, config: SsoConfig): Promise<void> {
-  await setConfigValue(db, SSO_KEY, {
-    enabled: config.enabled === true,
+export async function setSsoConfig(
+  db: D1Database, config: SsoConfig, sealed?: string | null, extra: D1PreparedStatement[] = [],
+): Promise<void> {
+  const policy = {
+    mode: config.mode ?? 'google',
+    enabled: config.mode !== 'local' && config.enabled === true,
     allowedDomains: normalizeAccessEntries(config.allowedDomains, 'domain'),
     allowedEmails: normalizeAccessEntries(config.allowedEmails, 'email'),
     blockedEmails: normalizeAccessEntries(config.blockedEmails, 'email'),
     blockedDomains: normalizeAccessEntries(config.blockedDomains, 'domain'),
     accessListsManaged: true,
-  });
+  };
+  if (sealed === undefined && !extra.length) return setConfigValue(db, SSO_KEY, policy);
+  const upsert = (key: string, json: string) => db.prepare(
+    `INSERT INTO app_config(config_key,value_json,updated_at) VALUES (?,?,?)
+     ON CONFLICT(config_key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`,
+  ).bind(key, json, Date.now());
+  await db.batch([
+    upsert(SSO_KEY, JSON.stringify(policy)),
+    ...extra,
+    ...(sealed === undefined ? [] : [sealed === null
+      ? db.prepare('DELETE FROM app_config WHERE config_key=?').bind(GOOGLE_CREDENTIALS_KEY)
+      : upsert(GOOGLE_CREDENTIALS_KEY, sealed)]),
+  ]);
 }

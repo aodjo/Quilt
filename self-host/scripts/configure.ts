@@ -7,11 +7,13 @@ const template = await readFile(new URL('../.env.example', import.meta.url), 'ut
 try {
   await writeFile(
     destination,
-    template.replace('SESSION_SECRET=\n', `SESSION_SECRET=${randomBytes(32).toString('hex')}\n`),
+    template
+      .replace('SETUP_TOKEN=\n', `SETUP_TOKEN=${randomBytes(32).toString('hex')}\n`)
+      .replace('SESSION_SECRET=\n', `SESSION_SECRET=${randomBytes(32).toString('hex')}\n`),
     { flag: 'wx', mode: 0o600 },
   );
   console.log(
-    `Created ${destination}. Set PUBLIC_ORIGIN, ADMIN_EMAIL and your Google OAuth credentials before signing in.`,
+    `Created ${destination}. Set PUBLIC_ORIGIN and ADMIN_EMAIL, then use SETUP_TOKEN at /admin/setup.`,
   );
 } catch (error) {
   if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;

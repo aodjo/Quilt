@@ -53,3 +53,54 @@ test('incomplete configuration, existing users and explicit SSO settings prevent
   assert.equal(db.prepare('SELECT count(*) AS n FROM users').get()?.n, 1);
   assert.equal(db.prepare("SELECT 1 FROM app_config WHERE config_key='sso'").get(), undefined);
 });
+
+test('dashboard Google setup persists an encrypted client and cannot be repeated', async (t) => {
+  const { db, env } = fixture(t);
+  const bindings = { ...env, SETUP_TOKEN: crypto.randomUUID(), GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
+  const url = 'https://quilt.example.test/api/auth/';
+  const google = { clientId: 'test.apps.googleusercontent.com', clientSecret: crypto.randomUUID() };
+  const setup = (clientId: string) => worker.request(url + 'setup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: bindings.SETUP_TOKEN, mode: 'google', google: { ...google, clientId } }),
+  }, bindings);
+  assert.equal((await setup('not-a-client')).status, 400);
+  assert.equal((await setup(google.clientId)).status, 200);
+  assert.equal((await setup(google.clientId)).status, 403);
+  assert.equal(db.prepare('SELECT email_verified FROM users').get()?.email_verified, 0);
+  const raw = db.prepare("SELECT value_json FROM app_config WHERE config_key='googleOAuth'").get();
+  assert.ok(raw && !String(raw.value_json).includes(google.clientSecret));
+  const status = await worker.request(url + 'sso-status', {}, bindings);
+  assert.deepEqual(await status.json(), { google: true, clientId: google.clientId });
+  const brokenKey = await worker.request(url + 'sso-status', {}, { ...bindings, SESSION_SECRET: crypto.randomUUID() });
+  assert.deepEqual(await brokenKey.json(), { google: false, clientId: '' });
+});
+
+test('local login setup is single use and passwords never appear on user objects', async (t) => {
+  const { db, env } = fixture(t);
+  const bindings = { ...env, SETUP_TOKEN: crypto.randomUUID(), GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
+  const url = 'https://quilt.example.test/api/auth/';
+  const password = crypto.randomUUID();
+  const post = (route: string, body: unknown) => worker.request(url + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }, bindings);
+  const setup = { token: bindings.SETUP_TOKEN, mode: 'local', password };
+  assert.equal((await post('setup', { ...setup, password: 'short' })).status, 400);
+  assert.equal((await post('setup', setup)).status, 200);
+  assert.equal((await post('setup', setup)).status, 403);
+  const credentials = db.prepare('SELECT password_hash FROM local_passwords').get();
+  assert.ok(credentials && !String(credentials.password_hash).includes(password));
+  const email = 'admin@example.test';
+  assert.equal((await post('login', { email, password: 'invalid' })).status, 401);
+  const login = await post('login', { email, password });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie')!.split(';')[0];
+  const me = await worker.request(url + 'me', { headers: { cookie } }, bindings);
+  const account = await me.json() as { isAdmin: boolean; user: Record<string, unknown> };
+  assert.equal(account.isAdmin, true);
+  assert.equal(account.user.email, email);
+  assert.ok(!JSON.stringify(account).includes('password'));
+  db.prepare('UPDATE local_passwords SET attempts=10,window_start=?').run(Date.now());
+  assert.equal((await post('login', { email, password })).status, 401);
+  db.prepare('UPDATE local_passwords SET window_start=?').run(Date.now() - 16 * 60_000);
+  assert.equal((await post('login', { email, password })).status, 200);
+});

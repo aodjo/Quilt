@@ -45,14 +45,15 @@ export interface Bindings {
    */
   SSO_ALLOWED_DOMAINS?: string;
   /**
-   * Google account that administers this deployment, by verified email.
+   * Administrator designated by the operator at deployment.
    *
-   * An email rather than a username because sign-in is Google-only: the address
-   * is the one identifier the operator controls before the account exists.
+   * The operator controls the initial address before the account exists.
    * Absent means the deployment has no admin — the admin screens 403 for
    * everyone, which is the safe way to fail.
    */
   ADMIN_EMAIL?: string;
+  /** Operator-only first setup, disabled once users or SSO settings exist. */
+  SETUP_TOKEN?: string;
   /**
    * Absolute origin this deployment is reached at, e.g. http://localhost:8788.
    *
@@ -93,9 +94,7 @@ export type PageType = 'doc' | 'database';
 /**
  * An account.
  *
- * There is no password field. Sign-in is Google-only, so the credential lives
- * with Google and this service holds nothing that could be stolen and replayed.
- * The dead columns still in the users table are documented in migration 0003.
+ * Local password hashes are stored separately and never included in a user object.
  */
 export interface User {
   id: string;
@@ -304,6 +303,8 @@ export interface VaultWrapper {
 }
 
 export interface SsoConfig {
+  /** Missing on deployments created before local login. */
+  mode?: 'local' | 'google';
   /** Google sign-in is offered only when this is true AND the secrets exist. */
   enabled: boolean;
   /**
