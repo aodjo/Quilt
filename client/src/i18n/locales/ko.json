@@ -517,7 +517,6 @@
   "authMode.reset": "비밀번호 재설정",
   "authMode.assign": "비밀번호 설정",
   "authMode.setup": "Quilt 초기 설정",
-  "authMode.token": "초기 설정 토큰",
   "authMode.password": "비밀번호",
   "authMode.firstLogin": "임시 비밀번호를 새 비밀번호로 변경하세요.",
   "authMode.new": "새 비밀번호",

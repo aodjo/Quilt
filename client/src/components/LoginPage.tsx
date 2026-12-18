@@ -1,5 +1,6 @@
 import { LoginFields, loginOptions } from './LoginOptions';
 import { useEffect, useState } from 'react';
+import { Navigate, useLocation } from 'react-router-dom';
 import * as api from '../lib/api';
 import type { LoginBranding, BrowserAccount } from '../lib/api';
 import { useI18n } from '../i18n';
@@ -39,6 +40,7 @@ type SsoState = 'checking' | 'ready' | 'off' | 'unreachable' | 'local' | 'setup'
 
 export function LoginPage() {
   const { t } = useI18n();
+  const { pathname } = useLocation();
   const [branding, setBranding] = useState<LoginBranding>(DEFAULT_LOGIN_BRANDING);
   const [sso, setSso] = useState<SsoState>('checking');
   const [mode, setMode] = useState<api.LoginMode>('local');
@@ -114,7 +116,7 @@ export function LoginPage() {
     try {
       if (sso === 'setup') {
         const email = setup?.adminEmailConfigured ? undefined : String(form.get('email') ?? '').trim();
-        await api.setupLogin(String(form.get('token')), email, loginOptions(form, mode, initialGoogle));
+        await api.setupLogin(email, loginOptions(form, mode, initialGoogle));
         window.location.replace('/login');
         return;
       }
@@ -127,20 +129,25 @@ export function LoginPage() {
       }
       window.location.assign(destination);
     } catch (e) {
+      // Another tab may have completed onboarding while this form was open.
+      if (sso === 'setup' && e instanceof api.ApiError && [403, 409].includes(e.status)) {
+        window.location.replace('/login');
+        return;
+      }
       setError(e instanceof Error ? e.message : t('login.ssoErrorFailed'));
     } finally {
       setBusy(false);
     }
   }
 
-  if (sso === 'setup' && location.pathname === '/admin/setup') return (
+  if (sso === 'checking') return <div className="app-loading"><div className="app-loading-spinner" /></div>;
+  if (sso === 'setup' && pathname !== '/admin/setup') return <Navigate to="/admin/setup" replace />;
+  if (sso !== 'setup' && pathname === '/admin/setup') return <Navigate to="/login" replace />;
+
+  if (sso === 'setup') return (
     <main className="login-setup">
       <h1>{t('authMode.setup')}</h1>
       <form className="admin-inline-form admin-sso-form" onSubmit={submit}>
-        <label className="admin-sso-field">
-          <span className="admin-sso-label">{t('authMode.token')}</span>
-          <input name="token" type="password" autoComplete="off" required placeholder="SETUP_TOKEN" />
-        </label>
         {!setup?.adminEmailConfigured && (
           <label className="admin-sso-field">
             <span className="admin-sso-label">{t('authMode.adminEmail')}</span>
@@ -202,7 +209,6 @@ export function LoginPage() {
             </div>
           )}
 
-          {sso === 'setup' && <a className="login-btn primary" href="/admin/setup">{t('authMode.setup')}</a>}
           {sso === 'local' && (
             <form className="admin-inline-form local-login" onSubmit={submit}>
               <input name="email" type="email" autoComplete="username" required

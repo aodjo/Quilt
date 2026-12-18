@@ -15,10 +15,9 @@ const server = createServer();
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-const token = crypto.randomUUID();
 const owner = 'admin@example.test', member = 'member@example.test';
 const host = createHost(db, new FileBucket(join(root, 'uploads')), {
-  SETUP_TOKEN: token, PUBLIC_ORIGIN: origin, SESSION_SECRET: crypto.randomUUID(),
+  PUBLIC_ORIGIN: origin, SESSION_SECRET: crypto.randomUUID(),
 }, resolve('../client/dist'));
 server.on('request', getRequestListener(host.fetch));
 host.rooms.attach(server, origin);
@@ -30,13 +29,15 @@ try {
     p.setDefaultTimeout(7000);
     await p.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
   }
-  const setup = { token, email: owner, mode: 'local', password: 'local-admin-test' };
-  const initialize = (key: string) => page.request.post(origin + '/api/auth/setup', { data: { ...setup, token: key } });
-  assert.equal((await initialize('invalid')).status(), 403);
-  await page.goto(origin + '/login');
-  await page.getByRole('link', { name: 'Quilt 초기 설정' }).click();
+  const setup = { email: owner, mode: 'local', password: 'local-admin-test' };
+  await page.goto(origin + '/');
   await page.waitForURL(origin + '/admin/setup');
-  await page.getByLabel('초기 설정 토큰').fill(token);
+  await page.getByRole('heading', { name: 'Quilt 초기 설정' }).waitFor();
+  assert.equal(await page.locator('input[name="token"]').count(), 0);
+  await guest.goto(origin + '/login');
+  await guest.waitForURL(origin + '/admin/setup');
+  await guest.getByLabel('관리자 이메일', { exact: true }).fill('second@example.test');
+  await guest.getByLabel('새 관리자 비밀번호', { exact: true }).fill('other-password-test');
   const emailField = page.getByLabel('관리자 이메일', { exact: true });
   await emailField.fill('Admin@Example.test');
   await page.getByRole('radio', { name: 'Google 로그인' }).check();
@@ -46,7 +47,13 @@ try {
   await page.getByLabel('새 관리자 비밀번호', { exact: true }).fill(setup.password);
   await page.getByRole('button', { name: '저장' }).click();
   await page.waitForURL(origin + '/login');
-  assert.equal((await initialize(token)).status(), 403);
+  await guest.getByRole('button', { name: '저장' }).click();
+  await guest.waitForURL(origin + '/login');
+  assert.equal((await page.request.post(origin + '/api/auth/setup', { data: setup })).status(), 403);
+  await page.goto(origin + '/admin/setup');
+  await page.waitForURL(origin + '/login');
+  await page.getByLabel('이메일 주소').waitFor();
+  assert.equal(await page.locator('.login-setup').count(), 0);
   assert.equal((await page.request.get(origin + '/api/auth/google', { maxRedirects: 0 })).status(), 400);
   const login = async (p: typeof page, email: string, password: string) => {
     await p.goto(origin + '/login');

@@ -517,7 +517,6 @@
   "authMode.reset": "Reset password",
   "authMode.assign": "Set password",
   "authMode.setup": "Set up Quilt",
-  "authMode.token": "Setup token",
   "authMode.password": "Password",
   "authMode.firstLogin": "Replace your temporary password to continue.",
   "authMode.new": "New password",
