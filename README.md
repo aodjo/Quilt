@@ -13,30 +13,41 @@
 
 ## Docker로 시작하기
 
-Docker Compose와 Node.js 24.18 이상 24.x를 준비합니다. 저장소 루트에서 다음 명령으로 설정 파일을 만듭니다. 기존 `.env`는 덮어쓰지 않습니다.
+Docker Compose가 설치된 환경에서 저장소를 내려받고 루트 디렉터리에서 실행합니다.
 
 ```sh
-node self-host/scripts/configure.ts .env
+docker compose up -d
 ```
 
-로컬 기본 주소는 `http://localhost:8788`입니다. 외부에 제공할 때는 `PUBLIC_ORIGIN`을 실제 HTTPS 주소로 바꾸고, 포함된 Caddy를 사용한다면 `DOMAIN`에도 동일한 호스트 이름을 입력합니다.
+첫 실행 때 Docker가 이미지를 빌드하고 Quilt가 데이터베이스와 세션 키를 생성합니다. 호스트에 Node.js를 설치하거나 `.env`를 만들 필요가 없습니다. [http://localhost:8788](http://localhost:8788)을 열면 초기 설정이 시작됩니다.
+
+기본 포트를 이미 사용 중이라면 `QUILT_PORT=8790 docker compose up -d`로 포트를 변경할 수 있습니다. 별도의 설치를 추가하려면 다른 프로젝트 이름과 포트를 함께 지정하세요. 예를 들어 `QUILT_PORT=8790 docker compose -p quilt-second up -d`는 독립된 데이터 볼륨을 사용합니다. 이후에도 같은 프로젝트 이름과 포트를 사용하세요.
 
 ```sh
-docker compose up -d --build
 docker compose ps
 curl --fail http://localhost:8788/healthz
 ```
-
-외부 도메인의 DNS와 80·443 포트를 준비한 경우 `docker compose --profile public up -d --build`로 Caddy를 함께 실행할 수 있습니다. 다른 프록시를 사용하면 `/api/collaboration/*`에 WebSocket 연결을 전달하세요. 데이터 볼륨은 한 번에 하나의 Quilt 서버에만 연결합니다.
 
 ## 처음 로그인하기
 
 **새 설치에서는 처음 설정을 저장한 사람이 관리자를 지정합니다.** 외부에 공개하기 전에 초기 설정을 마치세요. 원격 서버에서는 설정을 마칠 때까지 설치 담당자만 접속할 수 있도록 접근을 제한하세요.
 
-1. `SESSION_SECRET`을 설정합니다. Docker 설정 생성기는 이 값을 자동으로 만듭니다. 직접 설정할 때는 `openssl rand -hex 32`로 생성합니다.
-2. [Quilt](http://localhost:8788)를 열면 초기 설정 화면으로 이동합니다. 관리자 이메일을 입력합니다.
-3. **자체 로그인**을 선택하면 관리자 비밀번호를 12자 이상으로 설정합니다. **Google 로그인**을 선택하면 표시된 리디렉션 URI를 Google의 웹 애플리케이션용 OAuth 클라이언트에 등록하고 클라이언트 ID와 보안 비밀번호를 입력합니다.
-4. 저장 후 관리자 이메일로 로그인합니다. 같은 데이터베이스에 계정이나 로그인 설정이 있으면 초기 설정 화면과 API가 닫힙니다. 새 데이터베이스를 연결하면 별도의 설치로 시작합니다.
+1. 초기 설정 화면에서 관리자 이메일을 입력합니다.
+2. **자체 로그인**을 선택하면 새 관리자 비밀번호를 12자 이상으로 입력하고 한 번 더 입력해 확인합니다. **Google 로그인**을 선택하면 표시된 리디렉션 URI를 Google의 웹 애플리케이션용 OAuth 클라이언트에 등록하고 클라이언트 ID와 보안 비밀번호를 입력합니다.
+3. 저장 후 관리자 이메일로 로그인합니다. 같은 데이터베이스에 계정이나 로그인 설정이 있으면 초기 설정 화면과 API가 닫힙니다. 새 데이터베이스를 연결하면 별도의 설치로 시작합니다.
+
+### 외부 공개 및 선택 설정
+
+로컬에서 설정을 마친 뒤 외부에 공개할 때는 저장소 루트의 `.env`에 다음 두 값을 실제 도메인으로 지정합니다. 기존 파일이 있다면 다른 값은 유지하세요.
+
+```dotenv
+PUBLIC_ORIGIN=https://notes.example.com
+DOMAIN=notes.example.com
+```
+
+도메인의 DNS와 80·443 포트를 준비한 다음 같은 프로젝트에서 `docker compose --profile public up -d`로 Caddy를 함께 실행합니다. Google 로그인은 새 주소의 `/api/auth/google/callback`도 등록하세요. 다른 프록시를 사용하면 `/api/collaboration/*`에 WebSocket 연결을 전달하세요. 데이터 볼륨은 한 번에 하나의 Quilt 서버에만 연결합니다.
+
+자동 생성한 세션 키는 `quilt-data` 볼륨의 `/data/.session-secret`에 보관합니다. 기존에 `SESSION_SECRET`을 직접 지정한 설치에서는 해당 값을 계속 사용하세요. 환경 변수로 지정한 키는 볼륨에 복사하지 않습니다. 기존 데이터베이스의 키가 없거나 손상되면 서버가 시작되지 않으므로 원래 키를 복원하세요.
 
 관리자 이메일을 배포 설정에서 지정하려면 `ADMIN_EMAIL`을 사용합니다. 이 값이 있으면 초기 설정에서 이메일 입력란을 숨기고, 저장된 이메일보다 배포 설정을 우선합니다.
 
@@ -77,16 +88,18 @@ npm run deploy
 
 ## 백업과 업데이트
 
-- Docker는 컨테이너를 중지하고 `/data` 전체를 백업합니다. SQLite 본체와 WAL, 첨부파일을 함께 보관합니다. 설정 파일과 비밀값은 데이터 백업과 별도로 보관하세요. `docker compose down -v`는 영구 볼륨도 삭제하므로 업데이트에 사용하지 않습니다.
+- Docker는 컨테이너를 중지하고 `/data` 전체를 백업합니다. SQLite 본체와 WAL, 첨부파일, 자동 생성된 세션 키가 포함되므로 백업 파일도 비밀값처럼 보호하세요. 직접 설정한 `.env`와 `SESSION_SECRET`은 별도로 보관하세요. `docker compose down -v`는 영구 볼륨도 삭제하므로 업데이트에 사용하지 않습니다.
 - Worker 배포 전에는 D1 복구 지점, R2 첨부파일 백업, 이전 배포 버전을 확보합니다. 코드만 되돌려도 D1 스키마는 그대로 남습니다.
 
 ```sh
-mkdir -p ../quilt-backups
+mkdir -p -m 700 ../quilt-backups
 docker compose stop quilt
 docker compose run --rm --no-deps --user root -v "$PWD/../quilt-backups:/backup" quilt \
   tar -czf "/backup/quilt-$(date +%Y%m%d-%H%M%S).tar.gz" -C /data .
 docker compose up -d --build
 ```
+
+업데이트하려면 백업 후 새 코드를 내려받고 기존 프로젝트에서 `docker compose up -d --build`를 실행합니다. 공개 프로필로 실행 중이면 `docker compose --profile public up -d --build`를 사용하세요. 컨테이너를 교체해도 같은 볼륨의 계정과 문서, 자동 생성된 키를 유지합니다.
 
 Docker 복구 시 이전 버전의 소스와 설정을 준비하고 별도 Compose 프로젝트의 빈 볼륨에 백업을 풉니다. 기존 볼륨은 정상 동작을 확인할 때까지 유지하세요. 원본과 동일한 포트를 쓰므로 이전 서버는 중지합니다.
 
