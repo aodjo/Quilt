@@ -35,7 +35,7 @@ try {
   assert.equal((await initialize('invalid')).status(), 403);
   await page.goto(origin + '/admin/setup');
   await page.getByLabel('초기 설정 토큰').fill(token);
-  await page.getByLabel('관리자 비밀번호').fill(setup.password);
+  await page.getByLabel('새 관리자 비밀번호', { exact: true }).fill(setup.password);
   await page.getByRole('button', { name: '저장' }).click();
   await page.waitForURL(origin + '/login');
   assert.equal((await initialize(token)).status(), 403);
@@ -91,7 +91,7 @@ try {
   assert.equal(await page.locator('input[type=password]').count(), 0);
   await page.getByRole('link', { name: '로그인 방식' }).click();
   await page.getByRole('radio', { name: '자체 로그인' }).check();
-  await page.getByLabel('관리자 비밀번호').fill('another-admin-password');
+  await page.getByLabel('새 관리자 비밀번호', { exact: true }).fill('another-admin-password');
   const switched = page.waitForResponse(r => r.url() === endpoint && r.request().method() === 'PUT');
   await page.getByRole('button', { name: '저장', exact: true }).click();
   assert.equal((await switched).status(), 200);

@@ -497,7 +497,7 @@
   "authMode.google": "Google sign-in",
   "authMode.local": "Local sign-in",
   "authMode.switch": "Saving signs out other sessions. Only the selected method will be available.",
-  "authMode.adminPassword": "Administrator password",
+  "authMode.adminPassword": "New administrator password",
   "authMode.length": "Use at least 12 characters",
   "authMode.localHelp": "Sign in with email and password. Issue temporary passwords in Users. Users must change them at first sign-in.",
   "authMode.clientId": "Client ID",

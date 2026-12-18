@@ -497,7 +497,7 @@
   "authMode.google": "Google 로그인",
   "authMode.local": "자체 로그인",
   "authMode.switch": "저장하면 다른 세션이 종료됩니다. 선택한 방식으로만 다시 로그인할 수 있습니다.",
-  "authMode.adminPassword": "관리자 비밀번호",
+  "authMode.adminPassword": "새 관리자 비밀번호",
   "authMode.length": "12자 이상 입력하세요",
   "authMode.localHelp": "이메일과 비밀번호로 로그인합니다. 사용자 관리에서 임시 비밀번호를 발급하세요. 사용자는 첫 로그인 때 비밀번호를 변경합니다.",
   "authMode.clientId": "클라이언트 ID",
