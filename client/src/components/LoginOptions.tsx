@@ -31,7 +31,6 @@ export function LoginFields({ mode, onChange, stored, current, callbackUrl }: {
         </label>
       ))}
     </div>
-    {current && current !== mode && <p className="admin-note">{t('authMode.switch')}</p>}
     {mode === 'local' ? <>
       {current !== 'local' && <label className="admin-sso-field">
         <span className="admin-sso-label">{t('authMode.adminPassword')}</span>
