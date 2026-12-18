@@ -45,11 +45,9 @@ export interface Bindings {
    */
   SSO_ALLOWED_DOMAINS?: string;
   /**
-   * Administrator designated by the operator at deployment.
+   * Optional administrator override. Otherwise resolved from the first setup.
    *
-   * The operator controls the initial address before the account exists.
-   * Absent means the deployment has no admin — the admin screens 403 for
-   * everyone, which is the safe way to fail.
+   * A missing address never grants admin access.
    */
   ADMIN_EMAIL?: string;
   /** Operator-only first setup, disabled once users or SSO settings exist. */

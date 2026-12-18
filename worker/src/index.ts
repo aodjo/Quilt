@@ -21,7 +21,7 @@ import { HTTPException } from 'hono/http-exception';
 import type { Context } from 'hono';
 import type { AppEnv, Locale } from './types';
 import { i18nMiddleware, resolveLocale, translatorFor } from './middleware/i18n';
-import { requireAuth } from './middleware/auth';
+import { requireAuth, resolveAdminEmail } from './middleware/auth';
 import { authRouter } from './routes/auth';
 import { registerPublications } from './routes/publications';
 import { apiRouter } from './routes/api';
@@ -160,6 +160,7 @@ app.use('*', async (c, next) => {
 app.get('/api/auth/host-capabilities', (c) =>
   c.json({ selfHosted: false, collaboration: false, publishing: true }),
 );
+app.use('*', resolveAdminEmail);
 app.route('/api/auth', authRouter);
 app.route('/api/link-pages', linkPagesRouter);
 app.route('/api/form-responses', publicDatabaseFormRouter);

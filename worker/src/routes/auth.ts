@@ -214,8 +214,14 @@ authRouter.get('/sso-status', async (c) => {
   if (config.mode === 'local') return c.json({ google: false, clientId: '', local: true });
   const { bindings } = await googleClient(c.env);
   const enabled = config.enabled && isGoogleConfigured(bindings);
-  return c.json({ google: enabled, clientId: enabled ? bindings.GOOGLE_CLIENT_ID : '',
-    ...(!enabled && await needsLoginSetup(c.env) ? { setup: true, callbackUrl: callbackUrl(c.env, c.req.url) } : {}) });
+  if (!enabled && await needsLoginSetup(c.env)) {
+    return c.json({
+      google: false, clientId: '', setup: true, callbackUrl: callbackUrl(c.env, c.req.url),
+      adminEmailConfigured: Boolean(c.env.ADMIN_EMAIL?.trim()),
+      setupClientId: isGoogleConfigured(c.env) ? c.env.GOOGLE_CLIENT_ID : undefined,
+    });
+  }
+  return c.json({ google: enabled, clientId: enabled ? bindings.GOOGLE_CLIENT_ID : '' });
 });
 
 /** POST /api/auth/logout */
@@ -251,17 +257,27 @@ function foreignAccountAction(c: {
 
 // Only an operator with the one-time deployment token can initialize a fresh installation.
 authRouter.post('/setup', async (c) => {
-  const body = await readJson<{ token: unknown; mode: unknown; password: unknown; google: unknown }>(c);
+  const body = await readJson<{ token: unknown; email: unknown; mode: unknown; password: unknown; google: unknown }>(c);
   const t = c.get('t');
   if (foreignAccountAction(c) || !matchSetupToken(c.env.SETUP_TOKEN, body.token) ||
       !await needsLoginSetup(c.env)) return c.json({ error: t('auth.setupDenied') }, 403);
+  const preset = c.env.ADMIN_EMAIL?.trim().toLowerCase();
+  let email: string | undefined;
+  try {
+    [email] = normalizeAccessEntries([body.email ?? preset], 'email');
+  } catch {
+    return c.json({ error: t('auth.emailRequired') }, 400);
+  }
+  if (!email || (preset && email !== preset))
+    return c.json({ error: t('auth.emailRequired') }, 400);
   const local = body.mode === 'local';
   if (!local && body.mode !== 'google') return c.json({ error: t('errors.forbidden') }, 400);
   const hash = local && validPassword(body.password) ? await hashPassword(body.password) : undefined;
   const sealed = !local ? await sealGoogleClient(c.env, body.google) : null;
-  if (local ? !hash : !sealed)
+  const useEnvironment = body.google === undefined && isGoogleConfigured(c.env);
+  if (local ? !hash : !sealed && !useEnvironment)
     return c.json({ error: t(local ? 'auth.passwordLength' : 'auth.invalidOAuth') }, 400);
-  if (!await initializeLogin(c.env, sealed ?? undefined, hash))
+  if (!await initializeLogin(c.env, email, sealed ?? undefined, hash))
     return c.json({ error: t('auth.setupDenied') }, 409);
   return c.json({ success: true });
 });

@@ -12,9 +12,18 @@ import type { Context, MiddlewareHandler, Next } from 'hono';
 import type { AppEnv, User } from '../types';
 import { getUserById } from '../db/users';
 import { readSession, endSession } from '../lib/session';
-import { getSsoConfig } from '../db/config';
+import { getSsoConfig, onboardingAdminEmail } from '../db/config';
 import { isBlockedIdentity } from '../lib/access-policy';
 import { authorizeLinkVisitor } from '../lib/link-visitor';
+
+// Never mutate a shared Worker or self-host bindings object across requests.
+export const resolveAdminEmail: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (!c.env.ADMIN_EMAIL?.trim()) {
+    const email = await onboardingAdminEmail(c.env.DB);
+    if (email) c.env = { ...c.env, ADMIN_EMAIL: email };
+  }
+  return next();
+};
 
 /**
  * Whether a user is the administrator.

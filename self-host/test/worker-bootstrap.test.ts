@@ -56,17 +56,18 @@ test('incomplete configuration, existing users and explicit SSO settings prevent
 
 test('dashboard Google setup persists an encrypted client and cannot be repeated', async (t) => {
   const { db, env } = fixture(t);
-  const bindings = { ...env, SETUP_TOKEN: crypto.randomUUID(), GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
+  const bindings = { ...env, ADMIN_EMAIL: '', SETUP_TOKEN: crypto.randomUUID(), GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
   const url = 'https://quilt.example.test/api/auth/';
   const google = { clientId: 'test.apps.googleusercontent.com', clientSecret: crypto.randomUUID() };
   const setup = (clientId: string) => worker.request(url + 'setup', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: bindings.SETUP_TOKEN, mode: 'google', google: { ...google, clientId } }),
+    body: JSON.stringify({ token: bindings.SETUP_TOKEN, email: ' Owner@Example.test ', mode: 'google', google: { ...google, clientId } }),
   }, bindings);
   assert.equal((await setup('not-a-client')).status, 400);
   assert.equal((await setup(google.clientId)).status, 200);
   assert.equal((await setup(google.clientId)).status, 403);
-  assert.equal(db.prepare('SELECT email_verified FROM users').get()?.email_verified, 0);
+  assert.deepEqual({ ...db.prepare('SELECT email,email_verified FROM users').get() },
+    { email: 'owner@example.test', email_verified: 0 });
   const raw = db.prepare("SELECT value_json FROM app_config WHERE config_key='googleOAuth'").get();
   assert.ok(raw && !String(raw.value_json).includes(google.clientSecret));
   const status = await worker.request(url + 'sso-status', {}, bindings);
@@ -84,6 +85,11 @@ test('local login setup is single use and passwords never appear on user objects
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }, bindings);
   const setup = { token: bindings.SETUP_TOKEN, mode: 'local', password };
+  const status = await worker.request(url + 'sso-status', {}, bindings);
+  const info = await status.json() as { adminEmailConfigured: boolean };
+  assert.equal(info.adminEmailConfigured, true);
+  assert.ok(!JSON.stringify(info).toLowerCase().includes('admin@example.test'));
+  assert.equal((await post('setup', { ...setup, email: 'other@example.test' })).status, 400);
   assert.equal((await post('setup', { ...setup, password: 'short' })).status, 400);
   assert.equal((await post('setup', setup)).status, 200);
   assert.equal((await post('setup', setup)).status, 403);
@@ -103,4 +109,54 @@ test('local login setup is single use and passwords never appear on user objects
   assert.equal((await post('login', { email, password })).status, 401);
   db.prepare('UPDATE local_passwords SET window_start=?').run(Date.now() - 16 * 60_000);
   assert.equal((await post('login', { email, password })).status, 200);
+});
+
+test('onboarding validates and persists the local administrator without deployment credentials', async (t) => {
+  const { db, env } = fixture(t);
+  const runtime = { ...env, ADMIN_EMAIL: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
+  const token = crypto.randomUUID(), password = crypto.randomUUID();
+  const url = 'https://quilt.example.test/api/auth/';
+  const setup = (email?: string) => worker.request(url + 'setup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'local', token, password, email }),
+  }, { ...runtime, SETUP_TOKEN: token });
+  for (const email of [undefined, ' ', 'invalid']) assert.equal((await setup(email)).status, 400);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM users').get()?.n, 0);
+  assert.equal((await setup(' Owner@Example.test ')).status, 200);
+  assert.equal((await setup('other@example.test')).status, 403);
+
+  // Serve the next requests with fresh bindings and no setup token.
+  const login = await worker.request(url + 'login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'owner@example.test', password }),
+  }, { ...runtime });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie')!.split(';')[0];
+  const admin = (bindings: typeof runtime) =>
+    worker.request(url + 'admin/sso-config', { headers: { cookie } }, bindings);
+  assert.equal((await admin(runtime)).status, 200);
+  assert.equal(runtime.ADMIN_EMAIL, '');
+  assert.equal((await admin({ ...runtime, ADMIN_EMAIL: 'override@example.test' })).status, 403);
+});
+
+test('preconfigured Google credentials can be paired with an email at onboarding exactly once', async (t) => {
+  const { db, env } = fixture(t);
+  const bindings = { ...env, ADMIN_EMAIL: '', SETUP_TOKEN: crypto.randomUUID() };
+  const url = 'https://quilt.example.test/api/auth/';
+  const status = await worker.request(url + 'sso-status', {}, bindings);
+  const info = await status.json() as { adminEmailConfigured: boolean; setupClientId: string };
+  assert.equal(info.adminEmailConfigured, false);
+  assert.equal(info.setupClientId, env.GOOGLE_CLIENT_ID);
+  const setup = (email: string) => worker.request(url + 'setup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: bindings.SETUP_TOKEN, mode: 'google', email }),
+  }, bindings);
+  const results = await Promise.all(['one@example.test', 'two@example.test'].map(setup));
+  assert.equal(results.filter(r => r.ok).length, 1);
+  const users = db.prepare('SELECT email,email_verified FROM users').all();
+  assert.equal(users.length, 1);
+  assert.equal(users[0]?.email_verified, 0);
+  const saved = db.prepare("SELECT value_json FROM app_config WHERE config_key='adminEmail'").get();
+  assert.equal(saved?.value_json, JSON.stringify(users[0]?.email));
+  assert.equal((await worker.request(url + 'google', {}, bindings)).status, 302);
 });

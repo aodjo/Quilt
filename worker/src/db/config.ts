@@ -15,6 +15,13 @@ const LOGIN_BRANDING_KEY = 'loginBranding';
 
 /** app_config key holding the Google SSO settings. */
 const SSO_KEY = 'sso';
+const ADMIN_EMAIL_KEY = 'adminEmail';
+
+/** Only onboarding can write this key. An explicit deployment setting takes precedence. */
+export async function onboardingAdminEmail(db: D1Database): Promise<string | undefined> {
+  const value = await getConfigValue(db, ADMIN_EMAIL_KEY);
+  return typeof value === 'string' ? value : undefined;
+}
 
 /** Branding used when the operator has never set any. */
 const DEFAULT_LOGIN_BRANDING: LoginBranding = Object.freeze({
@@ -203,21 +210,30 @@ export async function getLoginSsoConfig(env: Bindings): Promise<SsoConfig> {
   if (raw !== null || !env.ADMIN_EMAIL?.trim() || !isGoogleConfigured(env))
     return parseSsoConfig(raw, env.SSO_ALLOWED_DOMAINS);
 
-  await initializeLogin(env);
+  await initializeLogin(env, env.ADMIN_EMAIL);
   return getSsoConfig(db, env.SSO_ALLOWED_DOMAINS);
 }
 
-export async function initializeLogin(env: Bindings, sealed?: string, passwordHash?: string) {
+export async function initializeLogin(
+  env: Bindings, adminEmail: string, sealed?: string, passwordHash?: string,
+) {
   const db = env.DB;
-  const [email] = normalizeAccessEntries([env.ADMIN_EMAIL], 'email');
+  const [email] = normalizeAccessEntries([adminEmail], 'email');
+  if (!email) return false;
   const id = `u_${crypto.randomUUID()}`;
   const now = Date.now();
   const [invitation] = await db.batch([
     db.prepare(`INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at)
       SELECT ?,?,'Administrator',?,?,?,?
       WHERE NOT EXISTS (SELECT 1 FROM users)
-        AND NOT EXISTS (SELECT 1 FROM app_config WHERE config_key IN (?,?))`)
-      .bind(id, 'admin', email, passwordHash ? 1 : 0, now, now, SSO_KEY, GOOGLE_CREDENTIALS_KEY),
+        AND NOT EXISTS (SELECT 1 FROM app_config WHERE config_key IN (?,?,?))`)
+      .bind(id, 'admin', email, passwordHash ? 1 : 0, now, now, SSO_KEY, GOOGLE_CREDENTIALS_KEY, ADMIN_EMAIL_KEY),
+    // A deployment-managed address must not silently survive removal of the override.
+    ...(!env.ADMIN_EMAIL?.trim() ? [
+      db.prepare(`INSERT INTO app_config(config_key,value_json,updated_at)
+        SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM users WHERE id=?)`)
+        .bind(ADMIN_EMAIL_KEY, JSON.stringify(email), now, id),
+    ] : []),
     db.prepare(`INSERT INTO app_config(config_key,value_json,updated_at)
       SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM users WHERE id=?)`)
       .bind(SSO_KEY, JSON.stringify({ enabled: !passwordHash, mode: passwordHash ? 'local' : 'google' }), now, id),

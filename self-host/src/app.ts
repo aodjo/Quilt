@@ -6,7 +6,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import worker from '../../worker/src/index';
 import { CONTENT_SECURITY_POLICY } from '../../worker/src/lib/content-security-policy';
 import { i18nMiddleware } from '../../worker/src/middleware/i18n';
-import { requireAuth } from '../../worker/src/middleware/auth';
+import { requireAuth, resolveAdminEmail } from '../../worker/src/middleware/auth';
 import { selectWorkspace } from '../../worker/src/middleware/workspace';
 import { getPage } from '../../worker/src/db/pages';
 import { canAccessPage } from '../../worker/src/db/access';
@@ -39,7 +39,7 @@ export function createHost(
     DB: db.binding(),
     BUCKET: bucket.binding(),
   } as Bindings;
-  if (config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET && config.ADMIN_EMAIL) {
+  if (config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET && config.ADMIN_EMAIL?.trim()) {
     const email = config.ADMIN_EMAIL.trim().toLowerCase(),
       now = Date.now();
     // Invitation only: the account becomes verified through Google's normal callback.
@@ -86,6 +86,7 @@ export function createHost(
   app.get('/api/auth/host-capabilities', (c) =>
     c.json({ selfHosted: true, collaboration: true, publishing: true }),
   );
+  app.use('/api/*', resolveAdminEmail);
   app.use('/api/hosting/access/*', requireAuth);
   app.get('/api/hosting/access/:pageId', async (c) => {
     const page = await getPage(c.env.DB, c.req.param('pageId'));
@@ -125,7 +126,7 @@ export function createHost(
   bindings.RESTORE_LIVE_DOCUMENT = (id, content, expected, actor) =>
     rooms.restoreVersion(id, content, expected, actor);
   app.put('/api/auth/admin/sso-config', async (c) => {
-    const response = await worker.fetch(c.req.raw, bindings);
+    const response = await worker.fetch(c.req.raw, c.env);
     if (response.ok) await rooms.revalidate();
     return response;
   });
@@ -158,7 +159,7 @@ export function createHost(
   });
   // Regular REST writes must not overwrite the persisted CRDT behind connected editors.
   app.get('/api/pages/:pageId', async (c) => {
-    const response = await worker.fetch(c.req.raw, bindings);
+    const response = await worker.fetch(c.req.raw, c.env);
     if (!response.ok) return response;
     const page = (await response.clone().json()) as { content: string };
     const headers = new Headers(response.headers);
@@ -198,7 +199,7 @@ export function createHost(
     return c.json({ success: true });
   });
   app.all('/api/*', async (c) => {
-    const response = await worker.fetch(c.req.raw, bindings);
+    const response = await worker.fetch(c.req.raw, c.env);
     if (
       response.ok &&
       c.req.method !== 'GET' &&
@@ -213,7 +214,7 @@ export function createHost(
       await rooms.revalidate();
     return response;
   });
-  app.get('/uploads/*', (c) => worker.fetch(c.req.raw, bindings));
+  app.get('/uploads/*', (c) => worker.fetch(c.req.raw, c.env));
   app.use('*', serveStatic({ root: clientDirectory }));
   app.get('*', serveStatic({ path: `${clientDirectory}/index.html` }));
   return {
