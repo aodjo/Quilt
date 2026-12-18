@@ -47,6 +47,7 @@ export function LoginPage() {
   const [setup, setSetup] = useState<Awaited<ReturnType<typeof api.fetchSsoStatus>>>();
   const [changing, setChanging] = useState(false);
   const [required, setRequired] = useState(false);
+  const passwordLabel = t(changing ? 'authMode.currentPassword' : 'authMode.password');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [accounts, setAccounts] = useState<BrowserAccount[]>([]);
@@ -214,7 +215,7 @@ export function LoginPage() {
               <input name="email" type="email" autoComplete="username" required
                 aria-label={t('admin.placeholder.email')} placeholder={t('admin.placeholder.email')} />
               <input name="password" type="password" autoComplete="current-password" required maxLength={256}
-                aria-label={t('authMode.password')} placeholder={t('authMode.password')} />
+                aria-label={passwordLabel} placeholder={passwordLabel} />
               {required && <p className="admin-note">{t('authMode.firstLogin')}</p>}
               {changing && <input name="newPassword" type="password" autoComplete="new-password" required
                 minLength={12} maxLength={256} aria-label={t('authMode.new')} placeholder={t('authMode.newHint')} />}

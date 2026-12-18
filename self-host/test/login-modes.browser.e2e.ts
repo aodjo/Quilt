@@ -70,6 +70,10 @@ try {
   await page.getByLabel('이메일 주소').waitFor();
   assert.equal(await page.locator('.login-setup').count(), 0);
   assert.equal((await page.request.get(origin + '/api/auth/google', { maxRedirects: 0 })).status(), 400);
+  await page.getByRole('button', { name: '비밀번호 변경', exact: true }).click();
+  assert.equal(await page.getByLabel('기존 비밀번호', { exact: true }).getAttribute('placeholder'), '기존 비밀번호');
+  await page.getByRole('button', { name: '취소', exact: true }).click();
+  assert.equal(await page.getByLabel('비밀번호', { exact: true }).getAttribute('placeholder'), '비밀번호');
   const login = async (p: typeof page, email: string, password: string) => {
     await p.goto(origin + '/login');
     await p.getByLabel('이메일 주소').fill(email);
@@ -87,6 +91,7 @@ try {
   await page.getByText(member, { exact: true }).waitFor();
   await login(guest, member, 'temporary-test-1');
   await guest.getByLabel('새 비밀번호', { exact: true }).fill('new-password-test');
+  assert.equal(await guest.getByLabel('기존 비밀번호', { exact: true }).getAttribute('placeholder'), '기존 비밀번호');
   assert.deepEqual(await (await guest.request.get(origin + '/api/auth/me')).json(), { user: null });
   await guest.getByRole('button', { name: '비밀번호 변경 후 로그인' }).click();
   await guest.waitForURL(origin + '/');

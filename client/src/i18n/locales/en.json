@@ -521,6 +521,7 @@
   "authMode.assign": "Set password",
   "authMode.setup": "Set up Quilt",
   "authMode.password": "Password",
+  "authMode.currentPassword": "Current password",
   "authMode.firstLogin": "Replace your temporary password to continue.",
   "authMode.new": "New password",
   "authMode.newHint": "New password (12+ characters)",
