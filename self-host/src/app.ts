@@ -14,6 +14,7 @@ import { pagePermission, permissionRank, visiblePages } from '../../worker/src/d
 import type { AppEnv, Bindings, User } from '../../worker/src/types';
 import { SqliteDatabase, FileBucket } from './storage';
 import { Rooms } from './rooms';
+import { validateSessionSecret } from './session-secret';
 import { searchPages } from './search';
 import { isDatabaseView } from '../../worker/src/lib/page-creation';
 import { convertPageToDatabase } from '../../worker/src/lib/page-conversion';
@@ -26,12 +27,7 @@ export function createHost(
   config: Omit<Bindings, 'DB' | 'BUCKET' | 'ASSETS'>,
   clientDirectory: string,
 ) {
-  if (
-    !config.SESSION_SECRET ||
-    config.SESSION_SECRET.length < 32 ||
-    config.SESSION_SECRET === 'notes-app-secret-change-me'
-  )
-    throw new Error('SESSION_SECRET must contain at least 32 random characters');
+  validateSessionSecret(config.SESSION_SECRET);
   const origin = new URL(config.PUBLIC_ORIGIN || 'http://localhost:8788').origin;
   const bindings = {
     ...config,

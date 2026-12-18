@@ -3,11 +3,13 @@ import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Server } from 'node:http';
 import { createHost } from './app';
+import { resolveSessionSecret } from './session-secret';
 import { SqliteDatabase, FileBucket } from './storage';
 import { startMaintenanceScheduler } from './maintenance-scheduler';
 
 const data = resolve(process.env.DATA_DIR || './data');
 mkdirSync(data, { recursive: true, mode: 0o700 });
+const sessionSecret = resolveSessionSecret(data, process.env.SESSION_SECRET);
 const db = new SqliteDatabase(
   resolve(data, 'quilt.sqlite'),
   resolve(process.env.MIGRATIONS_DIR || '../worker/migrations'),
@@ -16,7 +18,7 @@ const host = createHost(
   db,
   new FileBucket(resolve(data, 'uploads')),
   {
-    SESSION_SECRET: process.env.SESSION_SECRET,
+    SESSION_SECRET: sessionSecret,
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
     ADMIN_EMAIL: process.env.ADMIN_EMAIL,
