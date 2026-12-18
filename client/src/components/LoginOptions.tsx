@@ -37,7 +37,7 @@ export function LoginFields({ mode, onChange, stored, current, callbackUrl }: {
         <input type="password" name="password" required minLength={12} maxLength={256}
           placeholder={t('authMode.length')} autoComplete="new-password" />
       </label>}
-      <p className="admin-note">{t('authMode.localHelp')}</p>
+      {current && <p className="admin-note">{t('authMode.localHelp')}</p>}
     </> : <>
       <div className="admin-access-lists">
         <label className="admin-sso-field">

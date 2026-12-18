@@ -403,7 +403,8 @@ export function fetchLoginBranding() {
  * Worker in the middle — see lib/crypto/drive.ts for why that matters.
  */
 export function fetchSsoStatus() {
-  return request<{ google: boolean; clientId: string; local?: boolean; setup?: boolean; callbackUrl?: string }>(`${BASE}/auth/sso-status`);
+  return request<{ google: boolean; clientId: string; local?: boolean; setup?: boolean;
+    callbackUrl?: string; adminEmailConfigured?: boolean; setupClientId?: string; }>(`${BASE}/auth/sso-status`);
 }
 
 /**
@@ -620,8 +621,8 @@ function sendLogin<T>(path: string, payload: unknown, method = 'POST') {
 export function localLogin(email: string, password: string, newPassword?: string) {
   return sendLogin<{ changeRequired?: boolean }>('login', { email, password, newPassword });
 }
-export function setupLogin(token: string, options: LoginOptions) {
-  return sendLogin('setup', { token, ...options });
+export function setupLogin(token: string, email: string | undefined, options: LoginOptions) {
+  return sendLogin('setup', { token, email, ...options });
 }
 export function resetPassword(userId: string, password: string) {
   return sendLogin(`admin/users/${encodeURIComponent(userId)}/password`, { password }, 'PUT');

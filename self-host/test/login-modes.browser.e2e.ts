@@ -18,7 +18,7 @@ const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`
 const token = crypto.randomUUID();
 const owner = 'admin@example.test', member = 'member@example.test';
 const host = createHost(db, new FileBucket(join(root, 'uploads')), {
-  ADMIN_EMAIL: owner, SETUP_TOKEN: token, PUBLIC_ORIGIN: origin, SESSION_SECRET: crypto.randomUUID(),
+  SETUP_TOKEN: token, PUBLIC_ORIGIN: origin, SESSION_SECRET: crypto.randomUUID(),
 }, resolve('../client/dist'));
 server.on('request', getRequestListener(host.fetch));
 host.rooms.attach(server, origin);
@@ -30,11 +30,19 @@ try {
     p.setDefaultTimeout(7000);
     await p.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
   }
-  const setup = { token, mode: 'local', password: 'local-admin-test' };
+  const setup = { token, email: owner, mode: 'local', password: 'local-admin-test' };
   const initialize = (key: string) => page.request.post(origin + '/api/auth/setup', { data: { ...setup, token: key } });
   assert.equal((await initialize('invalid')).status(), 403);
-  await page.goto(origin + '/admin/setup');
+  await page.goto(origin + '/login');
+  await page.getByRole('link', { name: 'Quilt 초기 설정' }).click();
+  await page.waitForURL(origin + '/admin/setup');
   await page.getByLabel('초기 설정 토큰').fill(token);
+  const emailField = page.getByLabel('관리자 이메일', { exact: true });
+  await emailField.fill('Admin@Example.test');
+  await page.getByRole('radio', { name: 'Google 로그인' }).check();
+  assert.equal(await page.getByLabel('새 관리자 비밀번호', { exact: true }).count(), 0);
+  await page.getByRole('radio', { name: '자체 로그인' }).check();
+  assert.equal(await emailField.inputValue(), 'Admin@Example.test');
   await page.getByLabel('새 관리자 비밀번호', { exact: true }).fill(setup.password);
   await page.getByRole('button', { name: '저장' }).click();
   await page.waitForURL(origin + '/login');

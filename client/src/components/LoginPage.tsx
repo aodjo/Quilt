@@ -42,7 +42,7 @@ export function LoginPage() {
   const [branding, setBranding] = useState<LoginBranding>(DEFAULT_LOGIN_BRANDING);
   const [sso, setSso] = useState<SsoState>('checking');
   const [mode, setMode] = useState<api.LoginMode>('local');
-  const [callbackUrl, setCallbackUrl] = useState('');
+  const [setup, setSetup] = useState<Awaited<ReturnType<typeof api.fetchSsoStatus>>>();
   const [changing, setChanging] = useState(false);
   const [required, setRequired] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -90,7 +90,7 @@ export function LoginPage() {
       .fetchSsoStatus()
       .then((res) => {
         if (!active) return;
-        setCallbackUrl(res.callbackUrl ?? '');
+        if (res.setup) setSetup(res);
         setSso(res.setup ? 'setup' : res.local ? 'local' : res.google ? 'ready' : 'off');
       })
       .catch(() => {
@@ -101,6 +101,10 @@ export function LoginPage() {
     };
   }, []);
 
+  const initialGoogle: api.OAuthSettings | undefined = setup?.setupClientId ? {
+    source: 'environment', hasEnvironment: true, clientId: setup.setupClientId, callbackUrl: setup.callbackUrl ?? '',
+  } : undefined;
+
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
@@ -109,7 +113,8 @@ export function LoginPage() {
     setError('');
     try {
       if (sso === 'setup') {
-        await api.setupLogin(String(form.get('token')), loginOptions(form, mode));
+        const email = setup?.adminEmailConfigured ? undefined : String(form.get('email') ?? '').trim();
+        await api.setupLogin(String(form.get('token')), email, loginOptions(form, mode, initialGoogle));
         window.location.replace('/login');
         return;
       }
@@ -136,7 +141,14 @@ export function LoginPage() {
           <span className="admin-sso-label">{t('authMode.token')}</span>
           <input name="token" type="password" autoComplete="off" required placeholder="SETUP_TOKEN" />
         </label>
-        <LoginFields mode={mode} onChange={setMode} callbackUrl={callbackUrl} />
+        {!setup?.adminEmailConfigured && (
+          <label className="admin-sso-field">
+            <span className="admin-sso-label">{t('authMode.adminEmail')}</span>
+            <input name="email" type="email" autoComplete="username" required maxLength={254}
+              spellCheck={false} autoCapitalize="none" placeholder="admin@example.com" />
+          </label>
+        )}
+        <LoginFields mode={mode} onChange={setMode} callbackUrl={setup?.callbackUrl ?? ''} stored={initialGoogle} />
         {error && <div className="login-error" role="alert">{error}</div>}
         <button type="submit" disabled={busy}>{t('admin.actions.save')}</button>
       </form>
