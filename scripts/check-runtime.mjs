@@ -25,6 +25,13 @@ assert.match(capabilities.headers.get('content-security-policy') ?? '', /default
 assert.deepEqual(await capabilities.json(), {
   selfHosted: docker, collaboration: docker, publishing: true,
 });
+assert.equal((await get('/api/hosting/pages/test-doc/publication')).status, 401);
+if (!docker) {
+  const published = await get('/api/public/runtime-check');
+  assert.equal(published.status, 200);
+  assert.equal(published.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await published.json(), { type: 'doc', title: 'Published', content: '[]', updatedAt: 1 });
+}
 const status = await get('/api/auth/sso-status');
 assert.deepEqual(await status.json(), { google: true, clientId: 'quilt-test-client' });
 const start = await get('/api/auth/google');

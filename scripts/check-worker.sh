@@ -16,6 +16,11 @@ wrangler=./node_modules/.bin/wrangler
   tail -40 "$state/migrations.log"
   exit 1
 }
+# Confirm the public snapshot path against D1 itself, without an external login.
+"$wrangler" d1 execute quilt --local --persist-to "$state" --command="
+  INSERT INTO pages_meta(id,title,type,created_at,updated_at) VALUES ('test-doc','Draft','doc',1,1);
+  INSERT INTO published_pages(page_id,slug,published_by,title,content,updated_at)
+    VALUES ('test-doc','runtime-check','test-user','Published','[]',1);" > /dev/null
 port=$(node -e 'const s=require("node:net").createServer(); s.listen(0, "127.0.0.1", () => {console.log(s.address().port); s.close()})')
 "$wrangler" dev --local --ip 127.0.0.1 --port "$port" --inspector-port 0 --persist-to "$state" \
   --var "SESSION_SECRET:$(openssl rand -hex 32)" --var ADMIN_EMAIL:admin@example.test \

@@ -25,59 +25,46 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   deploy:
-    name: Build and deploy to Cloudflare
+    needs: verify
+    name: Deploy verified build to Cloudflare
     runs-on: ubuntu-latest
     environment: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      # Gate the deploy on the tests rather than trusting that CI already ran.
-      # A direct push to main, or a merge that skipped checks, would otherwise
-      # deploy untested code.
-      - name: Install client
-        run: npm ci
-        working-directory: client
-
-      - name: Install collaboration model dependencies
-        run: npm ci
-        working-directory: self-host
-
-      - name: Client tests
-        run: npm test
-        working-directory: client
-
-      - name: Build client
-        run: npm run build
-        working-directory: client
-
-      - name: Install worker
-        run: npm ci
-        working-directory: worker
-
-      - name: Worker typecheck
-        run: npm run typecheck
-        working-directory: worker
-
-      # Schema first. Deploying code that expects a column the database does not
-      # have yet is the one ordering that breaks production.
-      - name: Apply D1 migrations
-        uses: cloudflare/wrangler-action@v3
+      - uses: actions/download-artifact@v4
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          workingDirectory: worker
-          command: d1 migrations apply quilt --remote
+          name: client-dist
+          path: client/dist
+
+      - name: Install pinned Wrangler
+        run: npm ci
+        working-directory: worker
+
+      # Use the same local CLI version as the startup check.
+      - name: Apply D1 migrations
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npm run migrate:remote
 
       - name: Deploy worker
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          workingDirectory: worker
-          command: deploy
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npm run deploy
 
       # Tagged AFTER the deploy succeeds, so a tag means "this shipped" rather
       # than "someone intended to ship this". A failed deploy leaves no tag and

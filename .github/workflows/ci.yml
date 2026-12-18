@@ -14,6 +14,7 @@ name: CI
 # main is deliberately absent: deploy.yml re-runs the same checks before it
 # ships, so a push to main is covered there rather than twice.
 on:
+  workflow_call:
   push:
     branches:
       - develop
@@ -25,7 +26,7 @@ on:
     branches: [main, develop]
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -46,9 +47,7 @@ jobs:
       - run: npm ci
         working-directory: client
 
-      # 242 editor-model tests. They run on node:test with Node 24's native
-      # TypeScript execution — there is no test framework to install.
-      - run: npm test
+      - run: npm test && npm run test:types
         working-directory: client
 
       # `npm run build` is tsc -b followed by vite build, so this covers types.
@@ -64,7 +63,8 @@ jobs:
           retention-days: 1
 
   worker:
-    name: Worker — tests, types
+    name: Worker — tests, types, D1 and runtime
+    needs: client
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,6 +84,22 @@ jobs:
       # column list that drifts fails here rather than in production.
       - run: npm test
         working-directory: worker
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-dist
+          path: client/dist
+      - run: ./scripts/check-worker.sh
+
+  docker:
+    name: Docker — clean install and login redirect
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: ./scripts/check-docker.sh
 
   self-host:
     name: Self-host — API, collaboration, browser
@@ -105,8 +121,12 @@ jobs:
         working-directory: client
       - run: npx playwright install --with-deps chromium
         working-directory: self-host
-      - run: npm run test:browser
+      - name: Run all Chromium suites
         working-directory: self-host
+        run: |
+          for suite in $(node -p "Object.keys(require('./package.json').scripts).filter(s => s.endsWith(':browser')).join(' ')"); do
+            npm run "$suite"
+          done
 
   server:
     name: Legacy server — integration tests
