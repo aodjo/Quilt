@@ -149,7 +149,7 @@ try {
   const screenshot = (name: string) => page.screenshot({ path: join(artifactFolder, `trash-browser-${name}.png`), fullPage: true });
 
   const trashUrl = `${origin}/trash`;
-  const sidebarTrash = page.locator('.sidebar').getByText(t('sidebar.trash'), { exact: true });
+  const sidebarTrash = page.locator('.sidebar').getByRole('link', { name: t('sidebar.trash'), exact: true });
   const popup = page.locator('dialog[data-trash-popup][open]');
   const preview = page.locator('[data-trash-preview]');
   const editorFilter = page.locator('[data-trash-filter="editor"]');

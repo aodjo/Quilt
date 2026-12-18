@@ -11364,7 +11364,7 @@ try {
   const alphaTableHandle = groupMoveHandle(mainTable, originalGroupOrder[0]);
   await mainTable.locator(`tr[data-row-id="${originalGroupOrder[0]}"]`).hover();
   const emptyGroupUpdate = waitForGroupedRowUpdate();
-  await alphaTableHandle.dragTo(completedTableGroup(mainTable).getByRole('button', { name: t('dbx.newRow'), exact: true }));
+  await alphaTableHandle.dragTo(completedTableGroup(mainTable).getByRole('button', { name: t('dbx.tableNewPage'), exact: true }));
   assert.equal((await emptyGroupUpdate).status(), 200);
   await completedTableGroup(mainTable).locator(`tr[data-row-id="${originalGroupOrder[0]}"]`).waitFor();
   assert.equal(await removeSortDialog.count(), 0);
@@ -11909,7 +11909,7 @@ try {
   assert.ok(ownedViewId && ownedViewId !== anchoredViewId);
   assert.equal(await hostTabs.getByRole('tab').count(), 2);
   assert.equal(await linkedTable.getByRole('link', { name: t('dbx.link.openSource'), exact: true }).count(), 0);
-  await linkedTable.getByRole('button', { name: t('dbx.newRow'), exact: true }).click();
+  await linkedTable.getByRole('button', { name: t('dbx.tableNewPage'), exact: true }).click();
   const ownedRowTitle = linkedTable.locator('tbody tr[data-row-id] td[data-property-id="title"]');
   const ownedTitleEditor = ownedRowTitle.getByRole('textbox');
   await ownedTitleEditor.fill('두 번째 소스에만 있는 행');
@@ -11935,7 +11935,7 @@ try {
   await ownedRowTitle.getByText('두 번째 소스에만 있는 행', { exact: true }).waitFor();
   await viewer.goto(`${origin}/${sourcesHost.id}?view=${ownedViewId}`);
   await viewer.locator('.quilt-database-source-view').getByText('두 번째 소스에만 있는 행', { exact: true }).waitFor();
-  assert.equal(await viewer.getByRole('button', { name: t('dbx.newRow'), exact: true }).count(), 0);
+  assert.equal(await viewer.locator('.quilt-database-source-view').getByRole('button', { name: t('dbx.tableNewPage'), exact: true }).count(), 0);
   console.log('Verified: creating, renaming, and reloading an owned source preserves its own rows and inherited read access');
 
   stage = 'trashing and restoring an owned data source';
@@ -12043,12 +12043,12 @@ try {
   await copiedNote.hover();
   await copiedNote.locator('.qdb-open-row').click();
   await page.getByRole('button', { name: t('dbx.row.openPage'), exact: true }).click();
-  const copiedMention = page.locator('[data-mention-type="page"]').filter({ hasText: noteChild.title });
+  const copiedMention = page.locator('a.quilt-child-link[data-mention-id]').filter({ hasText: noteChild.title });
   await copiedMention.waitFor();
   const copiedChildId = await copiedMention.getAttribute('data-mention-id');
   assert.ok(copiedChildId && copiedChildId !== noteChild.id);
   const copiedNestedTable = page.locator('.document-page .quilt-linked-database .qdb-table');
-  await copiedNestedTable.getByRole('button', { name: t('dbx.newRow'), exact: true }).waitFor();
+  await copiedNestedTable.getByRole('button', { name: t('dbx.tableNewPage'), exact: true }).waitFor();
   assert.equal(await copiedNestedTable.locator('tr[data-row-id]').count(), 0);
   await page.goto(`${origin}/${copiedChildId}`);
   await page.locator('.document-page').getByText('하위 문서의 독립된 본문', { exact: true }).waitFor();
@@ -12056,7 +12056,7 @@ try {
   assert.notEqual(emptyClonePath, clonePath);
   assert.equal(await page.locator('.qdb-table tr[data-row-id]').count(), 0);
   await hostTabs.getByRole('tab', { selected: false }).click();
-  await linkedTable.getByRole('button', { name: t('dbx.newRow'), exact: true }).waitFor();
+  await linkedTable.getByRole('button', { name: t('dbx.tableNewPage'), exact: true }).waitFor();
   assert.equal(await linkedTable.locator('tr[data-row-id]').count(), 0);
   console.log('Verified: duplicate modes keep source tabs and recreate rows, child pages, and empty nested database layouts');
 

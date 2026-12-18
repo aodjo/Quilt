@@ -1390,7 +1390,7 @@ try {
   assert.deepEqual(trashedBulkRows.data.rows.map(({ id }) => id), ['bulk-hidden']);
   await assertBulkCount(0);
   const openTrashPopup = async () => {
-    await current.locator('.sidebar').getByText(t('sidebar.trash'), { exact: true }).click();
+    await current.locator('.sidebar').getByRole('link', { name: t('sidebar.trash'), exact: true }).click();
     const popup = current.locator('dialog[data-trash-popup][open]');
     await popup.waitFor();
     return popup;
