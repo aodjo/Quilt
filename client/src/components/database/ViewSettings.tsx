@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, X, ArrowUp, ArrowDown, ArrowLeft, Trash2 } from 'lucide-react';
 import type { DbData, DbView, DbViewAggregation } from '../../lib/api';
@@ -44,6 +44,7 @@ import { DatabasePropertyManager, type DatabasePropertyManagement } from './Data
 import { DatabaseViewActionDialog } from './DatabaseViewActionDialog';
 import { ViewSettingsOverview, type ViewSettingsLock } from './ViewSettingsOverview';
 import type { CellChoice } from './CellValue';
+import { databaseViewIcons } from './database-view-icons';
 import './view-settings-panel.css';
 import './row-hierarchy.css';
 
@@ -127,8 +128,13 @@ export function ViewSettings({
   const backButton = useRef<HTMLButtonElement>(null);
   const lastSection = useRef<string>(undefined);
   const panel = !!anchor;
+  const adding = creating && panel;
+  const [choosing, setChoosing] = useState(adding);
+  const [advanced, setAdvanced] = useState(false);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const [named, setNamed] = useState(false);
   const blocked = !!databaseLock?.blocked;
-  const tab = blocked ? 'overview' : selectedTab;
+  const tab = choosing ? 'choose' : blocked ? 'overview' : selectedTab;
   const directGroups = panel && initialTab === 'group.settings' && tab === initialTab && view.type === 'table' &&
     !!onImmediateLayoutChange && !creating;
   const [pickingFilter, setPickingFilter] = useState(false);
@@ -211,7 +217,7 @@ export function ViewSettings({
       setBusy(false);
     }
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current!;
     const previous = origin.current;
     element.showModal();
@@ -226,6 +232,14 @@ export function ViewSettings({
     const position = () => {
       if (!anchor.isConnected) return;
       const bounds = anchor.getBoundingClientRect();
+      if (adding) {
+        const left = Math.max(12, Math.min(bounds.left, innerWidth - element.offsetWidth - 12));
+        const top = Math.max(12, Math.min(bounds.bottom + 6, innerHeight - 410));
+        element.style.left = left + 'px';
+        element.style.right = 'auto';
+        element.style.setProperty('--qdb-view-panel-top', top + 'px');
+        return;
+      }
       const tools = anchor.closest('.qdb-tools')?.getBoundingClientRect() ?? bounds;
       const right = Math.min(innerWidth - Math.min(element.offsetWidth, innerWidth - 24) - 12, innerWidth - tools.right);
       element.style.setProperty('--qdb-view-panel-right', `${Math.max(12, right)}px`);
@@ -234,13 +248,18 @@ export function ViewSettings({
     position();
     window.addEventListener('resize', position);
     return () => window.removeEventListener('resize', position);
-  }, [anchor]);
+  }, [anchor, adding]);
   useLayoutEffect(() => {
-    if (!panel) return;
+    if (!adding) return;
+    if (choosing) dialog.current?.querySelector<HTMLButtonElement>('.qdb-layout-grid button')?.focus();
+    else nameInput.current?.select();
+  }, [adding, choosing]);
+  useLayoutEffect(() => {
+    if (!panel || adding) return;
     if (overview && lastSection.current) {
       dialog.current?.querySelector<HTMLButtonElement>(`[data-view-settings-section="${lastSection.current}"]`)?.focus();
     } else if (!overview) backButton.current?.focus();
-  }, [panel, overview]);
+  }, [panel, overview, adding]);
 
   const copyView = async () => {
     if (!copyPath) return;
@@ -311,6 +330,53 @@ export function ViewSettings({
       setBusy(false);
     }
   };
+  const chooseLayout = (type: DbView['type']) => {
+    if (choosing) setChoosing(false);
+    patch({
+      ...(choosing && !named && { name: t(type === 'form' ? 'dbx.form.editor' : 'dbx.layout.' + type) }),
+      type,
+      ...(draft.type === 'calendar' && type !== 'calendar' && properties.some(({ id, type }) =>
+        id === draft.dateProperty && (type === 'formula' || type === 'rollup')) && { dateProperty: '' }),
+      ...((creating || view.type !== 'calendar') && draft.type === 'calendar' && type !== 'calendar' && {
+        hiddenProperties: initialHiddenProperties,
+      }),
+      ...(creating && type === 'feed' && draft.type !== 'feed' && {
+        hiddenProperties: properties.filter((property) => property.type !== 'title').map(({ id }) => id),
+        rowOpenMode: null,
+      }),
+      ...(creating && type !== 'feed' && draft.type === 'feed' && {
+        hiddenProperties: initialHiddenProperties,
+        rowOpenMode: view.rowOpenMode,
+      }),
+      ...((creating || view.type !== 'calendar') && draft.type !== 'calendar' && type === 'calendar' && {
+        hiddenProperties: defaultCalendarHiddenProperties(properties),
+      }),
+    });
+  };
+  const layouts = DATABASE_VIEW_TYPES.filter((type) => {
+    if (!creating && view.type === 'form') return type === 'form' && allowForm;
+    if (type === 'form') return creating && allowForm && data.permission === 'full';
+    return type !== 'dashboard' || allowDashboard;
+  });
+  const layoutPicker = (
+    <div className="qdb-layout-grid">
+      {layouts.map((type) => {
+        const Icon = databaseViewIcons[type];
+        return (
+          <button
+            type="button"
+            key={type}
+            disabled={readOnly}
+            aria-pressed={choosing ? undefined : draft.type === type}
+            onClick={() => chooseLayout(type)}
+          >
+            {panel && <Icon size={19} strokeWidth={1.6} aria-hidden="true" />}
+            {t(`dbx.layout.${type}`)}
+          </button>
+        );
+      })}
+    </div>
+  );
   const settingsDialog = createPortal(
     <dialog
       ref={dialog}
@@ -319,6 +385,7 @@ export function ViewSettings({
       data-direct-filters={directFilters ? true : undefined}
       data-direct-groups={directGroups || undefined}
       data-view-settings-panel={panel || undefined}
+      data-create-view={adding ? choosing ? 'choose' : 'details' : undefined}
       onClick={(event) => {
         if (!panel || busy || event.target !== event.currentTarget) return;
         const bounds = event.currentTarget.getBoundingClientRect();
@@ -333,16 +400,20 @@ export function ViewSettings({
       <header>
         {directFilters && pickingFilter && <button type="button" aria-label={t('dbx.filter.back')}
           onClick={() => setPickingFilter(false)}><ArrowLeft size={16} /></button>}
-        {panel && !overview && !directGroups && !directFilters && <button ref={backButton} type="button" data-view-settings-back=""
+        {adding && !choosing && <button type="button" aria-label={t('dbx.viewPanel.back')} disabled={busy}
+          onClick={() => { setError(''); setTab('layout'); setAdvanced(false); setChoosing(true); }}>
+          <ArrowLeft size={17} aria-hidden="true" />
+        </button>}
+        {panel && !adding && !overview && !directGroups && !directFilters && <button ref={backButton} type="button" data-view-settings-back=""
           aria-label={t('dbx.viewPanel.back')} disabled={busy} onClick={() => { setError(''); setTab('overview'); }}>
           <ArrowLeft size={17} aria-hidden="true" />
         </button>}
-        <h2>{t(directFilters && pickingFilter ? 'dbx.addFilter' : directGroups ? 'dbx.group.title' : panel && !overview ? `dbx.${tab}` : creating ? 'dbx.newView' : 'dbx.viewSettings')}</h2>
+        <h2>{adding ? t(choosing ? 'dbx.newView' : 'dbx.layout.' + draft.type) : t(directFilters && pickingFilter ? 'dbx.addFilter' : directGroups ? 'dbx.group.title' : panel && !overview ? `dbx.${tab}` : creating ? 'dbx.newView' : 'dbx.viewSettings')}</h2>
         <button type="button" aria-label={t('dbx.close')} onClick={onClose} disabled={busy}>
           <X size={18} />
         </button>
       </header>
-      {!panel && <nav aria-label={t('dbx.viewSettings')}>
+      {(!panel || (adding && advanced)) && <nav aria-label={t('dbx.viewSettings')}>
         {sections.map((name) => (
           <button type="button" key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>
             {t(`dbx.${name}`)}
@@ -353,6 +424,13 @@ export function ViewSettings({
         </button>}
       </nav>}
       <section className={`qdb-settings-content${overview ? ' qdb-view-settings-overview' : ''}`} key={panel ? tab : undefined}>
+        {choosing && <>
+          {layoutPicker}
+          {onManageSources && <button type="button" className="qdb-text-button"
+            onClick={() => { onClose(); onManageSources(); }}>
+            <Plus size={15} />{t('dbx.dataSources.manage')}
+          </button>}
+        </>}
         {overview && <ViewSettingsOverview data={data} draft={draft} sections={sections} readOnly={readOnly} busy={busy}
           copied={copied} onName={(name) => patch({ name })}
           onSection={(section) => { lastSection.current = section; setError(''); setTab(section); }}
@@ -441,48 +519,24 @@ export function ViewSettings({
         )}
         {tab === 'layout' && (
           <>
-            {!panel && <label>
+            {(!panel || adding) && <label>
               {t('dbx.viewName')}
               <input
+                ref={nameInput}
                 value={draft.name}
-                disabled={readOnly}
-                onChange={(event) => patch({ name: event.target.value })}
+                disabled={readOnly || busy}
+                onChange={(event) => { setNamed(true); patch({ name: event.target.value }); }}
+                onKeyDown={(event) => {
+                  if (adding && event.key === 'Enter' && !event.nativeEvent.isComposing && !initialQuestionCount &&
+                    draft.name.trim() && !invalidGroupRange && !busy) {
+                    event.preventDefault();
+                    void save();
+                  }
+                }}
                 autoFocus
               />
             </label>}
-            <div className="qdb-layout-grid">
-              {DATABASE_VIEW_TYPES.filter((type) => (allowDashboard || type !== 'dashboard') && (allowForm || type !== 'form'))
-                .filter((type) => view.type === 'form' && !creating ? type === 'form'
-                  : type !== 'form' || (creating && data.permission === 'full')).map((type) => (
-                <button
-                  type="button"
-                  key={type}
-                  disabled={readOnly}
-                  aria-pressed={draft.type === type}
-                  onClick={() => patch({
-                    type,
-                    ...(draft.type === 'calendar' && type !== 'calendar' && properties.some(({ id, type }) =>
-                      id === draft.dateProperty && (type === 'formula' || type === 'rollup')) && { dateProperty: '' }),
-                    ...((creating || view.type !== 'calendar') && draft.type === 'calendar' && type !== 'calendar' && {
-                      hiddenProperties: initialHiddenProperties,
-                    }),
-                    ...(creating && type === 'feed' && draft.type !== 'feed' && {
-                      hiddenProperties: properties.filter((property) => property.type !== 'title').map(({ id }) => id),
-                      rowOpenMode: null,
-                    }),
-                    ...(creating && type !== 'feed' && draft.type === 'feed' && {
-                      hiddenProperties: initialHiddenProperties,
-                      rowOpenMode: view.rowOpenMode,
-                    }),
-                    ...((creating || view.type !== 'calendar') && draft.type !== 'calendar' && type === 'calendar' && {
-                      hiddenProperties: defaultCalendarHiddenProperties(properties),
-                    }),
-                  })}
-                >
-                  {t(`dbx.layout.${type}`)}
-                </button>
-              ))}
-            </div>
+            {!adding && layoutPicker}
             {showTemplateDefault && draft.type !== 'chart' && draft.type !== 'form' && draft.type !== 'dashboard' && (
               <label>
                 {t('dbx.templates.defaultForView')}
@@ -908,16 +962,18 @@ export function ViewSettings({
         {tab === 'editProperties' && propertyManagement && (
           <DatabasePropertyManager {...propertyManagement} data={propertyManagement.currentData ?? data} />
         )}
+        {adding && !choosing && !advanced && <button type="button" className="qdb-text-button"
+          onClick={() => setAdvanced(true)}>{t('dbx.viewSettings')}</button>}
         {tab !== 'editProperties' && (error || invalidGroupRange) && (
           <p role="alert" className="qdb-error">
             {invalidGroupRange ? t('dbx.group.range.invalid') : error}
           </p>
         )}
       </section>
-      {initialQuestionCount > 0 && (
+      {!choosing && initialQuestionCount > 0 && (
         <p className="qdb-form-start-description">{t('dbx.form.chooseInitialQuestions')}</p>
       )}
-      {!directFilters && (!directGroups || draft.groupSettings?.mode === 'numberRange') && (!overview || overviewChanged) && (tab === 'editProperties' || (tab === 'color.settings' && immediateColors) ? (
+      {!choosing && !directFilters && (!directGroups || draft.groupSettings?.mode === 'numberRange') && (!overview || overviewChanged) && (tab === 'editProperties' || (tab === 'color.settings' && immediateColors) ? (
         <footer>
           <button type="button" onClick={onClose} disabled={busy}>{t('dbx.close')}</button>
         </footer>

@@ -1097,7 +1097,7 @@ function DatabasePanel({
     setView(view.id);
     if (viewDialog.creating && view.type === 'dashboard') setNewDashboardView(view.id);
   };
-  const addView = () => {
+  const addView = (anchor: HTMLButtonElement) => {
     if (!data || !view) return;
     if (primaryRetired && activeLinked?.sourceId) {
       void addSourceView(activeLinked.sourceId, crypto.randomUUID()).catch((cause) =>
@@ -1105,6 +1105,7 @@ function DatabasePanel({
       return;
     }
     setViewDialog({
+      anchor,
       creating: true,
       view: {
         ...structuredClone(view),
@@ -1820,7 +1821,7 @@ function DatabasePanel({
           onConfirm={() => mutate({ type: 'property.delete', id: propertyToDelete.id })}
           onClose={() => setPropertyToDelete(undefined)} />
       )}
-      {viewDialog && (!structureLocked || viewDialog.anchor) && (
+      {viewDialog && (!structureLocked || (viewDialog.anchor && !viewDialog.creating)) && (
         <ViewSettings
           key={viewDialog.view.id}
           data={displayData}
@@ -1837,13 +1838,13 @@ function DatabasePanel({
             },
           } : undefined}
           anchor={viewDialog.anchor}
-          copyPath={viewDialog.anchor ? databaseViewPath(pageId, viewDialog.view.id, publicLink) : undefined}
+          copyPath={viewDialog.anchor && !viewDialog.creating ? databaseViewPath(pageId, viewDialog.view.id, publicLink) : undefined}
           readOnly={!canEdit || structureLocked}
           canConfigureDatabase={canConfigure}
           onRowLayout={canConfigure && !viewDialog.creating ? () => setShowRowLayout(true) : undefined}
           onViewArchived={showArchiveView && !archivedOnly ? () => { setArchivedOnly(true); setViewDialog(null); } : undefined}
           onManageSources={hasDatabaseSources && canConfigure ? () => setShowDataSources(true) : undefined}
-          databaseLock={viewDialog.anchor ? {
+          databaseLock={viewDialog.anchor && !viewDialog.creating ? {
             locked: !!data.structureLock,
             blocked: structureLocked,
             onChange: canEdit ? (scope, locked) => mutate({ type: 'database.lock', scope, locked }) : undefined,

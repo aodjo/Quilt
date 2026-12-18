@@ -28,7 +28,7 @@ interface Props<T extends TabView> {
   label: (view: T) => string;
   display: ViewDisplay;
   onSelect: (id: string) => void;
-  onAdd?: () => void;
+  onAdd?: (anchor: HTMLButtonElement) => void;
   onEdit?: (view: T) => void;
   onRename?: (view: T) => void;
   onDuplicate?: (view: T) => void;
@@ -422,7 +422,8 @@ export function DatabaseViewTabs<T extends TabView>({
           type="button"
           className="qdb-view-create"
           aria-label={t('dbx.newView')}
-          onClick={onAdd}
+          aria-haspopup="dialog"
+          onClick={(event) => onAdd(event.currentTarget)}
         >
           <Plus size={16} aria-hidden="true" />
         </button>

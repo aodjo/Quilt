@@ -1763,9 +1763,10 @@ try {
   for (const type of ['board', 'gallery', 'list', 'calendar', 'timeline', 'chart'] as const) {
     await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
     const settings = page.locator('dialog.qdb-settings');
-    await settings.getByLabel(t('dbx.viewName'), { exact: true }).fill(names[type]);
     await settings.getByRole('button', { name: t(`dbx.layout.${type}`), exact: true }).click();
+    await settings.getByLabel(t('dbx.viewName'), { exact: true }).fill(names[type]);
     if (type === 'board') {
+      await settings.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
       await settings.getByRole('button', { name: t('dbx.group.settings'), exact: true }).click();
       await settings.getByLabel(t('dbx.group.property'), { exact: true }).selectOption('status');
     }
@@ -7698,8 +7699,9 @@ try {
 
   stage = 'sub-items on board cards';
   await subItemsPage.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
-  await subItemsSettings.getByLabel(t('dbx.viewName'), { exact: true }).fill('하위 항목 보드');
   await subItemsSettings.getByRole('button', { name: t('dbx.layout.board'), exact: true }).click();
+  await subItemsSettings.getByLabel(t('dbx.viewName'), { exact: true }).fill('하위 항목 보드');
+  await subItemsSettings.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
   await subItemsSettings
     .getByRole('button', { name: t('dbx.subItems.settings'), exact: true })
     .click();
@@ -11806,6 +11808,8 @@ try {
   await descendantRow(mainTable).waitFor();
   await page.getByRole('button', { name: t('dbx.newView'), exact: true }).click();
   const freshSubItemSettings = page.locator('dialog.qdb-settings');
+  await freshSubItemSettings.getByRole('button', { name: t('dbx.layout.table'), exact: true }).click();
+  await freshSubItemSettings.getByRole('button', { name: t('dbx.viewSettings'), exact: true }).click();
   const freshSubItemViewName = '새 하위 항목 기본 보기';
   await freshSubItemSettings.getByLabel(t('dbx.viewName'), { exact: true }).fill(freshSubItemViewName);
   await freshSubItemSettings.getByRole('button', { name: t('dbx.subItems.settings'), exact: true }).click();
