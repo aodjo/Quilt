@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import type { LoginMode, LoginOptions, OAuthSettings } from '../lib/api';
 
@@ -8,6 +8,32 @@ export function loginOptions(form: FormData, mode: LoginMode, stored?: OAuthSett
   const clientId = String(form.get('clientId') || '').trim();
   const clientSecret = String(form.get('clientSecret') || '').trim();
   return { mode, google: clientSecret || clientId !== stored?.clientId ? { clientId, clientSecret } : undefined };
+}
+
+function AdminPasswordFields() {
+  const { t } = useI18n();
+  const password = useRef<HTMLInputElement>(null);
+  const confirmation = useRef<HTMLInputElement>(null);
+
+  function validateMatch() {
+    const field = confirmation.current;
+    if (!field) return;
+    field.setCustomValidity(field.value && field.value !== password.current?.value
+      ? t('authMode.passwordMismatch') : '');
+  }
+
+  return <>
+    <label className="admin-sso-field">
+      <span className="admin-sso-label">{t('authMode.adminPassword')}</span>
+      <input ref={password} type="password" name="password" required minLength={12} maxLength={256}
+        placeholder={t('authMode.length')} autoComplete="new-password" onInput={validateMatch} />
+    </label>
+    <label className="admin-sso-field">
+      <span className="admin-sso-label">{t('authMode.confirmAdminPassword')}</span>
+      <input ref={confirmation} type="password" name="confirmPassword" required maxLength={256}
+        placeholder={t('authMode.confirmHint')} autoComplete="new-password" onInput={validateMatch} />
+    </label>
+  </>;
 }
 
 export function LoginFields({ mode, onChange, stored, current, callbackUrl }: {
@@ -32,11 +58,7 @@ export function LoginFields({ mode, onChange, stored, current, callbackUrl }: {
       ))}
     </div>
     {mode === 'local' ? <>
-      {current !== 'local' && <label className="admin-sso-field">
-        <span className="admin-sso-label">{t('authMode.adminPassword')}</span>
-        <input type="password" name="password" required minLength={12} maxLength={256}
-          placeholder={t('authMode.length')} autoComplete="new-password" />
-      </label>}
+      {current !== 'local' && <AdminPasswordFields />}
       {current && <p className="admin-note">{t('authMode.localHelp')}</p>}
     </> : <>
       <div className="admin-access-lists">
