@@ -7,13 +7,11 @@ const template = await readFile(new URL('../.env.example', import.meta.url), 'ut
 try {
   await writeFile(
     destination,
-    template
-      .replace('SETUP_TOKEN=\n', `SETUP_TOKEN=${randomBytes(32).toString('hex')}\n`)
-      .replace('SESSION_SECRET=\n', `SESSION_SECRET=${randomBytes(32).toString('hex')}\n`),
+    template.replace('SESSION_SECRET=\n', `SESSION_SECRET=${randomBytes(32).toString('hex')}\n`),
     { flag: 'wx', mode: 0o600 },
   );
   console.log(
-    `Created ${destination}. Check PUBLIC_ORIGIN, then enter SETUP_TOKEN and your administrator email at /admin/setup.`,
+    `Created ${destination}. Check PUBLIC_ORIGIN, then open Quilt to set up the first administrator before making it public.`,
   );
 } catch (error) {
   if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;

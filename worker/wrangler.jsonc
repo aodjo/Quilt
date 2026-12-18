@@ -67,5 +67,4 @@
   //   GOOGLE_CLIENT_ID      Google OAuth client id
   //   GOOGLE_CLIENT_SECRET  Google OAuth client secret
   //   ADMIN_EMAIL           optional administrator email override
-  //   SETUP_TOKEN           first-time setup at /admin/setup
 }

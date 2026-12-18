@@ -24,12 +24,6 @@ export async function matchesPassword(password: string, encoded: string | undefi
   return version === 'scrypt-v1' && expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
-export function matchSetupToken(expected: string | undefined, input: unknown) {
-  if (!expected || expected.length < 32 || typeof input !== 'string') return false;
-  const a = Buffer.from(expected), b = Buffer.from(input);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
 export function savePassword(db: D1Database, id: string, hash: string, temporary: boolean) {
   return db.prepare(`INSERT INTO local_passwords(user_id,password_hash,temporary) VALUES (?,?,?)
     ON CONFLICT(user_id) DO UPDATE SET password_hash=excluded.password_hash,

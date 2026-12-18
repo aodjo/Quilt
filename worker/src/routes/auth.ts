@@ -11,8 +11,8 @@
  *
  * Only the selected login provider can issue new browser sessions.
  */
-import { hashPassword, matchesPassword, matchSetupToken, savePassword, validPassword } from '../lib/local-password';
-import { googleClient, googleClientSummary, needsLoginSetup, sealGoogleClient } from '../lib/google-credentials';
+import { hashPassword, matchesPassword, savePassword, validPassword } from '../lib/local-password';
+import { googleClient, googleClientSummary, sealGoogleClient } from '../lib/google-credentials';
 import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { nanoid } from 'nanoid';
@@ -36,6 +36,7 @@ import {
   getLoginBranding,
   setLoginBranding,
   initializeLogin,
+  needsLoginSetup,
   getLoginSsoConfig,
   getSsoConfig,
   setSsoConfig,
@@ -255,12 +256,12 @@ function foreignAccountAction(c: {
   return Boolean(origin && origin !== publicOrigin(c.env, c.req.url));
 }
 
-// Only an operator with the one-time deployment token can initialize a fresh installation.
+// Only the first successful submission initializes the installation.
 authRouter.post('/setup', async (c) => {
-  const body = await readJson<{ token: unknown; email: unknown; mode: unknown; password: unknown; google: unknown }>(c);
+  const body = await readJson<{ email: unknown; mode: unknown; password: unknown; google: unknown }>(c);
   const t = c.get('t');
-  if (foreignAccountAction(c) || !matchSetupToken(c.env.SETUP_TOKEN, body.token) ||
-      !await needsLoginSetup(c.env)) return c.json({ error: t('auth.setupDenied') }, 403);
+  if (foreignAccountAction(c) || !await needsLoginSetup(c.env))
+    return c.json({ error: t('auth.setupDenied') }, 403);
   const preset = c.env.ADMIN_EMAIL?.trim().toLowerCase();
   let email: string | undefined;
   try {

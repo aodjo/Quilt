@@ -47,7 +47,7 @@
     "invalidOAuth": "Check your Google OAuth client ID and secret.",
     "invalidLogin": "Check your email and password. After multiple attempts, retry in 15 minutes.",
     "passwordLength": "Use a different password between 12 and 256 characters.",
-    "setupDenied": "The setup token is invalid or this server is already configured.",
+    "setupDenied": "Initial setup is no longer available.",
     "invalidAccessList": "Enter valid emails or domains, with at most 500 entries per list.",
     "emailRequired": "Enter a valid email address.",
     "emailReserved": "That address administers this workspace.",

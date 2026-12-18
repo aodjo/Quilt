@@ -38,11 +38,12 @@ test('concurrent first Worker login requests invite exactly one unverified admin
   assert.deepEqual(await (await get('sso-status')).json(), { google: false, clientId: '' });
 });
 
-test('incomplete configuration, existing users and explicit SSO settings prevent initialization', async (t) => {
+test('incomplete Google configuration permits setup only before any account or settings exist', async (t) => {
   const { db, get, env } = fixture(t);
   const off = async () => assert.deepEqual(await (await get('sso-status')).json(), { google: false, clientId: '' });
   env.GOOGLE_CLIENT_SECRET = '';
-  await off();
+  const incomplete = await (await get('sso-status')).json() as { setup: boolean };
+  assert.equal(incomplete.setup, true);
   env.GOOGLE_CLIENT_SECRET = 'test-only';
   db.exec(`INSERT INTO app_config VALUES ('sso','{}',1)`);
   await off();
@@ -56,12 +57,12 @@ test('incomplete configuration, existing users and explicit SSO settings prevent
 
 test('dashboard Google setup persists an encrypted client and cannot be repeated', async (t) => {
   const { db, env } = fixture(t);
-  const bindings = { ...env, ADMIN_EMAIL: '', SETUP_TOKEN: crypto.randomUUID(), GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
+  const bindings = { ...env, ADMIN_EMAIL: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
   const url = 'https://quilt.example.test/api/auth/';
   const google = { clientId: 'test.apps.googleusercontent.com', clientSecret: crypto.randomUUID() };
   const setup = (clientId: string) => worker.request(url + 'setup', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: bindings.SETUP_TOKEN, email: ' Owner@Example.test ', mode: 'google', google: { ...google, clientId } }),
+    body: JSON.stringify({ email: ' Owner@Example.test ', mode: 'google', google: { ...google, clientId } }),
   }, bindings);
   assert.equal((await setup('not-a-client')).status, 400);
   assert.equal((await setup(google.clientId)).status, 200);
@@ -78,13 +79,13 @@ test('dashboard Google setup persists an encrypted client and cannot be repeated
 
 test('local login setup is single use and passwords never appear on user objects', async (t) => {
   const { db, env } = fixture(t);
-  const bindings = { ...env, SETUP_TOKEN: crypto.randomUUID(), GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
+  const bindings = { ...env, GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
   const url = 'https://quilt.example.test/api/auth/';
   const password = crypto.randomUUID();
   const post = (route: string, body: unknown) => worker.request(url + route, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }, bindings);
-  const setup = { token: bindings.SETUP_TOKEN, mode: 'local', password };
+  const setup = { mode: 'local', password };
   const status = await worker.request(url + 'sso-status', {}, bindings);
   const info = await status.json() as { adminEmailConfigured: boolean };
   assert.equal(info.adminEmailConfigured, true);
@@ -114,18 +115,25 @@ test('local login setup is single use and passwords never appear on user objects
 test('onboarding validates and persists the local administrator without deployment credentials', async (t) => {
   const { db, env } = fixture(t);
   const runtime = { ...env, ADMIN_EMAIL: '', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
-  const token = crypto.randomUUID(), password = crypto.randomUUID();
+  const password = crypto.randomUUID();
   const url = 'https://quilt.example.test/api/auth/';
   const setup = (email?: string) => worker.request(url + 'setup', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'local', token, password, email }),
-  }, { ...runtime, SETUP_TOKEN: token });
+    body: JSON.stringify({ mode: 'local', password, email }),
+  }, runtime);
+  const crossOrigin = await worker.request(url + 'setup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://other.example.test' },
+    body: JSON.stringify({ mode: 'local', password, email: 'owner@example.test' }),
+  }, runtime);
+  assert.equal(crossOrigin.status, 403);
   for (const email of [undefined, ' ', 'invalid']) assert.equal((await setup(email)).status, 400);
   assert.equal(db.prepare('SELECT count(*) AS n FROM users').get()?.n, 0);
   assert.equal((await setup(' Owner@Example.test ')).status, 200);
   assert.equal((await setup('other@example.test')).status, 403);
+  const status = await worker.request(url + 'sso-status', {}, runtime);
+  assert.deepEqual(await status.json(), { google: false, clientId: '', local: true });
 
-  // Serve the next requests with fresh bindings and no setup token.
+  // Serve the next requests with fresh bindings after a restart.
   const login = await worker.request(url + 'login', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: 'owner@example.test', password }),
@@ -141,7 +149,7 @@ test('onboarding validates and persists the local administrator without deployme
 
 test('preconfigured Google credentials can be paired with an email at onboarding exactly once', async (t) => {
   const { db, env } = fixture(t);
-  const bindings = { ...env, ADMIN_EMAIL: '', SETUP_TOKEN: crypto.randomUUID() };
+  const bindings = { ...env, ADMIN_EMAIL: '' };
   const url = 'https://quilt.example.test/api/auth/';
   const status = await worker.request(url + 'sso-status', {}, bindings);
   const info = await status.json() as { adminEmailConfigured: boolean; setupClientId: string };
@@ -149,7 +157,7 @@ test('preconfigured Google credentials can be paired with an email at onboarding
   assert.equal(info.setupClientId, env.GOOGLE_CLIENT_ID);
   const setup = (email: string) => worker.request(url + 'setup', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: bindings.SETUP_TOKEN, mode: 'google', email }),
+    body: JSON.stringify({ mode: 'google', email }),
   }, bindings);
   const results = await Promise.all(['one@example.test', 'two@example.test'].map(setup));
   assert.equal(results.filter(r => r.ok).length, 1);

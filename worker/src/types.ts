@@ -50,8 +50,6 @@ export interface Bindings {
    * A missing address never grants admin access.
    */
   ADMIN_EMAIL?: string;
-  /** Operator-only first setup, disabled once users or SSO settings exist. */
-  SETUP_TOKEN?: string;
   /**
    * Absolute origin this deployment is reached at, e.g. http://localhost:8788.
    *

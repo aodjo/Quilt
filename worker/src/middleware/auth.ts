@@ -29,7 +29,7 @@ export const resolveAdminEmail: MiddlewareHandler<AppEnv> = async (c, next) => {
  * Whether a user is the administrator.
  *
  * ADMIN_EMAIL identifies the deployment operator. The account is activated
- * either at first local setup with the operator token or via verified Google
+ * either at first local setup or via verified Google
  * email. An invitation alone never confers administrator access.
  *
  * @param user User to test.

@@ -65,10 +65,3 @@ export async function googleClientSummary(env: Bindings, url: string) {
     callbackUrl: callbackUrl(env, url), hasEnvironment: isGoogleConfigured(env),
   };
 }
-
-export async function needsLoginSetup(env: Bindings) {
-  if ((env.SETUP_TOKEN?.length ?? 0) < 32 || (env.ADMIN_EMAIL?.trim() && isGoogleConfigured(env))) return false;
-  return !await env.DB.prepare(
-    "SELECT 1 WHERE EXISTS (SELECT 1 FROM users) OR EXISTS (SELECT 1 FROM app_config WHERE config_key IN ('sso','adminEmail',?))",
-  ).bind(GOOGLE_CREDENTIALS_KEY).first();
-}

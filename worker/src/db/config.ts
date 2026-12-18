@@ -214,6 +214,16 @@ export async function getLoginSsoConfig(env: Bindings): Promise<SsoConfig> {
   return getSsoConfig(db, env.SSO_ALLOWED_DOMAINS);
 }
 
+// The status check and the atomic insert must agree even when two browsers submit together.
+const FIRST_LOGIN = `NOT EXISTS (SELECT 1 FROM users)
+  AND NOT EXISTS (SELECT 1 FROM app_config WHERE config_key IN (?,?,?))`;
+const LOGIN_KEYS = [SSO_KEY, GOOGLE_CREDENTIALS_KEY, ADMIN_EMAIL_KEY];
+
+export async function needsLoginSetup(env: Bindings) {
+  if (env.ADMIN_EMAIL?.trim() && isGoogleConfigured(env)) return false;
+  return Boolean(await env.DB.prepare(`SELECT 1 WHERE ${FIRST_LOGIN}`).bind(...LOGIN_KEYS).first());
+}
+
 export async function initializeLogin(
   env: Bindings, adminEmail: string, sealed?: string, passwordHash?: string,
 ) {
@@ -225,9 +235,8 @@ export async function initializeLogin(
   const [invitation] = await db.batch([
     db.prepare(`INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at)
       SELECT ?,?,'Administrator',?,?,?,?
-      WHERE NOT EXISTS (SELECT 1 FROM users)
-        AND NOT EXISTS (SELECT 1 FROM app_config WHERE config_key IN (?,?,?))`)
-      .bind(id, 'admin', email, passwordHash ? 1 : 0, now, now, SSO_KEY, GOOGLE_CREDENTIALS_KEY, ADMIN_EMAIL_KEY),
+      WHERE ${FIRST_LOGIN}`)
+      .bind(id, 'admin', email, passwordHash ? 1 : 0, now, now, ...LOGIN_KEYS),
     // A deployment-managed address must not silently survive removal of the override.
     ...(!env.ADMIN_EMAIL?.trim() ? [
       db.prepare(`INSERT INTO app_config(config_key,value_json,updated_at)
