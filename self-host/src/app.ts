@@ -6,26 +6,17 @@ import { randomBytes, createHash } from 'node:crypto';
 import worker from '../../worker/src/index';
 import { CONTENT_SECURITY_POLICY } from '../../worker/src/lib/content-security-policy';
 import { i18nMiddleware } from '../../worker/src/middleware/i18n';
-import { attachUser, requireAuth } from '../../worker/src/middleware/auth';
+import { requireAuth } from '../../worker/src/middleware/auth';
 import { selectWorkspace } from '../../worker/src/middleware/workspace';
 import { getPage } from '../../worker/src/db/pages';
 import { canAccessPage } from '../../worker/src/db/access';
 import { pagePermission, permissionRank, visiblePages } from '../../worker/src/db/permissions';
-import { ownedDatabaseSourceHost } from '../../worker/src/db/database-owned-sources';
 import type { AppEnv, Bindings, User } from '../../worker/src/types';
-import { parseContent, isParseError } from '../../client/src/lib/editor/serialization';
 import { SqliteDatabase, FileBucket } from './storage';
 import { Rooms } from './rooms';
 import { searchPages } from './search';
-import { validateBlocks } from '../shared/document';
-import {
-  databasePublication, freezeLinkedDatabaseBlocks, MAX_PUBLICATION_BYTES, PublicationSizeError,
-} from './database-publication';
-import { databaseDateFilterContextFromHeaders } from '../../worker/src/lib/database-date-filter';
-import type { DbData } from '../../worker/src/lib/database-types';
 import { isDatabaseView } from '../../worker/src/lib/page-creation';
 import { convertPageToDatabase } from '../../worker/src/lib/page-conversion';
-import { recordDeliveredPageView } from '../../worker/src/routes/public-page-views';
 
 const contentTag = (content: string) => `"${createHash('sha256').update(content).digest('hex')}"`;
 
@@ -95,34 +86,7 @@ export function createHost(
   app.get('/api/auth/host-capabilities', (c) =>
     c.json({ selfHosted: true, collaboration: true, publishing: true }),
   );
-  app.post('/api/public/:slug/views', bodyLimit({ maxSize: 1024 }), attachUser(), (c) =>
-    recordDeliveredPageView(c, { kind: 'publication', slug: c.req.param('slug') }));
-  app.post('/api/public/:slug/rows/:rowId/views', bodyLimit({ maxSize: 1024 }), attachUser(), (c) =>
-    recordDeliveredPageView(c, { kind: 'publication', slug: c.req.param('slug'), rowId: c.req.param('rowId') }));
-  app.get('/api/public/:slug', (c) => {
-    const row = db.sqlite
-      .prepare(
-        'SELECT published.title, published.content, published.updated_at AS updatedAt, p.type FROM published_pages published JOIN pages_meta p ON p.id=published.page_id WHERE published.slug=?',
-      )
-      .get(c.req.param('slug'));
-    c.header('Cache-Control', 'no-store');
-    c.header('X-Robots-Tag', 'noindex, nofollow');
-    if (!row) return c.json({ error: 'Page not found' }, 404);
-    try {
-      const snapshot: unknown = JSON.parse(String(row.content));
-      const type = Array.isArray(snapshot)
-        ? 'doc'
-        : snapshot &&
-            typeof snapshot === 'object' &&
-            Array.isArray((snapshot as { rows?: unknown }).rows)
-          ? 'database'
-          : null;
-      return type ? c.json({ ...row, type }) : c.json({ error: 'Page not found' }, 404);
-    } catch {
-      return c.json({ error: 'Page not found' }, 404);
-    }
-  });
-  app.use('/api/hosting/*', requireAuth);
+  app.use('/api/hosting/access/*', requireAuth);
   app.get('/api/hosting/access/:pageId', async (c) => {
     const page = await getPage(c.env.DB, c.req.param('pageId'));
     if (
@@ -164,126 +128,6 @@ export function createHost(
     const response = await worker.fetch(c.req.raw, bindings);
     if (response.ok) await rooms.revalidate();
     return response;
-  });
-  app.get('/api/hosting/pages/:pageId/publication', async (c) => {
-    const page = await getPage(c.env.DB, c.req.param('pageId'));
-    if (!page || !(await canAccessPage(c.env.DB, c.get('userId'), page)))
-      return c.json({ error: 'Page not found' }, 404);
-    const publication = db.sqlite
-      .prepare(
-        'SELECT slug, published_by AS publishedBy, updated_at AS updatedAt FROM published_pages WHERE page_id=?',
-      )
-      .get(page.id);
-    return c.json({
-      publication: publication ? { ...publication, url: `${origin}/s/${publication.slug}` } : null,
-      canPublish: page.ownerId === c.get('userId') && !await ownedDatabaseSourceHost(c.env.DB, page.id),
-    });
-  });
-  app.put('/api/hosting/pages/:pageId/publication', async (c) => {
-    const dateContext = databaseDateFilterContextFromHeaders(c.req.raw.headers);
-    const page = await getPage(c.env.DB, c.req.param('pageId'));
-    if (
-      !page ||
-      page.ownerId !== c.get('userId') ||
-      await ownedDatabaseSourceHost(c.env.DB, page.id) ||
-      !(await canAccessPage(c.env.DB, c.get('userId'), page))
-    )
-      return c.json({ error: 'Page not found' }, 404);
-    const body = await c.req.json<{ title?: string; content?: string }>();
-    if (
-      typeof body.title !== 'string' ||
-      typeof body.content !== 'string' ||
-      body.title.length > 1000 ||
-      Buffer.byteLength(body.content) > MAX_PUBLICATION_BYTES
-    )
-      return c.json({ error: 'Invalid publication' }, 400);
-    const readDatabase = async (id: string): Promise<DbData> => {
-      const response = await worker.fetch(
-        new Request(new URL(`/api/database/${encodeURIComponent(id)}`, origin), {
-          headers: c.req.raw.headers,
-        }),
-        bindings,
-      );
-      if (!response.ok) throw new Error('Database is not available');
-      return (await response.json()) as DbData;
-    };
-    let serialized: string;
-    if (page.type === 'database') {
-      if (page.wrappedKey) return c.json({ error: 'Encrypted databases cannot be published' }, 400);
-      try {
-        const snapshot = await databasePublication(c.env.DB, page, readDatabase, c.get('userId'), dateContext);
-        serialized = JSON.stringify(snapshot);
-      } catch (error) {
-        if (error instanceof PublicationSizeError) return c.json({ error: error.message }, 400);
-        return c.json({ error: 'Invalid database publication' }, 400);
-      }
-    } else {
-      const blocks = parseContent(body.content);
-      if (isParseError(blocks))
-        return c.json({ error: 'Only readable documents can be published' }, 400);
-      try {
-        validateBlocks(blocks);
-        serialized = JSON.stringify(await freezeLinkedDatabaseBlocks(c.env.DB, page, blocks, readDatabase, false, dateContext));
-      } catch (error) {
-        if (error instanceof PublicationSizeError) return c.json({ error: error.message }, 400);
-        return c.json({ error: 'Invalid publication document' }, 400);
-      }
-    }
-    if (Buffer.byteLength(serialized) > MAX_PUBLICATION_BYTES)
-      return c.json({ error: 'Publication is too large' }, 400);
-    const assets = [
-      ...new Set(
-        [...serialized.matchAll(/\/uploads\/([a-zA-Z0-9_-]+\.[a-zA-Z0-9]+)/g)].map(
-          (match) => match[1],
-        ),
-      ),
-    ];
-    const privateAssets: string[] = [];
-    for (const key of assets) {
-      const asset = db.sqlite
-        .prepare('SELECT workspace_id FROM uploaded_assets WHERE asset_key=?')
-        .get(key);
-      if (asset?.workspace_id) {
-        const permitted = await worker.fetch(
-          new Request(new URL(`/uploads/${key}`, origin), { headers: c.req.raw.headers }),
-          bindings,
-        );
-        if (asset.workspace_id !== page.workspaceId || !permitted.ok)
-          return c.json({ error: 'This attachment cannot be published' }, 403);
-        privateAssets.push(key);
-      }
-    }
-    const title = body.title;
-    const { slug, updatedAt } = db.atomic(() => {
-      const publication = db.sqlite
-        .prepare(
-          `INSERT INTO published_pages VALUES (?,?,?,?,?,?) ON CONFLICT(page_id) DO UPDATE SET
-            title=excluded.title, content=excluded.content, updated_at=MAX(published_pages.updated_at+1, excluded.updated_at)
-            RETURNING slug, updated_at AS updatedAt`,
-        )
-        .get(page.id, randomBytes(24).toString('base64url'), c.get('userId'), title, serialized, Date.now())!;
-      db.sqlite.prepare('DELETE FROM public_asset_grants WHERE page_id=?').run(page.id);
-      for (const key of privateAssets)
-        db.sqlite
-          .prepare('INSERT INTO public_asset_grants(page_id,asset_key) VALUES (?,?)')
-          .run(page.id, key);
-      return publication;
-    });
-    return c.json({ publication: { slug, url: `${origin}/s/${slug}`, updatedAt } });
-  });
-  app.delete('/api/hosting/pages/:pageId/publication', async (c) => {
-    const page = await getPage(c.env.DB, c.req.param('pageId'));
-    if (
-      !page ||
-      page.ownerId !== c.get('userId') ||
-      !(await canAccessPage(c.env.DB, c.get('userId'), page))
-    )
-      return c.json({ error: 'Page not found' }, 404);
-    db.atomic(() => {
-      db.sqlite.prepare('DELETE FROM published_pages WHERE page_id=?').run(page.id);
-      db.sqlite.prepare('DELETE FROM public_asset_grants WHERE page_id=?').run(page.id);
-    });
-    return c.json({ success: true });
   });
   app.post('/api/pages/:pageId/database', requireAuth, selectWorkspace, async (c) => {
     const body = await c.req.json<{ view?: unknown }>().catch(() => null),

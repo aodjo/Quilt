@@ -23,7 +23,7 @@ const capabilities = await get('/api/auth/host-capabilities');
 assert.equal(capabilities.status, 200);
 assert.match(capabilities.headers.get('content-security-policy') ?? '', /default-src 'self'/);
 assert.deepEqual(await capabilities.json(), {
-  selfHosted: docker, collaboration: docker, publishing: docker,
+  selfHosted: docker, collaboration: docker, publishing: true,
 });
 const status = await get('/api/auth/sso-status');
 assert.deepEqual(await status.json(), { google: true, clientId: 'quilt-test-client' });

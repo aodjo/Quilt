@@ -1,33 +1,33 @@
-import type { Page } from '../../worker/src/types';
-import type { DbData, DbView } from '../../worker/src/lib/database-types';
-import type { Block } from '../../client/src/lib/editor/block-types';
-import { subItemViewRows } from '../../client/src/lib/databaseSubItems';
-import { isParseError, parseContent } from '../../client/src/lib/editor/serialization';
+import type { Page } from '../types';
+import type { DbData, DbView } from './database-types';
+import type { Block } from '../../../client/src/lib/editor/block-types';
+import { subItemViewRows } from '../../../client/src/lib/databaseSubItems';
+import { isParseError, parseContent } from '../../../client/src/lib/editor/serialization';
 import {
   normalizeDatabase, projectDatabaseRowLayoutTabs, projectDatabaseStructureLock, projectDatabaseTemplates,
-} from '../../worker/src/lib/database';
-import { pruneDependencyLinks } from '../../worker/src/lib/database-dependencies';
-import { withoutDatabaseFormViews } from '../../worker/src/lib/database-form';
-import { canUseDashboardView, localDashboardWidgets } from '../../worker/src/lib/database-dashboard';
-import { evaluateDatabase } from '../../worker/src/lib/database-formula';
-import { getPage, getPageContent } from '../../worker/src/db/pages';
-import { linkPermission, pagePermission } from '../../worker/src/db/permissions';
-import { projectChartGroupScopes } from '../../worker/src/lib/database-chart';
-import { projectDatabaseGroupSettings } from '../../worker/src/lib/database-grouping';
-import { projectDatabaseConditionalColors } from '../../worker/src/lib/database-conditional-colors';
+} from './database';
+import { pruneDependencyLinks } from './database-dependencies';
+import { withoutDatabaseFormViews } from './database-form';
+import { canUseDashboardView, localDashboardWidgets } from './database-dashboard';
+import { evaluateDatabase } from './database-formula';
+import { getPage, getPageContent } from '../db/pages';
+import { linkPermission, pagePermission } from '../db/permissions';
+import { projectChartGroupScopes } from './database-chart';
+import { projectDatabaseGroupSettings } from './database-grouping';
+import { projectDatabaseConditionalColors } from './database-conditional-colors';
 import {
   createDatabaseDateFilterContext,
   snapshotDatabaseDateFilterContext,
   viewHasDatabaseDateFilters,
   type DatabaseDateFilterContext,
-} from '../../worker/src/lib/database-date-filter';
-import { isLinkedViewId, linkedViewForCurrentSchema } from '../../worker/src/lib/database-linked';
-import { projectPublicDatabaseView } from '../../worker/src/lib/database-public-view';
-import { projectDatabaseRelationDisplay, scopeDatabaseRelationDisplayOptions } from '../../worker/src/lib/database-relation-display';
-import { projectMissingDatabaseRelationRows } from '../../worker/src/lib/database-relation-availability';
-import { databaseArchivedRowIds } from '../../worker/src/db/page-archives';
-import { databaseRowLayoutTabRelation, databaseRowLayoutTabRowIndex } from '../../worker/src/lib/database-row-layout';
-import { validateBlocks } from '../shared/document';
+} from './database-date-filter';
+import { isLinkedViewId, linkedViewForCurrentSchema } from './database-linked';
+import { projectPublicDatabaseView } from './database-public-view';
+import { projectDatabaseRelationDisplay, scopeDatabaseRelationDisplayOptions } from './database-relation-display';
+import { projectMissingDatabaseRelationRows } from './database-relation-availability';
+import { databaseArchivedRowIds } from '../db/page-archives';
+import { databaseRowLayoutTabRelation, databaseRowLayoutTabRowIndex } from './database-row-layout';
+import { flattenDocumentBlocks } from './document-blocks';
 
 export const MAX_PUBLICATION_BYTES = 4 * 1024 * 1024;
 export class PublicationSizeError extends Error {
@@ -83,7 +83,7 @@ export async function databasePublication(
   };
   const queue = [data];
   for (let cursor = 0; cursor < queue.length && cursor < 32; cursor++) {
-    for (const property of queue[cursor].schema.properties) {
+    for (const property of queue[cursor]!.schema.properties) {
       const id = property.relation?.databaseId;
       if (!id || related[id] || queue.length >= 32) continue;
       const value = await resolveSource(id);
@@ -102,7 +102,7 @@ export async function databasePublication(
     } : collection;
     return [id, projectMissingDatabaseRelationRows(scoped, related, { isPublic: true })];
   }));
-  const publicData = publicRelated[page.id];
+  const publicData = publicRelated[page.id]!;
   const result = evaluateDatabase(publicData, publicRelated, dateContext.now);
   const tabs = await Promise.all((data.rowLayoutTabs?.tabs ?? []).map(async (tab) => {
     const source = await resolveSource(tab.sourceId);
@@ -128,7 +128,7 @@ export async function databasePublication(
     relation?.displayPropertyIds?.length && publicRelated[relation.databaseId] ? [relation.databaseId] : []));
   const previewRelated = { ...publicRelated };
   await Promise.all([...previewIds].map(async (id) => {
-    previewRelated[id] = await withArchiveState(id, publicRelated[id]);
+    previewRelated[id] = await withArchiveState(id, publicRelated[id]!);
   }));
   const projected = projectDatabaseConditionalColors(projectDatabaseGroupSettings(projectChartGroupScopes({
     ...projectDatabaseTemplates(projectDatabaseStructureLock(
@@ -145,11 +145,11 @@ export async function databasePublication(
   const views: Record<string, DbData> = Object.create(null);
   const bodies: Record<string, string> = Object.create(null);
   const rowScopes: Record<string, Record<string, string[]>> = Object.create(null);
-  let bytes = Buffer.byteLength(JSON.stringify(snapshot));
+  let bytes = new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
   validatePublicationSize(bytes);
   const track = (id: string, value: DbData | string | Record<string, string[]>) => {
     // A one-entry object includes both delimiters, which cover its separator in the map.
-    bytes += Buffer.byteLength(JSON.stringify({ [id]: value }));
+    bytes += new TextEncoder().encode(JSON.stringify({ [id]: value })).byteLength;
     validatePublicationSize(bytes);
   };
   if (data.rowLayoutTabs?.enabled) {
@@ -185,7 +185,7 @@ export async function databasePublication(
     const blocks = parseContent(content.content);
     if (isParseError(blocks)) continue;
     try {
-      validateBlocks(blocks);
+      flattenDocumentBlocks(blocks);
     } catch {
       continue;
     }
@@ -253,13 +253,14 @@ export async function freezeLinkedDatabaseBlocks(
         projectDatabaseTemplates({ ...source, views: [view], defaultViewId: view.id }),
       );
       if (itemBody) delete data.rowLayoutTabs;
-      const rows = subItemViewRows(data, data.views[0], '', dateContext);
+      const projectedView = data.views[0] ?? view;
+      const rows = subItemViewRows(data, projectedView, '', dateContext);
       const ids = new Set(rows.map((row) => row.id));
       const matched = <T>(values: Record<string, T> | undefined) =>
         values && Object.fromEntries(Object.entries(values).filter(([rowId]) => ids.has(rowId)));
       // This subset has already passed the linked view filters, including its hierarchy filter.
       const views = data.subItemsEnabled && view.type !== 'chart'
-        ? [{ ...data.views[0], filters: [], chartSlices: undefined, subItemsFilter: undefined }]
+        ? [{ ...projectedView, filters: [], chartSlices: undefined, subItemsFilter: undefined }]
         : viewHasDatabaseDateFilters(view, data.schema.properties)
           ? [{ ...view, filters: [] }] : data.views;
       const snapshot = projectDatabaseGroupSettings({
@@ -297,7 +298,7 @@ export async function freezeLinkedDatabaseBlocks(
         delete copy.props.linkedSnapshot;
         if (isLinkedViewId(id)) {
           const snapshot = await resolve(id);
-          snapshotSize += snapshot ? Buffer.byteLength(snapshot) : 0;
+          snapshotSize += snapshot ? new TextEncoder().encode(snapshot).byteLength : 0;
           validatePublicationSize(snapshotSize);
           copy.props.linkedSnapshot = snapshot;
         }

@@ -388,7 +388,7 @@ export function Editor({ pageId, preview }: Props) {
             restore={historyRestore}
           />
           {collaboration.mode === 'live' && <DocumentPresence state={collaboration.state} />}
-          {collaboration.hosting && (
+          {collaboration.publishing && (
             <button
               ref={shareButtonRef}
               className="document-share-trigger"

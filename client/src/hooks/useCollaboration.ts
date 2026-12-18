@@ -5,7 +5,7 @@ export function useCollaboration(pageId: string, eligible: boolean, publicLink =
   const [mode, setMode] = useState<'checking' | 'legacy' | 'live'>('checking');
   const [client, setClient] = useState<CollaborationClient | null>(null);
   const [state, setState] = useState<CollaborationState | null>(null);
-  const [hosting, setHosting] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   useEffect(() => {
     let cancelled = false,
       connection: CollaborationClient | undefined,
@@ -17,7 +17,7 @@ export function useCollaboration(pageId: string, eligible: boolean, publicLink =
       .then(async (response) => {
         const capabilities = response.ok ? await response.json() : null;
         if (cancelled) return;
-        setHosting(!!capabilities?.selfHosted);
+        setPublishing(!!capabilities?.publishing);
         if (!capabilities?.collaboration || !eligible) {
           setMode('legacy');
           return;
@@ -36,5 +36,5 @@ export function useCollaboration(pageId: string, eligible: boolean, publicLink =
       connection?.release();
     };
   }, [pageId, eligible, publicLink]);
-  return { mode, client, state, hosting };
+  return { mode, client, state, publishing };
 }

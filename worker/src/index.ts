@@ -23,6 +23,7 @@ import type { AppEnv, Locale } from './types';
 import { i18nMiddleware, resolveLocale, translatorFor } from './middleware/i18n';
 import { requireAuth } from './middleware/auth';
 import { authRouter } from './routes/auth';
+import { registerPublications } from './routes/publications';
 import { apiRouter } from './routes/api';
 import { aiRouter } from './routes/ai';
 import { serveAuthorizedUpload } from './lib/upload-access';
@@ -157,11 +158,12 @@ app.use('*', async (c, next) => {
 // shown on the signed-out screen both have to be reachable without a session.
 // Everything mounted after the gate is unreachable without one.
 app.get('/api/auth/host-capabilities', (c) =>
-  c.json({ selfHosted: false, collaboration: false, publishing: false }),
+  c.json({ selfHosted: false, collaboration: false, publishing: true }),
 );
 app.route('/api/auth', authRouter);
 app.route('/api/link-pages', linkPagesRouter);
 app.route('/api/form-responses', publicDatabaseFormRouter);
+registerPublications(app);
 
 app.use('/api/*', async (c, next) => {
   // Unmatched /api/auth/* paths fall through to here; they must reach the 404
