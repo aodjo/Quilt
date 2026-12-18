@@ -1,4 +1,4 @@
-import { LoginFields, loginOptions } from './LoginOptions';
+import { LoginFields, loginOptions, NewPasswordFields } from './LoginOptions';
 import { useEffect, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import * as api from '../lib/api';
@@ -217,8 +217,7 @@ export function LoginPage() {
               <input name="password" type="password" autoComplete="current-password" required maxLength={256}
                 aria-label={passwordLabel} placeholder={passwordLabel} />
               {required && <p className="admin-note">{t('authMode.firstLogin')}</p>}
-              {changing && <input name="newPassword" type="password" autoComplete="new-password" required
-                minLength={12} maxLength={256} aria-label={t('authMode.new')} placeholder={t('authMode.newHint')} />}
+              {changing && <NewPasswordFields />}
               <button type="submit" disabled={busy}>{t(changing ? 'authMode.changeLogin' : 'authMode.signIn')}</button>
               {!required && <button type="button" onClick={() => setChanging(!changing)}>
                 {t(changing ? 'authMode.cancel' : 'authMode.change')}

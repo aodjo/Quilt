@@ -524,6 +524,7 @@
   "authMode.currentPassword": "기존 비밀번호",
   "authMode.firstLogin": "임시 비밀번호를 새 비밀번호로 변경하세요.",
   "authMode.new": "새 비밀번호",
+  "authMode.confirmNew": "새 비밀번호 확인",
   "authMode.newHint": "새 비밀번호 (12자 이상)",
   "authMode.changeLogin": "비밀번호 변경 후 로그인",
   "authMode.signIn": "로그인",

@@ -10,7 +10,7 @@ export function loginOptions(form: FormData, mode: LoginMode, stored?: OAuthSett
   return { mode, google: clientSecret || clientId !== stored?.clientId ? { clientId, clientSecret } : undefined };
 }
 
-function AdminPasswordFields() {
+export function NewPasswordFields({ admin = false }: { admin?: boolean }) {
   const { t } = useI18n();
   const password = useRef<HTMLInputElement>(null);
   const confirmation = useRef<HTMLInputElement>(null);
@@ -22,16 +22,29 @@ function AdminPasswordFields() {
       ? t('authMode.passwordMismatch') : '');
   }
 
+  const passwordLabel = t(admin ? 'authMode.adminPassword' : 'authMode.new');
+  const confirmLabel = t(admin ? 'authMode.confirmAdminPassword' : 'authMode.confirmNew');
+  const passwordInput = (
+    <input ref={password} type="password" name={admin ? 'password' : 'newPassword'}
+      required minLength={12} maxLength={256} aria-label={passwordLabel}
+      placeholder={t(admin ? 'authMode.length' : 'authMode.newHint')}
+      autoComplete="new-password" onInput={validateMatch} />
+  );
+  const confirmInput = (
+    <input ref={confirmation} type="password" name="confirmPassword" required maxLength={256}
+      aria-label={confirmLabel} placeholder={admin ? t('authMode.confirmHint') : confirmLabel}
+      autoComplete="new-password" onInput={validateMatch} />
+  );
+
+  if (!admin) return <>{passwordInput}{confirmInput}</>;
   return <>
     <label className="admin-sso-field">
-      <span className="admin-sso-label">{t('authMode.adminPassword')}</span>
-      <input ref={password} type="password" name="password" required minLength={12} maxLength={256}
-        placeholder={t('authMode.length')} autoComplete="new-password" onInput={validateMatch} />
+      <span className="admin-sso-label">{passwordLabel}</span>
+      {passwordInput}
     </label>
     <label className="admin-sso-field">
-      <span className="admin-sso-label">{t('authMode.confirmAdminPassword')}</span>
-      <input ref={confirmation} type="password" name="confirmPassword" required maxLength={256}
-        placeholder={t('authMode.confirmHint')} autoComplete="new-password" onInput={validateMatch} />
+      <span className="admin-sso-label">{confirmLabel}</span>
+      {confirmInput}
     </label>
   </>;
 }
@@ -58,7 +71,7 @@ export function LoginFields({ mode, onChange, stored, current, callbackUrl }: {
       ))}
     </div>
     {mode === 'local' ? <>
-      {current !== 'local' && <AdminPasswordFields />}
+      {current !== 'local' && <NewPasswordFields admin />}
       {current && <p className="admin-note">{t('authMode.localHelp')}</p>}
     </> : <>
       <div className="admin-access-lists">

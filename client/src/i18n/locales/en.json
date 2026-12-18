@@ -524,6 +524,7 @@
   "authMode.currentPassword": "Current password",
   "authMode.firstLogin": "Replace your temporary password to continue.",
   "authMode.new": "New password",
+  "authMode.confirmNew": "Confirm new password",
   "authMode.newHint": "New password (12+ characters)",
   "authMode.changeLogin": "Change password and sign in",
   "authMode.signIn": "Sign in",

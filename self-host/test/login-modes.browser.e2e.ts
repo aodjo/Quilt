@@ -72,7 +72,10 @@ try {
   assert.equal((await page.request.get(origin + '/api/auth/google', { maxRedirects: 0 })).status(), 400);
   await page.getByRole('button', { name: '비밀번호 변경', exact: true }).click();
   assert.equal(await page.getByLabel('기존 비밀번호', { exact: true }).getAttribute('placeholder'), '기존 비밀번호');
+  const confirmNew = '새 비밀번호 확인';
+  assert.equal(await page.getByLabel(confirmNew, { exact: true }).getAttribute('placeholder'), confirmNew);
   await page.getByRole('button', { name: '취소', exact: true }).click();
+  assert.equal(await page.getByLabel(confirmNew, { exact: true }).count(), 0);
   assert.equal(await page.getByLabel('비밀번호', { exact: true }).getAttribute('placeholder'), '비밀번호');
   const login = async (p: typeof page, email: string, password: string) => {
     await p.goto(origin + '/login');
@@ -92,8 +95,19 @@ try {
   await login(guest, member, 'temporary-test-1');
   await guest.getByLabel('새 비밀번호', { exact: true }).fill('new-password-test');
   assert.equal(await guest.getByLabel('기존 비밀번호', { exact: true }).getAttribute('placeholder'), '기존 비밀번호');
+  const repeatPassword = guest.getByLabel(confirmNew, { exact: true });
+  const changePassword = guest.getByRole('button', { name: '비밀번호 변경 후 로그인' });
+  await changePassword.click();
+  assert.ok(await repeatPassword.evaluate((field: HTMLInputElement) => field.validity.valueMissing));
+  await repeatPassword.fill('wrong-password-test');
+  await changePassword.click();
+  assert.equal(await repeatPassword.evaluate((field: HTMLInputElement) => field.validationMessage),
+    '비밀번호가 일치하지 않습니다.');
   assert.deepEqual(await (await guest.request.get(origin + '/api/auth/me')).json(), { user: null });
-  await guest.getByRole('button', { name: '비밀번호 변경 후 로그인' }).click();
+  await repeatPassword.fill('new-password-test');
+  const changed = guest.waitForRequest(r => r.url() === origin + '/api/auth/login');
+  await changePassword.click();
+  assert.ok(!('confirmPassword' in (await changed).postDataJSON()));
   await guest.waitForURL(origin + '/');
   const me = async () => (await (await guest.request.get(origin + '/api/auth/me')).json()).user;
   assert.equal((await me()).email, member);
