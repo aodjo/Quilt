@@ -186,6 +186,7 @@ export interface AdminUser {
   email: string;
   /** False until this person has actually signed in with Google. */
   activated: boolean;
+  hasPassword?: boolean;
   createdAt: number;
   updatedAt: number;
   isDefaultAdmin: boolean;
@@ -347,13 +348,7 @@ export type {
 
 // ── Auth ──
 
-/**
- * Who the caller is.
- *
- * There is no login() beside this one. Signing in means a full page navigation
- * to GOOGLE_SIGN_IN_URL and back — the service holds no credential of its own
- * to post.
- */
+/** Resolve the current account for either login method. */
 export function fetchMe() {
   return request<{ user: User | null; isAdmin?: boolean }>(`${BASE}/auth/me`).then((data) => {
     // Only an account identifier is shared between tabs, never credentials.
@@ -373,7 +368,7 @@ export interface BrowserAccount {
   workspaces: Workspace[];
 }
 export function fetchBrowserAccounts() {
-  return request<{ accounts: BrowserAccount[]; canAddAccount: boolean }>(`${BASE}/auth/accounts`);
+  return request<{ accounts: BrowserAccount[]; canAddAccount: boolean; local?: boolean }>(`${BASE}/auth/accounts`);
 }
 export function switchBrowserAccount(userId: string, workspaceId?: string) {
   return request(`${BASE}/auth/accounts/switch`, {
@@ -408,7 +403,7 @@ export function fetchLoginBranding() {
  * Worker in the middle — see lib/crypto/drive.ts for why that matters.
  */
 export function fetchSsoStatus() {
-  return request<{ google: boolean; clientId: string }>(`${BASE}/auth/sso-status`);
+  return request<{ google: boolean; clientId: string; local?: boolean; setup?: boolean; callbackUrl?: string }>(`${BASE}/auth/sso-status`);
 }
 
 /**
@@ -449,13 +444,8 @@ export function fetchAdminUsers() {
   return request<{ users: AdminUser[] }>(`${BASE}/auth/admin/users`);
 }
 
-/**
- * Invites someone by email.
- *
- * Creates the account but not a credential: the row stays dormant until that
- * person signs in with Google and their verified email links them to it.
- */
-export function createAdminUser(payload: { email: string; name?: string }) {
+/** Google invitations use email only. Local accounts require a temporary password. */
+export function createAdminUser(payload: { email: string; name?: string; password?: string }) {
   return request<{ user: AdminUser }>(`${BASE}/auth/admin/users`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -603,13 +593,42 @@ export function markWrapperUsed(id: string) {
 }
 
 /**
- * Google sign-in policy.
+ * The selected login method and the account access policy.
  *
  * Allowed emails and domains permit account creation without an invitation.
  * Blocked entries deny existing accounts too and take precedence, except for
  * the verified deployment administrator.
  */
+export type LoginMode = 'local' | 'google';
+export interface OAuthSettings {
+  source: 'environment' | 'none' | 'admin' | 'unreadable';
+  clientId: string;
+  callbackUrl: string;
+  hasEnvironment: boolean;
+}
+export interface LoginOptions {
+  mode: LoginMode;
+  google?: { clientId: string; clientSecret: string } | null;
+  password?: string;
+}
+
+function sendLogin<T>(path: string, payload: unknown, method = 'POST') {
+  return request<T>(`${BASE}/auth/${path}`, {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+}
+export function localLogin(email: string, password: string, newPassword?: string) {
+  return sendLogin<{ changeRequired?: boolean }>('login', { email, password, newPassword });
+}
+export function setupLogin(token: string, options: LoginOptions) {
+  return sendLogin('setup', { token, ...options });
+}
+export function resetPassword(userId: string, password: string) {
+  return sendLogin(`admin/users/${encodeURIComponent(userId)}/password`, { password }, 'PUT');
+}
+
 export interface SsoConfig {
+  mode?: LoginMode;
   enabled: boolean;
   allowedDomains: string[];
   allowedEmails: string[];
@@ -618,11 +637,11 @@ export interface SsoConfig {
 }
 
 export function fetchAdminSsoConfig() {
-  return request<{ config: SsoConfig }>(`${BASE}/auth/admin/sso-config`);
+  return request<{ config: SsoConfig; google: OAuthSettings }>(`${BASE}/auth/admin/sso-config`);
 }
 
-export function setAdminSsoConfig(payload: SsoConfig) {
-  return request<{ config: SsoConfig }>(`${BASE}/auth/admin/sso-config`, {
+export function setAdminSsoConfig(payload: SsoConfig & LoginOptions) {
+  return request<{ config: SsoConfig; google: OAuthSettings }>(`${BASE}/auth/admin/sso-config`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

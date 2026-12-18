@@ -1,3 +1,4 @@
+import { LoginFields, loginOptions } from './LoginOptions';
 import { UpdateNotice } from './UpdateNotice';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Image, KeyRound, LogOut, Mail, Plus, RefreshCw, Search, ShieldCheck, Users, UsersRound } from 'lucide-react';
@@ -8,12 +9,12 @@ import type {
   AdminTeam,
   AdminUser,
   LoginBranding,
-  SsoConfig,
+  SsoConfig, LoginMode, OAuthSettings,
 } from '../lib/api';
 import {
   addAdminTeamMember,
   createAdminTeam,
-  createAdminUser,
+  createAdminUser, resetPassword,
   deleteAdminAiKey,
   deleteAdminTeam,
   deleteAdminUser,
@@ -104,6 +105,10 @@ export function AdminDashboardPage() {
   const [keyEditByProvider, setKeyEditByProvider] = useState<Record<string, boolean>>({});
   const [loginBranding, setLoginBranding] = useState<LoginBranding>(DEFAULT_LOGIN_BRANDING);
   const [ssoConfig, setSsoConfig] = useState<SsoConfig>(DEFAULT_SSO_CONFIG);
+  const [google, setGoogle] = useState<OAuthSettings>();
+  const [mode, setMode] = useState<LoginMode>('google');
+  const [resetUser, setResetUser] = useState<AdminUser>();
+  const local = ssoConfig.mode === 'local';
   const [whitelistText, setWhitelistText] = useState('');
   const [blacklistText, setBlacklistText] = useState('');
   const logoFileRef = useRef<HTMLInputElement>(null);
@@ -137,6 +142,8 @@ export function AdminDashboardPage() {
       setProviders(providersRes.providers);
       setLoginBranding(brandingRes.branding);
       setSsoConfig(ssoRes.config);
+      setGoogle(ssoRes.google);
+      setMode(ssoRes.config.mode ?? 'google');
       setWhitelistText(accessListText(ssoRes.config.allowedEmails, ssoRes.config.allowedDomains));
       setBlacklistText(accessListText(ssoRes.config.blockedEmails, ssoRes.config.blockedDomains));
       setTeamOwnerId(current => usersRes.users.some(user => user.id === current)
@@ -166,18 +173,12 @@ export function AdminDashboardPage() {
     }
   };
 
-  /**
-   * Invites someone by email.
-   *
-   * No password field, because no password is created: the account stays
-   * dormant until that person signs in with Google and the verified address
-   * links them to it.
-   */
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newEmail.trim()) return;
+    const password = new FormData(e.currentTarget as HTMLFormElement).get('password');
     await runTask(async () => {
-      await createAdminUser({ email: newEmail.trim(), name: newName.trim() });
+      await createAdminUser({ email: newEmail.trim(), name: newName.trim(), password: local ? String(password) : undefined });
       setNewEmail('');
       setNewName('');
       setInviting(false);
@@ -242,19 +243,20 @@ export function AdminDashboardPage() {
     });
   };
 
-  const handleSaveSsoConfig = async (e: React.FormEvent) => {
+  const handleSaveSsoConfig = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    const options = loginOptions(new FormData(e.currentTarget), mode, google);
     await runTask(async () => {
       const allowed = parseAccessList(whitelistText),
         blocked = parseAccessList(blacklistText);
       const payload: SsoConfig = {
-        enabled: ssoConfig.enabled,
+        enabled: mode === 'google',
         allowedDomains: allowed.domains,
         allowedEmails: allowed.emails,
         blockedDomains: blocked.domains,
         blockedEmails: blocked.emails,
       };
-      const result = await setAdminSsoConfig(payload);
+      const result = await setAdminSsoConfig({ ...payload, ...options });
       setSsoConfig(result.config);
       // Reflect the server's normalized list back into the field so the
       // operator sees exactly what was stored.
@@ -364,8 +366,8 @@ export function AdminDashboardPage() {
                 <input type="search" value={query} onChange={e => setQuery(e.target.value)}
                   aria-label={t('admin.search')} placeholder={t('admin.search')} />
               </label>
-              <button className="admin-primary" aria-expanded={inviting} onClick={() => setInviting(!inviting)}>
-                <Plus size={15} />{t('admin.invite')}
+              <button className="admin-primary" aria-expanded={inviting} onClick={() => { setResetUser(undefined); setInviting(!inviting); }}>
+                <Plus size={15} />{t(local ? 'authMode.createUser' : 'admin.invite')}
               </button>
             </div>
             {inviting && <form className="admin-inline-form admin-invite" onSubmit={handleCreateUser}>
@@ -380,9 +382,26 @@ export function AdminDashboardPage() {
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder={t('admin.placeholder.nameOptional')}
               />
+              {local && <input type="password" name="password" required minLength={12} maxLength={256}
+                autoComplete="new-password" aria-label={t('authMode.temporary')} placeholder={t('authMode.temporaryHint')} />}
               <button type="submit" disabled={busy}>
                 {t('admin.actions.create')}
               </button>
+            </form>}
+            {local && resetUser && <form className="admin-inline-form admin-invite" key={resetUser.id}
+              onSubmit={event => {
+                event.preventDefault();
+                const password = String(new FormData(event.currentTarget).get('password'));
+                void runTask(async () => {
+                  await resetPassword(resetUser.id, password);
+                  setResetUser(undefined);
+                });
+              }}>
+              <span>{resetUser.email}</span>
+              <input type="password" required minLength={12} maxLength={256} autoFocus autoComplete="new-password"
+                name="password" aria-label={t('authMode.temporary')} placeholder={t('authMode.temporaryHint')} />
+              <button type="button" onClick={() => setResetUser(undefined)}>{t('authMode.cancel')}</button>
+              <button type="submit" disabled={busy}>{t('admin.actions.save')}</button>
             </form>}
             <div className="admin-table-wrap">
               <table className="admin-table">
@@ -409,11 +428,15 @@ export function AdminDashboardPage() {
                       </td>
                       <td>{user.email || '—'}</td>
                       <td className="admin-status">
-                        {user.activated ? t('admin.status.active') : t('admin.status.invited')}
+                        {local ? t(user.activated ? 'authMode.active' : user.hasPassword ? 'authMode.temporary' : 'authMode.needsPassword')
+                          : t(user.activated ? 'admin.status.active' : 'admin.status.invited')}
                       </td>
                       <td>
                         {user.isDefaultAdmin ? t('workspace.admin') : (
                           <div className="admin-table-actions">
+                            {local && <button type="button" onClick={() => { setInviting(false); setResetUser(user); }}>
+                              {t(user.hasPassword ? 'authMode.reset' : 'authMode.assign')}
+                            </button>}
                             <button onClick={() => handleDeleteUser(user)} disabled={busy}>
                               {t('admin.actions.delete')}
                             </button>
@@ -626,20 +649,11 @@ export function AdminDashboardPage() {
         {active === 'sso' && (
           <section className="admin-panel">
             <h2>{t('admin.sections.sso')}</h2>
-            <p className="admin-note">{t('admin.note.sso')}</p>
             <form className="admin-inline-form admin-sso-form" onSubmit={handleSaveSsoConfig}>
-              <label className="admin-sso-toggle">
-                <input
-                  type="checkbox"
-                  checked={ssoConfig.enabled}
-                  onChange={(e) => setSsoConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
-                  disabled={busy}
-                />
-                <span>{t('admin.sso.enable')}</span>
-              </label>
-
+              <LoginFields current={local ? 'local' : 'google'} mode={mode} onChange={setMode}
+                stored={google} callbackUrl={google?.callbackUrl ?? ''} />
               <div className="admin-access-lists">
-                <label className="admin-sso-field">
+                {mode === 'google' && <label className="admin-sso-field">
                   <span className="admin-sso-label">{t('admin.sso.whitelist')}</span>
                   <textarea
                     aria-label={t('admin.sso.whitelist')}
@@ -650,7 +664,7 @@ export function AdminDashboardPage() {
                     disabled={busy}
                   />
                   <span className="admin-note">{t('admin.note.whitelist')}</span>
-                </label>
+                </label>}
                 <label className="admin-sso-field">
                   <span className="admin-sso-label">{t('admin.sso.blacklist')}</span>
                   <textarea

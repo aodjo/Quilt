@@ -296,11 +296,13 @@ try {
   const adminSearch = admin.getByRole('searchbox');
   await adminSearch.fill('member@example.test');
   assert.equal(await admin.locator('.admin-table tbody tr').count(), 1);
-  await admin.getByRole('link', { name: 'Google 로그인', exact: true }).click();
+  await admin.getByRole('link', { name: '로그인 방식', exact: true }).click();
   await admin.reload();
   const ssoPanel = admin
     .locator('section')
-    .filter({ has: admin.getByRole('heading', { name: 'Google 로그인', exact: true }) });
+    .filter({ has: admin.getByRole('heading', { name: '로그인 방식', exact: true }) });
+  await ssoPanel.getByLabel('클라이언트 ID', { exact: true }).fill('browser-test.apps.googleusercontent.com');
+  await ssoPanel.getByLabel('클라이언트 보안 비밀번호', { exact: true }).fill('browser-test-secret');
   await admin
     .getByRole('textbox', { name: '화이트리스트', exact: true })
     .fill('New@EXAMPLE.TEST\n@company.test');
@@ -316,6 +318,8 @@ try {
   assert.equal((await savedPolicy).status(), 200);
   await admin.reload();
   await admin.getByRole('textbox', { name: '화이트리스트', exact: true }).waitFor();
+  assert.equal(await ssoPanel.getByLabel('클라이언트 ID', { exact: true }).inputValue(), 'browser-test.apps.googleusercontent.com');
+  assert.equal(await ssoPanel.getByLabel('클라이언트 보안 비밀번호', { exact: true }).inputValue(), '');
   assert.equal(
     await admin.getByRole('textbox', { name: '화이트리스트', exact: true }).inputValue(),
     'new@example.test\n@company.test',

@@ -202,7 +202,7 @@ export function LinkPage({ user, theme, sessionReady }: { user: User | null; the
               href={
                 google
                   ? `${api.GOOGLE_SIGN_IN_URL}?redirect=${encodeURIComponent(`/l/${pageId}`)}`
-                  : '/login'
+                  : `/login?redirect=${encodeURIComponent(`/l/${pageId}`)}`
               }
             >
               {t('sharing.signIn')}

@@ -514,6 +514,7 @@ export default function App() {
             <Route path="/l/:pageId" element={<LinkPage user={user ?? null} theme={theme} sessionReady={user !== undefined} />} />
             <Route path="/forms/:databaseId/:viewId" element={user ? <DatabaseFormPage /> : <LoginRedirect />} />
             <Route path="/forms/:publicToken" element={<DatabaseFormPage />} />
+            <Route path="/admin/setup" element={<LoginPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route
               path="/admin"

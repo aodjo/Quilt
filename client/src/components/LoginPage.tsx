@@ -1,3 +1,4 @@
+import { LoginFields, loginOptions } from './LoginOptions';
 import { useEffect, useState } from 'react';
 import * as api from '../lib/api';
 import type { LoginBranding, BrowserAccount } from '../lib/api';
@@ -5,16 +6,6 @@ import { useI18n } from '../i18n';
 import { AsciiGlobe } from './AsciiGlobe';
 import { parseDatabaseUniqueId } from '../../../worker/src/lib/database-unique-id';
 import { isDatabaseFormResponsePath } from '../lib/databaseFormPath';
-
-/**
- * The sign-in screen.
- *
- * One way in, and no form. Sign-in is Google-only, so there is nothing here to
- * type — which is the point rather than a limitation: a service that holds no
- * credential has none to leak, and the key that opens a user's notes is settled
- * after this screen, by a passkey or a file in their own Drive, never by a
- * password this server could be made to accept.
- */
 
 const DEFAULT_LOGIN_BRANDING: LoginBranding = {
   logo: '',
@@ -44,12 +35,17 @@ function isLogoImage(value: string): boolean {
  * can act on, the other is worth retrying — and collapsing them would tell
  * someone their workspace is unconfigured when the network simply dropped.
  */
-type SsoState = 'checking' | 'ready' | 'off' | 'unreachable';
+type SsoState = 'checking' | 'ready' | 'off' | 'unreachable' | 'local' | 'setup';
 
 export function LoginPage() {
   const { t } = useI18n();
   const [branding, setBranding] = useState<LoginBranding>(DEFAULT_LOGIN_BRANDING);
   const [sso, setSso] = useState<SsoState>('checking');
+  const [mode, setMode] = useState<api.LoginMode>('local');
+  const [callbackUrl, setCallbackUrl] = useState('');
+  const [changing, setChanging] = useState(false);
+  const [required, setRequired] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [accounts, setAccounts] = useState<BrowserAccount[]>([]);
   const logoIsImage = isLogoImage(branding.logo);
@@ -93,7 +89,9 @@ export function LoginPage() {
     api
       .fetchSsoStatus()
       .then((res) => {
-        if (active) setSso(res?.google ? 'ready' : 'off');
+        if (!active) return;
+        setCallbackUrl(res.callbackUrl ?? '');
+        setSso(res.setup ? 'setup' : res.local ? 'local' : res.google ? 'ready' : 'off');
       })
       .catch(() => {
         if (active) setSso('unreachable');
@@ -102,6 +100,48 @@ export function LoginPage() {
       active = false;
     };
   }, []);
+
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    const form = new FormData(e.currentTarget);
+    setBusy(true);
+    setError('');
+    try {
+      if (sso === 'setup') {
+        await api.setupLogin(String(form.get('token')), loginOptions(form, mode));
+        window.location.replace('/login');
+        return;
+      }
+      const result = await api.localLogin(String(form.get('email')), String(form.get('password')),
+        changing ? String(form.get('newPassword')) : undefined);
+      if (result.changeRequired) {
+        setChanging(true);
+        setRequired(true);
+        return;
+      }
+      window.location.assign(destination);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t('login.ssoErrorFailed'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (sso === 'setup' && location.pathname === '/admin/setup') return (
+    <main className="login-setup">
+      <h1>{t('authMode.setup')}</h1>
+      <form className="admin-inline-form admin-sso-form" onSubmit={submit}>
+        <label className="admin-sso-field">
+          <span className="admin-sso-label">{t('authMode.token')}</span>
+          <input name="token" type="password" autoComplete="off" required placeholder="SETUP_TOKEN" />
+        </label>
+        <LoginFields mode={mode} onChange={setMode} callbackUrl={callbackUrl} />
+        {error && <div className="login-error" role="alert">{error}</div>}
+        <button type="submit" disabled={busy}>{t('admin.actions.save')}</button>
+      </form>
+    </main>
+  );
 
   return (
     <div className="login-page">
@@ -150,6 +190,22 @@ export function LoginPage() {
             </div>
           )}
 
+          {sso === 'setup' && <a className="login-btn primary" href="/admin/setup">{t('authMode.setup')}</a>}
+          {sso === 'local' && (
+            <form className="admin-inline-form local-login" onSubmit={submit}>
+              <input name="email" type="email" autoComplete="username" required
+                aria-label={t('admin.placeholder.email')} placeholder={t('admin.placeholder.email')} />
+              <input name="password" type="password" autoComplete="current-password" required maxLength={256}
+                aria-label={t('authMode.password')} placeholder={t('authMode.password')} />
+              {required && <p className="admin-note">{t('authMode.firstLogin')}</p>}
+              {changing && <input name="newPassword" type="password" autoComplete="new-password" required
+                minLength={12} maxLength={256} aria-label={t('authMode.new')} placeholder={t('authMode.newHint')} />}
+              <button type="submit" disabled={busy}>{t(changing ? 'authMode.changeLogin' : 'authMode.signIn')}</button>
+              {!required && <button type="button" onClick={() => setChanging(!changing)}>
+                {t(changing ? 'authMode.cancel' : 'authMode.change')}
+              </button>}
+            </form>
+          )}
           {sso === 'ready' && (
             <section className="login-sso">
               <p className="login-sso-question">{t('login.ssoQuestion')}</p>

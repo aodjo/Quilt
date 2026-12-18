@@ -19,6 +19,7 @@ export function WorkspaceMenu({ user, onClose, onOpenSettings, anchor, menuRef }
   const { t } = useI18n(),
     workspace = useWorkspaces();
   const [accounts, setAccounts] = useState<BrowserAccount[] | null>(null),
+    [local, setLocal] = useState(false),
     [canAdd, setCanAdd] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
@@ -35,6 +36,7 @@ export function WorkspaceMenu({ user, onClose, onOpenSettings, anchor, menuRef }
       .then((data) => {
         if (!alive) return;
         setAccounts(data.accounts);
+        setLocal(!!data.local);
         setCanAdd(data.canAddAccount);
         if (!data.accounts.some((account) => account.active && account.user.id === user.id))
           window.location.href = '/login';
@@ -150,7 +152,7 @@ export function WorkspaceMenu({ user, onClose, onOpenSettings, anchor, menuRef }
           {t('workspace.invite')}
         </button>
         {canAdd && !busy ? (
-          <a href={api.GOOGLE_SIGN_IN_URL}>
+          <a href={local ? '/login' : api.GOOGLE_SIGN_IN_URL}>
             <UserRoundPlus aria-hidden="true" />
             {t('workspace.addAccount')}
           </a>

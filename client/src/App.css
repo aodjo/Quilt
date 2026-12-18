@@ -4749,3 +4749,44 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   letter-spacing: 0.06em;
 }
+
+.login-methods {
+  display: flex;
+  gap: 20px;
+  padding-block: 6px;
+  flex-wrap: wrap;
+}
+.login-methods label {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  font-size: 14px;
+  cursor: pointer;
+}
+.login-methods input[type="radio"] {
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.admin-sso-field { min-width: 0; }
+.admin-sso-field input { width: 100%; min-width: 0; box-sizing: border-box; }
+.admin-sso-field input[readonly] { color: var(--text-secondary); }
+.login-setup { max-width: 640px; margin: 10vh auto; padding: 24px; color: var(--text-primary); }
+.login-setup h1 { font-size: 24px; margin-bottom: 22px; }
+.local-login { flex-direction: column; gap: 10px; width: 100%; }
+.local-login input, .local-login button { min-height: 40px; }
+.local-login button[type="button"] { border: 0; background: none; color: var(--text-secondary); }
+.local-login input {
+  background: #151515;
+  color: var(--auth-ink);
+  border-color: var(--auth-line-strong);
+  color-scheme: dark;
+}
+.local-login input::placeholder { color: #aaa; }
+.local-login .admin-note, .local-login button[type="button"] { color: #bbb; }
+.local-login button[type="button"]:hover { background: #202020; }
+.local-login button[type="submit"] { background: var(--auth-ink); color: #101010; }
+.local-login button[type="submit"]:hover { background: #fff; }
+@media (max-width: 820px) and (max-height: 720px) {
+  .login-shell:has(.local-login) .login-stage { display: none; }
+}

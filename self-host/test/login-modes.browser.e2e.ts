@@ -1,0 +1,108 @@
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { getRequestListener } from '@hono/node-server';
+import { createHost } from '../src/app';
+import { FileBucket, SqliteDatabase } from '../src/storage';
+
+const root = mkdtempSync(join(tmpdir(), 'quilt-login-'));
+const db = new SqliteDatabase(join(root, 'quilt.sqlite'), resolve('../worker/migrations'));
+const server = createServer();
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+const token = crypto.randomUUID();
+const owner = 'admin@example.test', member = 'member@example.test';
+const host = createHost(db, new FileBucket(join(root, 'uploads')), {
+  ADMIN_EMAIL: owner, SETUP_TOKEN: token, PUBLIC_ORIGIN: origin, SESSION_SECRET: crypto.randomUUID(),
+}, resolve('../client/dist'));
+server.on('request', getRequestListener(host.fetch));
+host.rooms.attach(server, origin);
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined });
+try {
+  const page = await browser.newPage({ locale: 'ko-KR' });
+  const guest = await browser.newPage({ locale: 'ko-KR', viewport: { width: 390, height: 844 } });
+  for (const p of [page, guest]) {
+    p.setDefaultTimeout(7000);
+    await p.addInitScript(() => localStorage.setItem('quilt.locale', 'ko'));
+  }
+  const setup = { token, mode: 'local', password: 'local-admin-test' };
+  const initialize = (key: string) => page.request.post(origin + '/api/auth/setup', { data: { ...setup, token: key } });
+  assert.equal((await initialize('invalid')).status(), 403);
+  await page.goto(origin + '/admin/setup');
+  await page.getByLabel('초기 설정 토큰').fill(token);
+  await page.getByLabel('관리자 비밀번호').fill(setup.password);
+  await page.getByRole('button', { name: '저장' }).click();
+  await page.waitForURL(origin + '/login');
+  assert.equal((await initialize(token)).status(), 403);
+  assert.equal((await page.request.get(origin + '/api/auth/google', { maxRedirects: 0 })).status(), 400);
+  const login = async (p: typeof page, email: string, password: string) => {
+    await p.goto(origin + '/login');
+    await p.getByLabel('이메일 주소').fill(email);
+    assert.equal(await p.locator('a[href^="/api/auth/google"]').count(), 0);
+    await p.getByLabel('비밀번호', { exact: true }).fill(password);
+    await p.getByRole('button', { name: '로그인', exact: true }).click();
+  };
+  await login(page, owner, setup.password);
+  await page.waitForURL(origin + '/');
+  await page.goto(origin + '/admin');
+  await page.getByRole('button', { name: '사용자 추가' }).click();
+  await page.getByPlaceholder('이메일 주소', { exact: true }).fill(member);
+  await page.getByLabel('임시 비밀번호').fill('temporary-test-1');
+  await page.getByRole('button', { name: '생성', exact: true }).click();
+  await page.getByText(member, { exact: true }).waitFor();
+  await login(guest, member, 'temporary-test-1');
+  await guest.getByLabel('새 비밀번호', { exact: true }).fill('new-password-test');
+  assert.deepEqual(await (await guest.request.get(origin + '/api/auth/me')).json(), { user: null });
+  await guest.getByRole('button', { name: '비밀번호 변경 후 로그인' }).click();
+  await guest.waitForURL(origin + '/');
+  const me = async () => (await (await guest.request.get(origin + '/api/auth/me')).json()).user;
+  assert.equal((await me()).email, member);
+  const endpoint = origin + '/api/auth/admin/sso-config';
+  assert.equal((await guest.request.get(endpoint)).status(), 403);
+  await page.getByRole('button', { name: '비밀번호 재설정' }).click();
+  await page.getByLabel('임시 비밀번호').fill('temporary-test-2');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  await page.getByLabel('임시 비밀번호').waitFor({ state: 'detached' });
+  assert.equal(await me(), null);
+  await page.getByRole('link', { name: '로그인 방식' }).click();
+  const google = { clientId: 'test.apps.googleusercontent.com', clientSecret: 'fake-client-secret' };
+  await page.getByRole('radio', { name: 'Google 로그인' }).check();
+  await page.getByLabel('클라이언트 ID').fill(google.clientId);
+  await page.getByLabel('클라이언트 보안 비밀번호').fill(google.clientSecret);
+  const save = page.waitForResponse(r => r.url() === endpoint && r.request().method() === 'PUT');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  assert.equal((await save).status(), 200);
+  assert.ok(!(await (await page.request.get(endpoint)).text()).includes(google.clientSecret));
+  assert.ok(!String(db.sqlite.prepare("SELECT value_json FROM app_config WHERE config_key='googleOAuth'").get()?.value_json).includes(google.clientSecret));
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM local_passwords').get()?.n, 2);
+  await guest.goto(origin + '/login');
+  await guest.locator('a[href="/api/auth/google"]').waitFor();
+  assert.equal(await guest.locator('input[type=password]').count(), 0);
+  assert.equal((await guest.request.post(origin + '/api/auth/login', { data: { email: owner, password: setup.password } })).status(), 403);
+  const redirect = await guest.request.get(origin + '/api/auth/google', { maxRedirects: 0 });
+  assert.equal(new URL(redirect.headers().location).searchParams.get('client_id'), google.clientId);
+  await page.goto(origin + '/admin');
+  await page.getByRole('button', { name: '사용자 초대' }).click();
+  assert.equal(await page.locator('input[type=password]').count(), 0);
+  await page.getByRole('link', { name: '로그인 방식' }).click();
+  await page.getByRole('radio', { name: '자체 로그인' }).check();
+  await page.getByLabel('관리자 비밀번호').fill('another-admin-password');
+  const switched = page.waitForResponse(r => r.url() === endpoint && r.request().method() === 'PUT');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  assert.equal((await switched).status(), 200);
+  await login(guest, owner, 'another-admin-password');
+  await guest.waitForURL(origin + '/');
+  assert.equal((await me()).email, owner);
+  console.log('Verified setup, exclusive local/Google login, temporary password replacement, reset, revocation and switching back');
+} finally {
+  await browser.close();
+  await host.rooms.close();
+  await new Promise<void>(done => server.close(() => done()));
+  db.close();
+  rmSync(root, { recursive: true, force: true });
+}
