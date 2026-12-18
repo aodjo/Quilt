@@ -35,6 +35,7 @@ import {
   deleteAiKey,
   getLoginBranding,
   setLoginBranding,
+  getLoginSsoConfig,
   getSsoConfig,
   setSsoConfig,
 } from '../db/config';
@@ -195,7 +196,7 @@ authRouter.get('/login-branding', async (c) => {
 /**
  * GET /api/auth/sso-status
  *
- * True only when the secrets exist AND an admin enabled it, so the login page
+ * True only when the secrets exist and the deployment has SSO enabled, so the login page
  * never renders a button that leads nowhere.
  *
  * Returns the client id alongside it, which the browser needs to ask Google for
@@ -206,7 +207,7 @@ authRouter.get('/login-branding', async (c) => {
  * costs nothing and keeps the scope where it belongs.
  */
 authRouter.get('/sso-status', async (c) => {
-  const config = await getSsoConfig(c.env.DB);
+  const config = await getLoginSsoConfig(c.env);
   const enabled = isGoogleConfigured(c.env) && config.enabled;
   return c.json({ google: enabled, clientId: enabled ? (c.env.GOOGLE_CLIENT_ID ?? '') : '' });
 });
@@ -229,7 +230,7 @@ authRouter.get('/accounts', async (c) => {
       active: account.user.id === current?.data.userId,
       workspaces: await listWorkspaces(c.env.DB, account.user.id),
     });
-  const config = await getSsoConfig(c.env.DB);
+  const config = await getLoginSsoConfig(c.env);
   return c.json({ accounts, canAddAccount: config.enabled && isGoogleConfigured(c.env) });
 });
 
@@ -339,7 +340,7 @@ function ssoFailureRedirect(origin: string, code: string): Response {
 /** GET /api/auth/google — starts the flow. */
 authRouter.get('/google', async (c) => {
   const t = c.get('t');
-  const config = await getSsoConfig(c.env.DB);
+  const config = await getLoginSsoConfig(c.env);
   if (!isGoogleConfigured(c.env) || !config.enabled) {
     return c.json({ error: t('auth.ssoDisabled') }, 400);
   }

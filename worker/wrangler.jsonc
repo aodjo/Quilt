@@ -68,4 +68,5 @@
   //   SESSION_SECRET        signs the session cookie; the Worker refuses to start without it
   //   GOOGLE_CLIENT_ID      Google OAuth client id
   //   GOOGLE_CLIENT_SECRET  Google OAuth client secret
+  //   ADMIN_EMAIL           verified Google address invited on the first login to a fresh D1
 }

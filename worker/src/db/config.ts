@@ -4,8 +4,9 @@
  * Two tables, both keyed: ai_provider_keys by provider, app_config by config
  * key. Reading one setting reads one row.
  */
-import type { LoginBranding, SsoConfig } from '../types';
+import type { Bindings, LoginBranding, SsoConfig } from '../types';
 import { parseJsonSafe, toInt } from './util';
+import { isGoogleConfigured } from '../lib/google-oauth';
 import { normalizeAccessEntries } from '../lib/access-policy';
 
 /** app_config key holding the login screen branding. */
@@ -190,6 +191,34 @@ export async function setLoginBranding(db: D1Database, branding: LoginBranding):
 }
 
 /**
+ * Workers have no startup hook. Seed the first invitation and SSO setting in
+ * one D1 transaction when login is first requested. Recheck both conditions
+ * inside the batch so concurrent requests cannot reset an existing workspace.
+ * The invitation grants no permissions until Google verifies the address.
+ */
+export async function getLoginSsoConfig(env: Bindings): Promise<SsoConfig> {
+  const db = env.DB;
+  const raw = await getConfigValue(db, SSO_KEY);
+  if (raw !== null || !env.ADMIN_EMAIL?.trim() || !isGoogleConfigured(env))
+    return parseSsoConfig(raw, env.SSO_ALLOWED_DOMAINS);
+
+  const [email] = normalizeAccessEntries([env.ADMIN_EMAIL], 'email');
+  const id = `u_${crypto.randomUUID()}`;
+  const now = Date.now();
+  await db.batch([
+    db.prepare(`INSERT INTO users(id,username,name,email,email_verified,created_at,updated_at)
+      SELECT ?,?,'Administrator',?,0,?,?
+      WHERE NOT EXISTS (SELECT 1 FROM users)
+        AND NOT EXISTS (SELECT 1 FROM app_config WHERE config_key=?)`)
+      .bind(id, `admin_${crypto.randomUUID()}`, email, now, now, SSO_KEY),
+    db.prepare(`INSERT INTO app_config(config_key,value_json,updated_at)
+      SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM users WHERE id=?)`)
+      .bind(SSO_KEY, JSON.stringify({ enabled: true, allowedDomains: [] }), now, id),
+  ]);
+  return getSsoConfig(db, env.SSO_ALLOWED_DOMAINS);
+}
+
+/**
  * Reads the Google SSO configuration, with defaults filled in.
  *
  * Defaults to disabled with no allowed domains: an internal tool must never
@@ -200,7 +229,10 @@ export async function setLoginBranding(db: D1Database, branding: LoginBranding):
  * @return SSO config, never null.
  */
 export async function getSsoConfig(db: D1Database, envDomains = ''): Promise<SsoConfig> {
-  const raw = await getConfigValue(db, SSO_KEY);
+  return parseSsoConfig(await getConfigValue(db, SSO_KEY), envDomains);
+}
+
+function parseSsoConfig(raw: unknown, envDomains = ''): SsoConfig {
   const value = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<
     string,
     unknown
