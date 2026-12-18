@@ -19,7 +19,7 @@ Docker Compose와 Node.js 24.18 이상 24.x를 준비합니다. 저장소 루트
 node self-host/scripts/configure.ts .env
 ```
 
-`.env`에서 `ADMIN_EMAIL`을 실제 관리자 이메일로 설정합니다. 로컬 기본 주소는 `http://localhost:8788`입니다. 외부에 제공할 때는 `PUBLIC_ORIGIN`을 실제 HTTPS 주소로 바꾸고, 포함된 Caddy를 사용한다면 `DOMAIN`에도 동일한 호스트 이름을 입력합니다.
+로컬 기본 주소는 `http://localhost:8788`입니다. 외부에 제공할 때는 `PUBLIC_ORIGIN`을 실제 HTTPS 주소로 바꾸고, 포함된 Caddy를 사용한다면 `DOMAIN`에도 동일한 호스트 이름을 입력합니다.
 
 ```sh
 docker compose up -d --build
@@ -31,12 +31,14 @@ curl --fail http://localhost:8788/healthz
 
 ## 처음 로그인하기
 
-1. 관리자 이메일과 `SESSION_SECRET`, `SETUP_TOKEN`을 설정합니다. Docker 설정 생성기는 두 비밀값을 각각 만듭니다. 직접 설정할 때는 각각 별도로 `openssl rand -hex 32`를 실행해 생성합니다.
-2. 빈 설치에서 [초기 설정](http://localhost:8788/admin/setup)을 열고 설정 토큰을 입력합니다. 원격 서버에서는 해당 HTTPS 도메인의 `/admin/setup`을 사용합니다.
-3. **자체 로그인**을 선택하면 관리자 비밀번호를 설정합니다. **Google 로그인**을 선택하면 표시된 리디렉션 URI를 Google의 웹 애플리케이션용 OAuth 클라이언트에 등록하고 클라이언트 ID와 보안 비밀번호를 입력합니다.
+1. `SESSION_SECRET`과 `SETUP_TOKEN`을 설정합니다. Docker 설정 생성기는 두 비밀값을 각각 만듭니다. 직접 설정할 때는 각각 별도로 `openssl rand -hex 32`를 실행해 생성합니다.
+2. 빈 설치에서 [초기 설정](http://localhost:8788/admin/setup)을 열고 `SETUP_TOKEN` 값과 관리자 이메일을 입력합니다. 원격 서버에서는 해당 HTTPS 도메인의 `/admin/setup`을 사용합니다.
+3. **자체 로그인**을 선택하면 관리자 비밀번호를 12자 이상으로 설정합니다. **Google 로그인**을 선택하면 표시된 리디렉션 URI를 Google의 웹 애플리케이션용 OAuth 클라이언트에 등록하고 클라이언트 ID와 보안 비밀번호를 입력합니다.
 4. 저장 후 관리자 이메일로 로그인합니다. 계정 또는 로그인 설정이 생기면 초기화 경로가 닫힙니다. 배포 설정에서 `SETUP_TOKEN`을 제거할 수 있습니다.
 
-기존 배포에서 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_EMAIL`을 모두 지정하면 빈 설치에서 Google 관리자를 초대합니다. Google이 해당 이메일을 확인한 후 관리자 권한이 활성화됩니다.
+관리자 이메일을 배포 설정에서 지정하려면 `ADMIN_EMAIL`을 사용합니다. 이 값이 있으면 초기 설정에서 이메일 입력란을 숨기고, 저장된 이메일보다 배포 설정을 우선합니다.
+
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_EMAIL`을 모두 지정하면 빈 설치에서 Google 관리자를 초대합니다. Google이 해당 이메일을 확인한 후 관리자 권한이 활성화됩니다.
 
 ### 로그인 방식 변경
 
@@ -60,12 +62,11 @@ npm --prefix client run build
 
 이 검사는 임시 로컬 D1을 사용합니다. 자체 로그인을 운영에서 사용하기 전 [Workers CPU 한도](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)와 실제 배포에서의 로그인 부하를 확인하세요. 비밀번호 해싱은 CPU를 사용하며 무료 플랜의 요청당 10ms 한도 내 동작을 보장하지 않습니다.
 
-배포 대상에 `SESSION_SECRET`, `ADMIN_EMAIL`, `SETUP_TOKEN`을 Worker secret으로 설정합니다. 기존 Google 설정도 지원합니다. Google을 사용한다면 해당 배포 주소의 `/api/auth/google/callback`을 등록합니다. 아래 명령은 지정된 원격 리소스를 변경하므로 대상과 백업을 먼저 확인합니다.
+배포 대상에 `SESSION_SECRET`과 `SETUP_TOKEN`을 Worker secret으로 설정합니다. 기존 Google 설정도 지원합니다. Google을 사용한다면 해당 배포 주소의 `/api/auth/google/callback`을 등록합니다. 아래 명령은 지정된 원격 리소스를 변경하므로 대상과 백업을 먼저 확인합니다.
 
 ```sh
 cd worker
 npx wrangler secret put SESSION_SECRET
-npx wrangler secret put ADMIN_EMAIL
 npx wrangler secret put SETUP_TOKEN
 npm run migrate:remote
 npm run deploy

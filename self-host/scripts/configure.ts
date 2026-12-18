@@ -13,7 +13,7 @@ try {
     { flag: 'wx', mode: 0o600 },
   );
   console.log(
-    `Created ${destination}. Set PUBLIC_ORIGIN and ADMIN_EMAIL, then use SETUP_TOKEN at /admin/setup.`,
+    `Created ${destination}. Check PUBLIC_ORIGIN, then enter SETUP_TOKEN and your administrator email at /admin/setup.`,
   );
 } catch (error) {
   if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;

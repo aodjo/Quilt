@@ -66,6 +66,6 @@
   //   SESSION_SECRET        signs the session cookie; the Worker refuses to start without it
   //   GOOGLE_CLIENT_ID      Google OAuth client id
   //   GOOGLE_CLIENT_SECRET  Google OAuth client secret
-  //   ADMIN_EMAIL           administrator address
-  //   SETUP_TOKEN           first-time setup at /admin/setup without Google credentials
+  //   ADMIN_EMAIL           optional administrator email override
+  //   SETUP_TOKEN           first-time setup at /admin/setup
 }
