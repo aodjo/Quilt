@@ -1,15 +1,10 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 
 const destination = resolve(process.argv[2] || '.env');
 const template = await readFile(new URL('../.env.example', import.meta.url), 'utf8');
 try {
-  await writeFile(
-    destination,
-    template.replace('SESSION_SECRET=\n', `SESSION_SECRET=${randomBytes(32).toString('hex')}\n`),
-    { flag: 'wx', mode: 0o600 },
-  );
+  await writeFile(destination, template, { flag: 'wx', mode: 0o600 });
   console.log(
     `Created ${destination}. Check PUBLIC_ORIGIN, then open Quilt to set up the first administrator before making it public.`,
   );
