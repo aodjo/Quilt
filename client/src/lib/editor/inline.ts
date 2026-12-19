@@ -14,10 +14,25 @@
  * `Range.toString().length`. The model is therefore only correct while it
  * measures each run exactly as the renderers paint it — see `mentionText`.
  */
-import type { InlineContent as InlineContentType, TextStyle } from './types';
+import type { InlineContent as InlineContentType, TextContent, TextStyle } from './types';
 import { mentionText } from './inline-text';
 
 export { contentToText, mentionText } from './inline-text';
+
+/** Convert only pairs closed by the current insertion. Leave escapes and code fences literal. */
+export function inlineCodeRuns(text: string, insertedFrom = 0): TextContent[] {
+  const runs: TextContent[] = [];
+  let start = 0;
+  for (const match of text.matchAll(/(?<![\\`])`([^`\r\n]+)`(?!`)/g)) {
+    const end = match.index + match[0].length;
+    if (end <= insertedFrom || !match[1].trim()) continue;
+    if (match.index > start) runs.push({ type: 'text', text: text.slice(start, match.index), styles: {} });
+    runs.push({ type: 'text', text: match[1], styles: { code: true } });
+    start = end;
+  }
+  if (start < text.length) runs.push({ type: 'text', text: text.slice(start), styles: {} });
+  return runs;
+}
 
 // ── Splitting ──
 

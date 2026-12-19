@@ -23,7 +23,7 @@ import { useI18n } from '../../i18n';
 import { EditableContent } from './EditableContent';
 import { createBlock } from './utils';
 import { focusBlockNow, isCursorAtStart, getCursorOffset } from './selection';
-import { contentToText, splitContentAt, mergeContent } from './inline';
+import { contentToText, inlineCodeRuns, splitContentAt, mergeContent } from './inline';
 
 import { blockKeys, convertBlock, type Conversion } from './blockCommands';
 
@@ -419,12 +419,13 @@ export const BlockComponent = memo(function BlockComponent({ block, index, numbe
       const [prefix] = splitContentAt(block.content, beforeCursor.length);
       const [, suffix] = splitContentAt(block.content, contentToText(block.content).length - afterCursor.length);
       const blocks = lines.map((line, i) => {
-        const text: InlineContent[] = line ? [{ type: 'text', text: line, styles: {} }] : [];
+        const text = inlineCodeRuns(line);
         if (!i) return { ...block, content: mergeContent(prefix, text) };
         return createBlock('paragraph', { content: i === lines.length - 1 ? mergeContent(text, suffix) : text });
       });
       flushSync(() => dispatch({ type: 'REPLACE_BLOCK_RANGE', ids: [block.id], blocks }));
-      focusBlockNow(blocks[blocks.length - 1].id, lines[lines.length - 1].length);
+      const last = blocks[blocks.length - 1];
+      focusBlockNow(last.id, contentToText(last.content).length - contentToText(suffix).length);
     },
     [block, dispatch],
   );

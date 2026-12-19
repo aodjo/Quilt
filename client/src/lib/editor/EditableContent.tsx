@@ -14,7 +14,7 @@
  */
 import { useRef, useLayoutEffect, useCallback } from 'react';
 import type { InlineContent, TextStyle } from './types';
-import { contentToText, mentionText } from './inline';
+import { contentToText, inlineCodeRuns, mentionText } from './inline';
 import katex from 'katex';
 
 /**
@@ -36,6 +36,44 @@ interface Props {
   placeholder?: string;
   tag?: 'div' | 'pre';
   className?: string;
+}
+
+function applyInlineCode(el: HTMLElement, inserted: string) {
+  const selection = window.getSelection();
+  if (!selection?.isCollapsed || !(selection.focusNode instanceof Text)) return;
+  let node = selection.focusNode;
+  if (!el.contains(node) || node.parentElement?.closest('a, [contenteditable="false"]')) return;
+
+  // Chromium may place the first character after a code run inside its last text node.
+  const codeParent = node.parentElement?.closest('code');
+  if (codeParent) {
+    if (selection.focusOffset !== node.length || node.length <= inserted.length ||
+        node !== codeParent.lastChild) return;
+    node = node.splitText(node.length - inserted.length);
+    codeParent.after(node);
+    selection.collapse(node, node.length);
+  }
+
+  if (!inserted.includes('`')) return;
+  const end = selection.focusOffset;
+  const runs = inlineCodeRuns(node.data.slice(0, end), end - inserted.length);
+  if (!runs.some(run => run.styles.code)) return;
+
+  // Only replace the active text node, leaving surrounding marks and mentions intact.
+  const tail = node.splitText(end);
+  const fragment = document.createDocumentFragment();
+  for (const run of runs) {
+    if (!run.styles.code) {
+      fragment.append(run.text);
+      continue;
+    }
+    const code = document.createElement('code');
+    code.className = 'quilt-inline-code';
+    code.textContent = run.text;
+    fragment.append(code);
+  }
+  node.replaceWith(fragment);
+  selection.collapse(tail, 0);
 }
 
 export function EditableContent({
@@ -76,10 +114,13 @@ export function EditableContent({
    * Handles native input events from contentEditable.
    * Skips sync during IME composition to avoid breaking CJK input.
    */
-  const handleInput = useCallback(() => {
-    if (isComposingRef.current) return;
+  const handleInput = useCallback((event: React.FormEvent<HTMLElement>) => {
+    const input = event.nativeEvent as InputEvent;
+    if (isComposingRef.current || input.isComposing) return;
+    if (tag !== 'pre' && input.inputType === 'insertText' && input.data)
+      applyInlineCode(event.currentTarget, input.data);
     syncFromDOM();
-  }, [syncFromDOM]);
+  }, [syncFromDOM, tag]);
 
   /**
    * Marks the start of IME composition (CJK input).
@@ -92,10 +133,11 @@ export function EditableContent({
   /**
    * Marks the end of IME composition and syncs the final result.
    */
-  const handleCompositionEnd = useCallback(() => {
+  const handleCompositionEnd = useCallback((event: React.CompositionEvent<HTMLElement>) => {
     isComposingRef.current = false;
+    if (tag !== 'pre' && event.data) applyInlineCode(event.currentTarget, event.data);
     syncFromDOM();
-  }, [syncFromDOM]);
+  }, [syncFromDOM, tag]);
 
   /**
    * Handles keyboard shortcuts for inline formatting.
@@ -247,6 +289,8 @@ export function EditableContent({
    */
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLElement>) => {
+      // The capture handler already inserted this paste for a multi-block selection.
+      if (e.defaultPrevented) return;
       e.preventDefault();
       const text = e.clipboardData.getData('text/plain');
       const lines = text.split(/\r\n?|\n/);

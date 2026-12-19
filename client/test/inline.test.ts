@@ -16,6 +16,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   contentToText,
+  inlineCodeRuns,
   splitContentAt,
   mergeContent,
   isSameStyles,
@@ -351,5 +352,32 @@ describe('mergeContent', () => {
     assert.equal(same.length, 1);
     const diff = mergeContent([txt('a', { link: 'https://x' })], [txt('b', { link: 'https://y' })]);
     assert.equal(diff.length, 2);
+  });
+});
+
+describe('inlineCodeRuns', () => {
+  test('converts single backtick pairs without losing surrounding text', () => {
+    assert.deepEqual(inlineCodeRuns('값은 `sda` + `가 나`!'), [
+      { type: 'text', text: '값은 ', styles: {} },
+      { type: 'text', text: 'sda', styles: { code: true } },
+      { type: 'text', text: ' + ', styles: {} },
+      { type: 'text', text: '가 나', styles: { code: true } },
+      { type: 'text', text: '!', styles: {} },
+    ]);
+  });
+
+  test('leaves unmatched delimiters, blank spans, escapes and fences alone', () => {
+    for (const text of ['`sda', '``', '` `', '\\`sda`', '``sda``', '```sda```', '`a\nb`']) {
+      assert.deepEqual(inlineCodeRuns(text), [{ type: 'text', text, styles: {} }]);
+    }
+    assert.deepEqual(inlineCodeRuns(''), []);
+  });
+
+  test('only formats the span closed by the current input', () => {
+    const before = '`untouched` `new';
+    assert.deepEqual(inlineCodeRuns(before + '`', before.length), [
+      { type: 'text', text: '`untouched` ', styles: {} },
+      { type: 'text', text: 'new', styles: { code: true } },
+    ]);
   });
 });

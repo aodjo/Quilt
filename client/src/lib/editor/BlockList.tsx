@@ -18,7 +18,7 @@ import { BlockComponent } from './Block';
 import { createBlock, flattenBlocks } from './utils';
 import { flushSync } from 'react-dom';
 import { focusBlock, focusBlockNow, getCursorOffset, textPoint } from './selection';
-import { contentToText, splitContentAt, mergeContent } from './inline';
+import { contentToText, inlineCodeRuns, splitContentAt, mergeContent } from './inline';
 import type { Block, InlineContent } from './types';
 import { blockKeys, convertBlock, styleShortcut } from './blockCommands';
 import { lastColorStyle } from './colors';
@@ -821,7 +821,9 @@ export function BlockList() {
       const [, suffix] = splitContentAt(selected[selected.length - 1].content, endOffset);
       const lines = text.split(/\r\n?|\n/);
       const blocks = lines.map((line, i) => {
-        const inserted: InlineContent[] = line ? [{ type: 'text', text: line, styles: {} }] : [];
+        const inserted: InlineContent[] = i === 0 && selected[0].type === 'codeBlock' && line
+          ? [{ type: 'text', text: line, styles: {} }]
+          : inlineCodeRuns(line);
         const content = mergeContent(mergeContent(i === 0 ? prefix : [], inserted), i === lines.length - 1 ? suffix : []);
         return i === 0 ? { ...selected[0], content } : createBlock('paragraph', { content });
       });
