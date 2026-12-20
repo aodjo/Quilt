@@ -2,6 +2,10 @@
 
 우리 서버에서 쓰는 팀 워크스페이스, Quilt. 문서를 함께 쓰고 업무를 보드와 캘린더로 관리하세요.
 
+[![Quilt v1.0.0](https://img.shields.io/badge/Quilt-v1.0.0-6554C0?style=flat)](client/package.json)
+[![Docker Compose](https://img.shields.io/badge/Docker-Compose-1967C2?style=flat&logo=docker&logoColor=white)](#docker로-시작하기)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-C45113?style=flat&logo=cloudflare&logoColor=white)](#cloudflare-workers)
+
 | 기능 | Docker 단일 서버 | Cloudflare Workers |
 |---|---|---|
 | 데이터 | SQLite와 로컬 파일 | D1과 Durable Objects, 선택 사항으로 R2 |
