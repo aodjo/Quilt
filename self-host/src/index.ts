@@ -1,3 +1,4 @@
+import { dockerUpdates } from './server-update';
 import { serve } from '@hono/node-server';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -19,6 +20,9 @@ const host = createHost(
   new FileBucket(resolve(data, 'uploads')),
   {
     SESSION_SECRET: sessionSecret,
+    SERVER_UPDATES: process.env.QUILT_SERVER_VERSION && process.send
+      ? dockerUpdates(data, process.env.QUILT_SERVER_VERSION, process.env.QUILT_UPDATE_REPOSITORY ?? '')
+      : undefined,
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
     ADMIN_EMAIL: process.env.ADMIN_EMAIL,
@@ -36,7 +40,10 @@ const server = serve(
     hostname: process.env.HOST || '0.0.0.0',
     port: Number(process.env.PORT || 8788),
   },
-  (info) => console.log(`Quilt listening on ${info.address}:${info.port}`),
+  (info) => {
+    console.log(`Quilt listening on ${info.address}:${info.port}`);
+    if (process.env.QUILT_SERVER_VERSION) process.send?.('ready');
+  },
 );
 host.rooms.attach(server as Server, host.bindings.PUBLIC_ORIGIN!);
 const stopMaintenanceScheduler = startMaintenanceScheduler(host.bindings);

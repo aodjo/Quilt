@@ -6,6 +6,7 @@ services:
     ports:
       - '127.0.0.1:${QUILT_PORT:-8788}:8788'
     environment:
+      QUILT_UPDATE_REPOSITORY: ${QUILT_UPDATE_REPOSITORY-aodjo/Quilt}
       SESSION_SECRET: ${SESSION_SECRET:-}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:${QUILT_PORT:-8788}}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}

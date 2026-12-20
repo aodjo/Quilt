@@ -1,6 +1,6 @@
 import { build } from 'esbuild';
 await build({
-  entryPoints: ['src/index.ts', 'src/recover-trash.ts'],
+  entryPoints: ['src/index.ts', 'src/supervisor.ts', 'src/recover-trash.ts'],
   outdir: 'dist',
   outExtension: { '.js': '.mjs' },
   bundle: true,
