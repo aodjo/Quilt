@@ -1,7 +1,8 @@
 import { LoginFields, loginOptions } from './LoginOptions';
+import { ServerUpdatePanel } from './ServerUpdatePanel';
 import { UpdateNotice } from './UpdateNotice';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Image, KeyRound, LogOut, Mail, Plus, RefreshCw, Search, ShieldCheck, Users, UsersRound } from 'lucide-react';
+import { ArrowLeft, Download, Image, KeyRound, LogOut, Mail, Plus, RefreshCw, Search, ShieldCheck, Users, UsersRound } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type {
   AdminAiProvider,
@@ -77,7 +78,7 @@ function isLogoImage(value: string): boolean {
 
 const sections = [
   ['users', Users], ['teams', UsersRound], ['aiKeys', KeyRound],
-  ['loginBranding', Image], ['sso', ShieldCheck],
+  ['loginBranding', Image], ['sso', ShieldCheck], ['updates', Download],
 ] as const;
 
 export function AdminDashboardPage() {
@@ -325,7 +326,10 @@ export function AdminDashboardPage() {
           <ArrowLeft size={16} /><span>{t('admin.backToSite')}</span>
         </button>
         <div className="admin-dashboard-actions">
-          <UpdateNotice manual />
+          {active !== 'updates' && <>
+            <UpdateNotice />
+            <button onClick={() => navigate('#updates')}>{t('update.check')}</button>
+          </>}
           <button onClick={load} disabled={busy} aria-label={t('admin.refresh')} title={t('admin.refresh')}>
             <RefreshCw size={15} />
           </button>
@@ -357,6 +361,7 @@ export function AdminDashboardPage() {
         {busy && <div className="admin-dashboard-busy" role="status">{t('admin.busy')}</div>}
         {error && <div className="admin-dashboard-error" role="alert">{error}</div>}
 
+        {active === 'updates' && <ServerUpdatePanel />}
         {active === 'users' && (
           <section className="admin-panel">
             <div className="admin-user-tools">

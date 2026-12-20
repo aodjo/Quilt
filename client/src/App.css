@@ -4790,3 +4790,32 @@
 @media (max-width: 820px) and (max-height: 720px) {
   .login-shell:has(.local-login) .login-stage { display: none; }
 }
+
+.admin-update-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-block: 18px;
+  border-block: 1px solid var(--border-color);
+}
+.admin-update-row strong { font-size: 16px; font-weight: 550; }
+.admin-update-row .admin-note { margin: 6px 0 0; }
+.admin-update-row a, .admin-update-check {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-size: 14px;
+}
+.admin-update-row a { margin-top: 10px; color: var(--accent); }
+.admin-update-check {
+  padding: 7px 12px;
+  min-height: 34px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.admin-update-row button:disabled { opacity: 0.55; cursor: wait; }

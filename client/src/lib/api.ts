@@ -437,6 +437,15 @@ export function logout() {
   return request<{ success: boolean }>(`${BASE}/auth/logout`, { method: 'POST' });
 }
 
+export function serverUpdate(version?: string, signal?: AbortSignal) {
+  return request<import('../../../worker/src/lib/server-update').UpdateStatus>(
+    `${BASE}/auth/admin/server-update`, {
+      cache: 'no-store', signal,
+      ...(version && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }) }),
+    },
+  );
+}
+
 export function fetchAdminOverview() {
   return request<AdminOverview>(`${BASE}/auth/admin/overview`);
 }
