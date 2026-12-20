@@ -22,6 +22,20 @@ wrangler=./node_modules/.bin/wrangler
   INSERT INTO published_pages(page_id,slug,published_by,title,content,updated_at)
     VALUES ('test-doc','runtime-check','test-user','Published','[]',1);" > /dev/null
 port=$(node -e 'const s=require("node:net").createServer(); s.listen(0, "127.0.0.1", () => {console.log(s.address().port); s.close()})')
+if [[ ${1:-} == --collaboration ]]; then
+  origin="http://127.0.0.1:$port"
+  touch "$state/empty.env"
+  "$wrangler" dev --local --ip 127.0.0.1 --port "$port" --inspector-port 0 --persist-to "$state" \
+    --env-file "$state/empty.env" --var "SESSION_SECRET:$(openssl rand -hex 32)" \
+    --var PUBLIC_ORIGIN: --var ADMIN_EMAIL: --var GOOGLE_CLIENT_ID: --var GOOGLE_CLIENT_SECRET: \
+    > "$state/worker.log" 2>&1 &
+  pid=$!
+  node ../self-host/test/worker-collaboration.mjs "$origin" || {
+    tail -30 "$state/worker.log"
+    exit 1
+  }
+  exit 0
+fi
 "$wrangler" dev --local --ip 127.0.0.1 --port "$port" --inspector-port 0 --persist-to "$state" \
   --var "SESSION_SECRET:$(openssl rand -hex 32)" --var ADMIN_EMAIL:admin@example.test \
   --var GOOGLE_CLIENT_ID:quilt-test-client --var GOOGLE_CLIENT_SECRET:test-only \

@@ -23,7 +23,7 @@ const capabilities = await get('/api/auth/host-capabilities');
 assert.equal(capabilities.status, 200);
 assert.match(capabilities.headers.get('content-security-policy') ?? '', /default-src 'self'/);
 assert.deepEqual(await capabilities.json(), {
-  selfHosted: docker, collaboration: docker, publishing: true,
+  selfHosted: docker, collaboration: true, publishing: true,
 });
 assert.equal((await get('/api/hosting/pages/test-doc/publication')).status, 401);
 if (!docker) {

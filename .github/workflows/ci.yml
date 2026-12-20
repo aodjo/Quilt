@@ -121,6 +121,7 @@ jobs:
         working-directory: client
       - run: npx playwright install --with-deps chromium
         working-directory: self-host
+      - run: ./scripts/check-worker.sh --collaboration
       - name: Run all Chromium suites
         working-directory: self-host
         run: |
