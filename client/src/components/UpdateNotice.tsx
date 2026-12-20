@@ -80,7 +80,7 @@ export function UpdateNotice({ manual = false }: { manual?: boolean }) {
     setNotice(null);
     if (update) sessionStorage.setItem(reminder, update.id);
   }
-  const { status, phase, install } = server;
+  const { status, phase, install, message, hint } = server;
   const target = status?.target;
   const showRelease = target && target !== later && (install || server.running);
   const showResult = started && (server.offline || phase === 'installed' || phase === 'unreachable');
@@ -99,8 +99,8 @@ export function UpdateNotice({ manual = false }: { manual?: boolean }) {
         <div className="quilt-update-versions">
           v{status.current}{target && <> → v{target}</>}
         </div>
-        <p>{t('serverUpdate.' + phase)}</p>
-        {install && <p>{t(status.host === 'workers' ? 'serverUpdate.workflow' : 'serverUpdate.backupHint')}</p>}
+        <p>{t(message)}</p>
+        {install && <p>{t(hint)}</p>}
         {status.url && <a href={status.url} target="_blank" rel="noopener noreferrer">
           {t(status.url.includes('/actions/runs/') ? 'serverUpdate.run' : 'serverUpdate.notes')}
         </a>}

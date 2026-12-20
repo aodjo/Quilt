@@ -37,7 +37,7 @@ try {
   assert.equal((await guest.request.get(updatePath)).status(), 403);
   const admin = await owner.newPage();
   await admin.goto('/admin#updates');
-  await admin.locator('.admin-update-row').filter({ hasText: 'QUILT_UPDATE_REPOSITORY' }).waitFor();
+  await admin.locator('.admin-update-row').filter({ hasText: 'deploy:connected' }).waitFor();
   assert.equal(await admin.locator('.admin-update-row .admin-primary').count(), 0);
   await admin.close();
   console.log('Workers update panel identifies missing configuration and enforces admin access');

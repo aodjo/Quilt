@@ -4,7 +4,7 @@ import { useServerUpdate } from './useServerUpdate';
 
 export function ServerUpdatePanel() {
   const { t } = useI18n();
-  const { status, checking, check, running, offline, phase, install } = useServerUpdate();
+  const { status, checking, check, running, offline, phase, install, message, hint } = useServerUpdate();
   return (
     <section className="admin-panel">
       <h2>{t('admin.sections.updates')}</h2>
@@ -13,8 +13,8 @@ export function ServerUpdatePanel() {
           <strong>Quilt v{status?.current || __APP_VERSION__}
             {status?.target && <> → v{status.target}</>}
           </strong>
-          <p role="status" className="admin-note">{t('serverUpdate.' + (phase === 'disabled' && status?.host === 'workers' ? 'workersDisabled' : phase))}</p>
-          {install && <p className="admin-note">{t(status?.host === 'workers' ? 'serverUpdate.workflow' : 'serverUpdate.backupHint')}</p>}
+          <p role="status" className="admin-note">{t(message)}</p>
+          {install && <p className="admin-note">{t(hint)}</p>}
           {status?.url && <a href={status.url} target="_blank" rel="noopener noreferrer">
             {t(status.url.includes('/actions/runs/') ? 'serverUpdate.run' : 'serverUpdate.notes')} <ArrowUpRight size={14} />
           </a>}

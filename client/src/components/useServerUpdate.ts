@@ -70,5 +70,10 @@ export function useServerUpdate(background = false) {
 
   const phase = offline ? 'offline' : status?.phase ?? 'checking';
   const install = (phase === 'available' || phase === 'failed') && status?.target;
-  return { status, checking, check, running, offline, phase, install };
+  const message = status?.direct && phase === 'deploying' ? 'serverUpdate.directProgress'
+    : phase === 'disabled' && status?.host === 'workers' ? 'serverUpdate.workersDisabled'
+    : 'serverUpdate.' + phase;
+  const hint = status?.direct ? 'serverUpdate.directHint'
+    : status?.host === 'workers' ? 'serverUpdate.workflow' : 'serverUpdate.backupHint';
+  return { status, checking, check, running, offline, phase, install, message, hint };
 }

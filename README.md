@@ -15,6 +15,7 @@
   - [외부 공개 및 선택 설정](#외부-공개-및-선택-설정)
   - [로그인 방식 변경](#로그인-방식-변경)
 - [Cloudflare Workers](#cloudflare-workers)
+  - [처음 배포할 때 업데이트 연결하기](#처음-배포할-때-업데이트-연결하기)
 - [서버 업데이트](#서버-업데이트)
 - [수동 백업과 복구](#수동-백업과-복구)
 
@@ -104,14 +105,22 @@ npm --prefix client run build
 
 자체 로그인을 운영에서 사용하기 전 [Workers CPU 한도](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)와 실제 배포에서의 로그인 부하를 확인하세요. 비밀번호 해싱은 CPU를 사용하며 무료 플랜의 요청당 10ms 한도 내 동작을 보장하지 않습니다.
 
-배포 대상에 `SESSION_SECRET`을 Worker secret으로 설정합니다. 새 D1을 사용하면 처음 배포할 때 관리자만 접근할 수 있게 제한하고 초기 설정을 완료하세요. 기존 Google 설정도 지원합니다. Google을 사용한다면 해당 배포 주소의 `/api/auth/google/callback`을 등록합니다. 아래 명령은 지정된 원격 리소스를 변경하므로 대상과 백업을 먼저 확인합니다.
+### 처음 배포할 때 업데이트 연결하기
+
+Cloudflare에 로그인하고 **Quilt가 배포될 계정**에 한정한 [API 토큰](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/) 하나를 준비하세요. 계정 권한은 **Workers Scripts → Edit**입니다. 이 권한은 계정의 다른 Worker에도 적용될 수 있으므로 전용 계정을 권장합니다. D1 마이그레이션은 첫 설치 때 Wrangler 로그인 권한으로 실행하고, 이후에는 연결된 D1에서 실행합니다.
+
+아래 명령은 실제 계정의 D1과 Worker를 변경합니다. 새 설치라면 관리자만 접근할 수 있게 제한하고 충분히 긴 임의의 `SESSION_SECRET`을 등록하세요. **이미 운영 중인 설치는 기존 세션 키를 유지하세요.**
 
 ```sh
 cd worker
-npx wrangler secret put SESSION_SECRET
-npm run migrate:remote
-npm run deploy
+npx wrangler login
+npx wrangler secret put SESSION_SECRET  # 새 설치에서만 실행
+npm run deploy:connected
 ```
+
+배포 대상이 맞는지 확인하고 토큰을 한 번 입력합니다. 터미널에서는 입력이 표시되지 않습니다. Quilt가 D1 마이그레이션을 적용하고 Worker를 배포하면서 계정, Worker 이름과 토큰을 Worker secret `QUILT_CLOUDFLARE`에 등록합니다. GitHub 저장소나 GitHub 토큰은 필요 없습니다. Google 로그인 사용 시 배포 주소의 `/api/auth/google/callback`을 등록하세요.
+
+기존 Workers 설치는 이 기능이 포함된 버전으로 소스와 클라이언트 빌드를 갱신하고, 기존 설정 파일과 바인딩을 유지한 채 `npm run deploy:connected`를 한 번 실행하세요. 토큰을 교체할 때도 같은 명령을 사용합니다. 수동 배포만 원한다면 토큰 등록을 생략하고 `npm run migrate:remote`와 `npm run deploy`를 사용하세요.
 
 ## 서버 업데이트
 
@@ -131,9 +140,18 @@ Docker는 설치 파일을 검증하고 서버를 잠시 중지한 뒤 데이터
 </details>
 
 <details>
-<summary>Cloudflare Workers 업데이트 연결</summary>
+<summary>Cloudflare Workers 업데이트 동작</summary>
 
-공식 릴리스를 내 Cloudflare 계정에 배포하려면 처음 한 번 아래 설정이 필요합니다.
+관리자가 업데이트를 누르면 1분 주기 작업이 승인한 정식 버전과 SHA-256 해시를 다시 확인합니다. `quilt-worker.bin`에서 정적 파일을 업로드하고 누락된 D1 마이그레이션을 적용한 뒤 기존 Worker를 교체합니다. 브라우저를 닫아도 계속됩니다. 기본 Cron 설정을 유지하세요.
+
+Cloudflare 배포 한도나 토큰 만료로 실패하면 관리자 화면에서 재시도할 수 있습니다. 이미 적용한 D1 마이그레이션은 자동으로 되돌리지 않으므로 백업과 복구 지점을 확인하세요. 무료 플랜에서는 CPU 한도로 업데이트가 중단될 수 있습니다.
+
+</details>
+
+<details>
+<summary>선택 사항 · 기존 GitHub Actions 배포 유지하기</summary>
+
+기존 GitHub Actions 연결을 사용하는 경우 아래 방법도 지원합니다. `QUILT_CLOUDFLARE`가 설정되어 있으면 직접 배포가 우선합니다.
 
 1. 운영자 소유의 GitHub 저장소 `main`에 v1.0.1 이상의 Quilt 코드와 워크플로를 준비하세요. Actions를 활성화하고 `worker/wrangler.jsonc`에 기존 Worker 이름, D1, R2 등 실제 바인딩을 유지하세요. 이 설정은 업데이트 시에도 사용됩니다.
 2. 해당 저장소의 GitHub Actions `production` 환경에 `CLOUDFLARE_API_TOKEN`을 등록하세요. 기존 Workers 설치는 이 버전을 처음 한 번 직접 배포하세요.
@@ -158,7 +176,7 @@ npx wrangler secret put QUILT_UPDATE_SOURCE
 
 공식 저장소의 `main`에 병합하면 **Publish Quilt release**가 실행됩니다. `client/package.json`이 최신 정식 태그보다 높으면 지정한 버전을 사용하고, 그대로면 패치 번호를 자동으로 올립니다. 자동 증가에는 GitHub Actions의 `main` 쓰기 권한이 필요합니다.
 
-CI가 통과하면 검증한 커밋에 버전 태그를 붙이고 업그레이드와 복구 테스트에 사용한 `quilt-node24.json.gz`를 GitHub 정식 릴리스에 첨부합니다. 발행 자체는 설치 서버를 변경하지 않습니다. 실패 후에는 최신 `main`에서 같은 워크플로를 다시 실행할 수 있습니다. 자체 배포판도 발행하려면 저장소 Actions 변수 `QUILT_PUBLISH_RELEASES`를 `true`로 설정하세요.
+CI가 통과하면 검증한 커밋에 버전 태그를 붙이고 검증한 Docker용 `quilt-node24.json.gz`와 Workers용 `quilt-worker.bin`을 GitHub 정식 릴리스에 첨부합니다. 발행 자체는 설치 서버를 변경하지 않습니다. 실패 후에는 최신 `main`에서 같은 워크플로를 다시 실행할 수 있습니다. 자체 배포판도 발행하려면 저장소 Actions 변수 `QUILT_PUBLISH_RELEASES`를 `true`로 설정하세요.
 
 </details>
 
