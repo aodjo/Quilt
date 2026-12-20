@@ -168,6 +168,14 @@ export class CollaborationClient {
       JSON.stringify({ type: 'update', update: btoa(binary), sequence: ++this.sequence }),
     );
   }
+  private resumeOnline = () => {
+    if (this.destroyed) return;
+    if (!navigator.onLine) {
+      window.addEventListener('online', this.resumeOnline, { once: true });
+      return;
+    }
+    this.connect();
+  };
   private connect() {
     if (this.destroyed) return;
     this.readyForUpdates = false;
@@ -222,7 +230,12 @@ export class CollaborationClient {
       clearInterval(this.heartbeat);
       this.update({ connected: false, users: [] });
       if (this.destroyed) return;
-      if (event.code === 1008 || (!handshake && ++this.attempts >= 5)) {
+      if (event.code !== 1008 && !navigator.onLine) {
+        // Offline time is not a rejected handshake. Retry when connectivity returns.
+        this.resumeOnline();
+        return;
+      }
+      if (event.code === 1008 || (!handshake && this.attempts >= 5)) {
         if (event.code === 1008) {
           window.dispatchEvent(new Event('quilt:workspace-revoked'));
           window.dispatchEvent(new Event('quilt:page-permissions'));
@@ -232,7 +245,7 @@ export class CollaborationClient {
         });
         return;
       }
-      this.retry = setTimeout(() => this.connect(), Math.min(10000, 500 * 2 ** this.attempts++));
+      this.retry = setTimeout(this.resumeOnline, Math.min(10000, 500 * 2 ** this.attempts++));
     };
     socket.onerror = () => this.update({ connected: false });
   }
@@ -245,6 +258,7 @@ export class CollaborationClient {
     this.destroyed = true;
     clearTimeout(this.retry);
     clearInterval(this.heartbeat);
+    window.removeEventListener('online', this.resumeOnline);
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.socket?.close();
     this.undoManager.destroy();

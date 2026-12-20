@@ -99,13 +99,13 @@ try {
   assert.equal(await field(a).innerText(), await field(b).innerText());
   console.log('Concurrent edits converged');
 
-  const rejoined = a.waitForEvent('websocket', socket => socket.url().includes('/api/collaboration/'));
   await owner.setOffline(true);
   await a.evaluate(() => window.disconnectRoom());
   await b.locator('.document-presence[data-count="1"]').waitFor({ state: 'attached' });
   await append(a, ' 오프라인');
   await append(b, ' 온라인');
   await saved(b);
+  const rejoined = a.waitForEvent('websocket', socket => socket.url().includes('/api/collaboration/'));
   await owner.setOffline(false);
   await rejoined;
   await b.locator('.document-presence[data-count="2"]').waitFor({ state: 'attached' });
