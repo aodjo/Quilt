@@ -1,15 +1,15 @@
 # Quilt
 
-한국어와 영어를 지원하는 문서·데이터베이스 워크스페이스입니다. Docker와 Cloudflare Workers를 모두 배포 대상으로 관리합니다.
+우리 서버에서 쓰는 팀 워크스페이스, Quilt. 문서를 함께 쓰고 업무를 보드와 캘린더로 관리하세요.
 
 | 기능 | Docker 단일 서버 | Cloudflare Workers |
 |---|---|---|
 | 데이터 | SQLite와 로컬 파일 | D1과 R2 |
 | 자체 로그인 또는 Google 로그인 | 지원 | 지원 |
 | 문서·데이터베이스 게시 및 공개 해제 | 지원 | 지원 |
-| 문서 실시간 공동 편집 | WebSocket과 Yjs | 미지원. 일반 저장 사용 |
+| 문서 실시간 공동 편집 | WebSocket과 Yjs | Durable Objects, WebSocket과 Yjs |
 
-실시간 공동 편집이 필요하면 Docker를 선택하세요. 두 환경의 데이터는 자동으로 동기화되지 않습니다.
+두 환경 모두 한국어와 영어를 지원합니다. 기기에서 암호화한 문서는 실시간 공동 편집 대상에서 제외됩니다. Docker와 Workers에 각각 설치한 Quilt의 데이터는 자동으로 동기화되지 않습니다.
 
 ## Docker로 시작하기
 
@@ -63,7 +63,7 @@ DOMAIN=notes.example.com
 
 ## Cloudflare Workers
 
-저장소의 `worker/wrangler.jsonc`에는 기존 운영 대상이 지정되어 있습니다. 별도 배포에서는 먼저 자신의 계정, Worker 이름, 도메인, D1 데이터베이스 ID 및 R2 버킷으로 변경하세요. 바인딩 이름은 `DB`, `BUCKET`, `ASSETS`를 유지하고 D1 이름을 바꾸면 `worker/package.json`과 `scripts/check-worker.sh`의 대상도 맞춥니다.
+저장소의 `worker/wrangler.jsonc`에는 기존 운영 대상이 지정되어 있습니다. 별도 배포에서는 먼저 자신의 계정, Worker 이름, 도메인, D1 데이터베이스 ID 및 R2 버킷으로 변경하세요. 바인딩 이름은 `DB`, `BUCKET`, `ASSETS`, `DOCUMENT_ROOMS`를 유지하고 D1 이름을 바꾸면 `worker/package.json`과 `scripts/check-worker.sh`의 대상도 맞춥니다.
 
 ```sh
 npm --prefix self-host ci
@@ -73,7 +73,16 @@ npm --prefix client run build
 ./scripts/check-worker.sh
 ```
 
-이 검사는 임시 로컬 D1을 사용합니다. 자체 로그인을 운영에서 사용하기 전 [Workers CPU 한도](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)와 실제 배포에서의 로그인 부하를 확인하세요. 비밀번호 해싱은 CPU를 사용하며 무료 플랜의 요청당 10ms 한도 내 동작을 보장하지 않습니다.
+이 검사는 임시 로컬 D1을 사용합니다. 두 사용자와 공유 링크 방문자의 실시간 편집을 검증하려면 아래 명령도 실행하세요.
+
+```sh
+(cd self-host && npx playwright install chromium)
+./scripts/check-worker.sh --collaboration
+```
+
+문서마다 `DocumentRoom`이 연결을 관리합니다. 문서 본문과 Yjs 동기화 상태를 D1에 함께 저장하므로 기존 설치를 업데이트할 때는 D1 마이그레이션 `0069_live_documents.sql`을 먼저 적용하세요. `worker/wrangler.jsonc`의 [Durable Objects 마이그레이션](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)은 Worker 배포 시 적용됩니다.
+
+자체 로그인을 운영에서 사용하기 전 [Workers CPU 한도](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)와 실제 배포에서의 로그인 부하를 확인하세요. 비밀번호 해싱은 CPU를 사용하며 무료 플랜의 요청당 10ms 한도 내 동작을 보장하지 않습니다.
 
 배포 대상에 `SESSION_SECRET`을 Worker secret으로 설정합니다. 새 D1을 사용하면 처음 배포할 때 관리자만 접근할 수 있게 제한하고 초기 설정을 완료하세요. 기존 Google 설정도 지원합니다. Google을 사용한다면 해당 배포 주소의 `/api/auth/google/callback`을 등록합니다. 아래 명령은 지정된 원격 리소스를 변경하므로 대상과 백업을 먼저 확인합니다.
 
