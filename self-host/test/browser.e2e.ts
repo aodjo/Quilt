@@ -561,7 +561,8 @@ try {
   await searchOptions.filter({ hasText: '스타일검색어 Alpha' }).waitFor();
   await searchInput.press('Enter');
   await a.waitForURL(`${origin}/search-alpha`);
-  await a.locator('.quilt-editable').first().waitFor();
+  // The previous editor can remain visible while the new route loads.
+  await a.locator('.quilt-editable').filter({ hasText: '스타일검색어 본문' }).waitFor();
   await a.goto(`${origin}/doc`);
   await ea.waitFor();
   await ea.click();
