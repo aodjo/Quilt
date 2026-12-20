@@ -2,7 +2,7 @@
 
 우리 서버에서 쓰는 팀 워크스페이스, Quilt. 문서를 함께 쓰고 업무를 보드와 캘린더로 관리하세요.
 
-[![Quilt v1.0.0](https://img.shields.io/badge/Quilt-v1.0.0-6554C0?style=flat)](client/package.json)
+[![Quilt 최신 릴리스](https://img.shields.io/github/v/release/aodjo/Quilt?label=Quilt&color=6554C0)](https://github.com/aodjo/Quilt/releases/latest)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-1967C2?style=flat&logo=docker&logoColor=white)](#docker로-시작하기)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-C45113?style=flat&logo=cloudflare&logoColor=white)](#cloudflare-workers)
 [![GitHub Stars](https://img.shields.io/github/stars/aodjo/Quilt?style=flat&logo=github&label=Stars&color=E3B341)](https://github.com/aodjo/Quilt)
@@ -113,13 +113,13 @@ npm run migrate:remote
 npm run deploy
 ```
 
-이 저장소의 GitHub Actions는 `main`에 병합하면 자동 배포합니다. production 환경에 `CLOUDFLARE_API_TOKEN`이 필요합니다. CI에서 양쪽 런타임과 브라우저를 검사한 뒤 D1 마이그레이션, Worker 배포, 버전 태그 생성을 순서대로 진행합니다. Docker 서버 업데이트는 별도로 실행합니다.
-
 ## 서버 업데이트
 
-**관리자 → 서버 업데이트**에서 현재 버전과 릴리스 노트를 확인하세요. 새 정식 버전이 있으면 **서버 업데이트**를 한 번 누릅니다. 작업이 끝나면 **새로고침**을 눌러 새 화면을 불러옵니다.
+관리자로 접속하면 Quilt가 새 정식 릴리스를 확인합니다. 화면을 열어 둔 동안 5분마다 다시 확인합니다. 알림에서 버전과 릴리스 노트를 확인한 다음 **서버 업데이트**를 한 번 누르세요. 작업이 끝나면 **새로고침**을 누릅니다. **나중에**를 누르면 해당 탭에서는 같은 버전의 알림을 숨깁니다. **관리자 → 서버 업데이트**에서도 언제든 확인할 수 있습니다.
 
-Docker는 설치 파일을 검증하고 서버를 잠시 중지한 뒤 데이터를 백업합니다. 새 서버가 시작되지 않으면 이전 버전과 데이터베이스로 돌아갑니다. 기존 설치는 이 기능이 포함된 소스를 받은 뒤 처음 한 번만 `docker compose up -d --build`를 실행하세요.
+Docker는 설치 파일을 검증하고 서버를 잠시 중지한 뒤 데이터를 백업합니다. 새 서버가 시작되지 않으면 이전 버전과 데이터베이스로 돌아갑니다.
+
+**v1.0.0에서 처음 업데이트할 때**는 관리자 페이지의 **서버 업데이트**를 이용하세요. 자동 알림은 v1.0.1부터 포함됩니다. 업데이트 메뉴가 없는 이전 Docker 설치는 새 소스를 받은 뒤 처음 한 번만 `docker compose up -d --build`를 실행하세요.
 
 <details>
 <summary>Docker 업데이트 저장소와 백업 위치</summary>
@@ -133,23 +133,32 @@ Docker는 설치 파일을 검증하고 서버를 잠시 중지한 뒤 데이터
 <details>
 <summary>Cloudflare Workers 업데이트 연결</summary>
 
-운영에 사용하는 GitHub 저장소에 `deploy.yml`과 검증된 버전 태그가 있어야 합니다. 태그의 `worker/wrangler.jsonc`가 내 배포 대상을 가리키는지 확인하세요. GitHub Actions의 production 환경에는 기존 배포용 `CLOUDFLARE_API_TOKEN`이 필요합니다.
+공식 릴리스를 내 Cloudflare 계정에 배포하려면 처음 한 번 아래 설정이 필요합니다.
 
-`worker`에서 아래 명령으로 Worker에 저장소 이름과 해당 저장소의 [워크플로 실행 권한](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)이 있는 토큰을 각각 등록합니다.
+1. 운영자 소유의 GitHub 저장소 `main`에 v1.0.1 이상의 Quilt 코드와 워크플로를 준비하세요. Actions를 활성화하고 `worker/wrangler.jsonc`에 기존 Worker 이름, D1, R2 등 실제 바인딩을 유지하세요. 이 설정은 업데이트 시에도 사용됩니다.
+2. 해당 저장소의 GitHub Actions `production` 환경에 `CLOUDFLARE_API_TOKEN`을 등록하세요. 기존 Workers 설치는 이 버전을 처음 한 번 직접 배포하세요.
+3. `worker` 디렉터리에서 다음 값을 Worker secret으로 등록하세요.
 
 ```sh
 npx wrangler secret put QUILT_UPDATE_REPOSITORY
 npx wrangler secret put QUILT_UPDATE_TOKEN
+npx wrangler secret put QUILT_UPDATE_SOURCE
 ```
 
-첫 번째 값은 `소유자/저장소`입니다. 두 번째 값은 해당 저장소에만 접근할 수 있고 Actions 읽기·쓰기와 Contents 읽기가 허용된 GitHub 토큰입니다. 버튼을 누르면 정식 릴리스 태그에서 CI, D1 마이그레이션, Worker 배포가 실행됩니다. 이 경로에서는 D1을 자동으로 되돌리지 않습니다.
+- `QUILT_UPDATE_REPOSITORY`는 **운영자 소유 배포 저장소**의 `소유자/저장소`입니다.
+- `QUILT_UPDATE_TOKEN`은 위 배포 저장소에만 Actions 읽기·쓰기와 Contents 읽기가 허용된 [GitHub 토큰](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)입니다.
+- `QUILT_UPDATE_SOURCE`에 `aodjo/Quilt`를 입력하면 공식 릴리스를 확인합니다. 생략하면 기존처럼 운영자 저장소에서 정식 릴리스를 찾아 해당 태그의 `deploy.yml`을 실행합니다.
+
+공식 릴리스를 선택하면 서버 업데이트 버튼이 운영자 저장소의 `main`에서 `deploy.yml`을 실행합니다. 선택한 공식 태그의 커밋으로 CI를 실행한 뒤 운영자의 설정으로 D1 마이그레이션과 Worker 배포를 진행합니다. D1은 자동 복구되지 않으므로 배포 전에 백업을 확인하세요.
 
 </details>
 
 <details>
 <summary>릴리스 발행자용 안내</summary>
 
-`client/package.json`과 일치하는 버전 태그를 만든 뒤 해당 태그에서 GitHub Actions의 **Publish Quilt release**를 실행합니다. 예를 들어 `gh workflow run release.yml --ref v1.0.1`을 실행하면 CI를 통과한 `quilt-node24.json.gz`가 정식 릴리스에 첨부됩니다. 같은 버전의 재빌드나 사전 릴리스는 업데이트 대상으로 표시되지 않습니다.
+공식 저장소의 `main`에 병합하면 **Publish Quilt release**가 실행됩니다. `client/package.json`이 최신 정식 태그보다 높으면 지정한 버전을 사용하고, 그대로면 패치 번호를 자동으로 올립니다. 자동 증가에는 GitHub Actions의 `main` 쓰기 권한이 필요합니다.
+
+CI가 통과하면 검증한 커밋에 버전 태그를 붙이고 업그레이드와 복구 테스트에 사용한 `quilt-node24.json.gz`를 GitHub 정식 릴리스에 첨부합니다. 발행 자체는 설치 서버를 변경하지 않습니다. 실패 후에는 최신 `main`에서 같은 워크플로를 다시 실행할 수 있습니다. 자체 배포판도 발행하려면 저장소 Actions 변수 `QUILT_PUBLISH_RELEASES`를 `true`로 설정하세요.
 
 </details>
 

@@ -1,26 +1,99 @@
 name: Publish Quilt release
-# Dispatch against the version tag, not a branch. Only publish the package
-# that passed the upgrade, rollback and restart checks in the same run.
-on: workflow_dispatch
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: quilt-release
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' && (github.repository == 'aodjo/Quilt' || vars.QUILT_PUBLISH_RELEASES == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.prepare.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: prepare
+        run: |
+          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
+            echo "A newer main push superseded this revision."
+            exit 0
+          fi
+          node --test .github/scripts/release-version.test.mjs
+          version=$(node .github/scripts/release-version.mjs)
+          if [ "$version" != "$(node -p "require('./client/package.json').version")" ]; then
+            (cd client && npm version "$version" --no-git-tag-version --ignore-scripts)
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add client/package.json client/package-lock.json
+            git commit -m "Release Quilt v$version"
+            # GITHUB_TOKEN does not trigger another push workflow. Never force.
+            git push origin HEAD:refs/heads/main
+          fi
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   verify:
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: prepare
+    if: needs.prepare.outputs.revision != ''
     uses: ./.github/workflows/ci.yml
+    with:
+      revision: ${{ needs.prepare.outputs.revision }}
+      package_update: true
+
   publish:
-    needs: verify
+    needs: [prepare, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: quilt-node24
-      - name: Publish the tested version
+      - name: Publish the exact bundle tested by CI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$GITHUB_REF_NAME" = "v$(node -p "require('./client/package.json').version")"
-          gh release create "$GITHUB_REF_NAME" quilt-node24.json.gz --verify-tag --generate-notes
+          if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
+            echo "A newer main push superseded this revision."
+            exit 0
+          fi
+          tag="v$(node -p "require('./client/package.json').version")"
+          asset=quilt-node24.json.gz
+          test "$tag" = "v$(gzip -dc "$asset" | jq -er .version)"
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$(git rev-parse HEAD)"
+            if gh release view "$tag" --json isDraft,isPrerelease,assets | jq -e '
+              .isDraft == false and .isPrerelease == false and any(.assets[]; .name == "quilt-node24.json.gz")'; then
+              echo "$tag is already published."
+              exit 0
+            fi
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$tag" -m "Release $tag"
+            git push origin "refs/tags/$tag"
+          fi
+          notes=()
+          previous=$(git describe --tags --match 'v[0-9]*' --abbrev=0 HEAD^ 2>/dev/null || true)
+          if [ -z "$previous" ] || ! git diff --quiet "$previous" HEAD -- client/release-notes.json; then
+            jq -r '.ko[] | "- " + .' client/release-notes.json > "$RUNNER_TEMP/notes.md"
+            notes=(--notes-file "$RUNNER_TEMP/notes.md")
+          fi
+          gh release create "$tag" "$asset" --verify-tag --latest --title "Quilt $tag" --generate-notes "${notes[@]}"
