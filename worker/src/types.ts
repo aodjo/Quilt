@@ -27,6 +27,7 @@ export interface UploadBucket {
 
 export interface Bindings {
   QUILT_UPDATE_TOKEN?: string;
+  QUILT_UPDATE_SOURCE?: string;
   QUILT_UPDATE_REPOSITORY?: string;
   SERVER_UPDATES?: import('./lib/server-update').ServerUpdates;
   /** D1 database holding every table in worker/migrations. */

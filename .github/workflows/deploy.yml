@@ -1,87 +1,102 @@
-name: Deploy
+name: Deploy Quilt to Cloudflare
 
-# main is the release line: anything that lands here goes live.
-#
-# Under git-flow, main only ever receives a merge from a release/* or hotfix/*
-# branch. Nothing is pushed to it directly and nothing is merged from a feature
-# branch — open the pull request from the release branch, let CI pass, merge.
-# The pull_request trigger in ci.yml is what makes that check meaningful.
+# Runs in the operator's repository. Publishing Quilt never deploys a tenant.
 on:
-  push:
-    branches: [main]
-  # Manual re-run, for redeploying an unchanged commit after a config or secret
-  # change on the Cloudflare side.
   workflow_dispatch:
+    inputs:
+      quilt_release:
+        description: Official Quilt release tag (leave empty to deploy the selected local ref)
+        type: string
+        required: false
 
-# Tagging the released commit needs write access to the repository. Everything
-# else here only reads.
 permissions:
-  contents: write
+  contents: read
 
-# Never let two deploys race. A cancelled deploy is recoverable; two wrangler
-# uploads interleaving is not.
 concurrency:
   group: deploy-production
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      source: ${{ steps.pin.outputs.source }}
+      revision: ${{ steps.pin.outputs.revision }}
+    steps:
+      - name: Verify official release and pin its commit
+        id: pin
+        env:
+          TAG: ${{ inputs.quilt_release }}
+        run: |
+          if [ -z "$TAG" ]; then
+            echo "source=$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+            echo "revision=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          curl -fsS "https://api.github.com/repos/aodjo/Quilt/releases/tags/$TAG" |
+            jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == false'
+          revision=$(git ls-remote --exit-code https://github.com/aodjo/Quilt.git "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          echo "source=aodjo/Quilt" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
   verify:
+    needs: resolve
     uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
+    with:
+      source: ${{ needs.resolve.outputs.source }}
+      revision: ${{ needs.resolve.outputs.revision }}
 
   deploy:
-    needs: verify
+    needs: [resolve, verify]
     name: Deploy verified build to Cloudflare
     runs-on: ubuntu-latest
     environment: production
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-
+          repository: ${{ needs.resolve.outputs.source }}
+          ref: ${{ needs.resolve.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: inputs.quilt_release != ''
+        with:
+          path: operator
+          ref: ${{ github.sha }}
+          sparse-checkout: worker/wrangler.jsonc
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-
       - uses: actions/download-artifact@v4
         with:
           name: client-dist
           path: client/dist
-
+      - name: Keep the operator's Worker and D1 bindings
+        env:
+          TAG: ${{ inputs.quilt_release }}
+        run: |
+          if [ -n "$TAG" ]; then
+            test "$TAG" = "v$(node -p "require('./client/package.json').version")"
+            cp operator/worker/wrangler.jsonc worker/wrangler.jsonc
+          fi
+          if grep -q '00000000-0000-0000-0000-000000000000' worker/wrangler.jsonc; then
+            echo "::error::Configure the deployment repository's D1 binding first."
+            exit 1
+          fi
       - name: Install pinned Wrangler
         run: npm ci
         working-directory: worker
-
-      # Use the same local CLI version as the startup check.
       - name: Apply D1 migrations
         working-directory: worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: npm run migrate:remote
-
       - name: Deploy worker
         working-directory: worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: npm run deploy
-
-      # Tagged AFTER the deploy succeeds, so a tag means "this shipped" rather
-      # than "someone intended to ship this". A failed deploy leaves no tag and
-      # the same version can be tried again.
-      #
-      # The version comes from client/package.json, which a release branch bumps
-      # as its first commit. Re-running the workflow on an unchanged commit finds
-      # the tag already present and does nothing.
-      - name: Tag the release
-        run: |
-          version="v$(node -p "require('./client/package.json').version")"
-          if git rev-parse "$version" >/dev/null 2>&1; then
-            echo "$version already tagged; nothing to do."
-            exit 0
-          fi
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$version" -m "Release $version"
-          git push origin "$version"
-          echo "Tagged $version"

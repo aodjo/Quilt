@@ -11,7 +11,10 @@ interface Run { target: string; id?: number; failed?: boolean }
  * workflow at a published tag; never accept a repository or ref from a POST. */
 export function workerUpdates(env: Bindings): ServerUpdates {
   const { DB: db, QUILT_UPDATE_TOKEN: token, QUILT_UPDATE_REPOSITORY: repo } = env;
-  async function status(requested?: string): Promise<UpdateStatus> {
+  // Existing installations publish their own tags. Official releases are
+  // opt-in and use the operator's workflow and configuration on main.
+  const official = env.QUILT_UPDATE_SOURCE === 'aodjo/Quilt';
+  async function status(requested?: string, background = false): Promise<UpdateStatus> {
     if (!repo || !token) return { ...base, phase: 'disabled' };
     const now = Date.now();
     try {
@@ -30,7 +33,7 @@ export function workerUpdates(env: Bindings): ServerUpdates {
           if (!requested) return { ...job, url, phase: 'failed' };
         } else if (!requested && newer(target, current)) return { ...base, phase: 'failed', target };
       }
-      const release = await latestRelease(repo, token);
+      const release = official ? await latestRelease('aodjo/Quilt', undefined, background) : await latestRelease(repo, token);
       if (!release) return { ...base, phase: 'unpublished' };
       const target = release.version;
       if (!newer(target, current)) return { ...base, phase: 'current' };
@@ -46,17 +49,22 @@ export function workerUpdates(env: Bindings): ServerUpdates {
         await db.prepare('UPDATE app_config SET value_json=? WHERE config_key=? AND updated_at=?')
           .bind(JSON.stringify(run), key, now).run();
       };
-      const response = await github(repo, 'actions/workflows/deploy.yml/dispatches', token, { ref: 'v' + target });
+      const dispatch = official
+        ? { ref: 'main', inputs: { quilt_release: 'v' + target } }
+        : { ref: 'v' + target };
+      const response = await github(repo, 'actions/workflows/deploy.yml/dispatches', token, dispatch);
       if (!response.ok) {
         await record({ target, failed: true });
         return { ...base, target, phase: 'failed' };
       }
-      const result = await response.json() as { workflow_run_id: number };
-      if (Number.isSafeInteger(result.workflow_run_id)) await record({ target, id: result.workflow_run_id });
+      if (response.status !== 204) {
+        const result = await response.json() as { workflow_run_id: number };
+        if (Number.isSafeInteger(result.workflow_run_id)) await record({ target, id: result.workflow_run_id });
+      }
       return { ...base, target, phase: 'deploying' };
     } catch {
       return { ...base, phase: 'unreachable' };
     }
   }
-  return { check: () => status(), start: status };
+  return { check: background => status(undefined, background), start: version => status(version) };
 }

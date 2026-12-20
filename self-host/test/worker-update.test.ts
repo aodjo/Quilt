@@ -48,3 +48,31 @@ test('Worker deployment pins the published tag and shares one run across admin r
   assert.equal((await updates.start(target)).phase, 'deploying');
   assert.equal(starts, 2);
 });
+
+test('official Worker updates use the public release and the operator deployment workflow', async t => {
+  const db = new SqliteDatabase(':memory:', resolve('../worker/migrations'));
+  t.after(() => db.close());
+  const updates = workerUpdates({
+    DB: db.binding(), QUILT_UPDATE_REPOSITORY: 'operator/private', QUILT_UPDATE_SOURCE: 'aodjo/Quilt',
+    QUILT_UPDATE_TOKEN: 'test-only',
+  } as Bindings);
+  let starts = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    const headers = new Headers(options.headers);
+    if (url === 'https://api.github.com/repos/aodjo/Quilt/releases/latest') {
+      assert.equal(headers.has('authorization'), false);
+      return Response.json({ tag_name: 'v900.0.0', assets: [] });
+    }
+    assert.equal(url, 'https://api.github.com/repos/operator/private/actions/workflows/deploy.yml/dispatches');
+    assert.equal(headers.get('authorization'), 'Bearer test-only');
+    assert.deepEqual(JSON.parse(String(options.body)), { ref: 'main', inputs: { quilt_release: 'v900.0.0' } });
+    starts++;
+    return new Response(null, { status: 204 });
+  });
+  assert.equal((await updates.check()).url, 'https://github.com/aodjo/Quilt/releases/tag/v900.0.0');
+  assert.equal((await updates.start('890.0.0')).phase, 'available');
+  assert.equal(starts, 0);
+  assert.equal((await updates.start('900.0.0')).phase, 'deploying');
+  assert.equal((await updates.check()).phase, 'deploying');
+  assert.equal(starts, 1);
+});
