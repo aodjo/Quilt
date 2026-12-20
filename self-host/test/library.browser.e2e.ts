@@ -128,6 +128,8 @@ try {
     assert.equal(await view(kind, tab).getAttribute('href'), `/library/${kind}`);
     await view(kind, tab).click();
     await tab.waitForURL((url) => url.pathname === `/library/${kind}`);
+    // A row can exist in both views while React is committing the route.
+    await tab.locator(`a[data-library-view="${kind}"][aria-current="page"]`).waitFor();
   };
 
   stage = 'sidebar link, Teamspaces, Private and Shared with live content ACL';

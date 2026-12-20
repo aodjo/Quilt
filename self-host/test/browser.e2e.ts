@@ -1136,6 +1136,11 @@ try {
     await restorePeer.keyboard.insertText(text);
     await restorePeer.locator('.document-presence[data-state="saved"][data-count="2"]').waitFor();
     await restoreAuthor.locator('.document-page').getByText(expected, { exact: true }).waitFor();
+    // A peer can render the Yjs update before the history revision is committed.
+    await restoreAuthor.waitForFunction(async ({ path, workspaceId, text }) => {
+      const response = await fetch(path, { headers: { 'X-Workspace-Id': workspaceId } });
+      return response.ok && (await response.json() as { content: string }).content.includes(text);
+    }, { path: restoreDocApi, workspaceId: sharedWorkspace.id, text: expected }, { polling: 100 });
   };
   await appendPeerText(peerEdit, firstPeerRevision);
 
@@ -1168,20 +1173,22 @@ try {
     entry.request().method() === 'POST' && entry.url() === restoreRequestPath);
   await restoreButton.click();
   await confirmRestore.waitFor();
-  const refreshedHistory = restoreAuthor.waitForResponse(async (entry) =>
+  const waitForRefreshedHistory = () => restoreAuthor.waitForResponse(async (entry) =>
     entry.ok() && entry.request().method() === 'GET' && entry.url() === `${origin}${restoreHistoryApi}` &&
     (await entry.json() as RestoreHistory).contentUpdatedAt > beforeUiRestore.contentUpdatedAt);
   const competingEdit = ' 복원 확인 중에도 이어서 저장했습니다.';
   const retainedText = firstPeerRevision + competingEdit;
   await appendPeerText(competingEdit, retainedText);
   await restoreAuthor.bringToFront();
-  const [staleRestore] = await Promise.all([waitForRestoreRequest(), confirmRestore.click()]);
+  const [staleRestore, refreshedHistory] = await Promise.all([
+    waitForRestoreRequest(), waitForRefreshedHistory(), confirmRestore.click(),
+  ]);
   assert.equal(staleRestore.status(), 409);
   assert.deepEqual(staleRestore.request().postDataJSON(), { contentUpdatedAt: beforeUiRestore.contentUpdatedAt });
   await confirmRestore.waitFor({ state: 'hidden' });
   await restoreDialog.getByRole('alert').filter({ hasText: '버전을 검토하는 동안 페이지가 변경되었습니다.' }).waitFor();
   await restorePeer.locator('.document-page').getByText(retainedText, { exact: true }).waitFor();
-  const beforeFreshRestore = await (await refreshedHistory).json() as RestoreHistory;
+  const beforeFreshRestore = await refreshedHistory.json() as RestoreHistory;
   await restoreDialog.getByRole('navigation', { name: '저장된 버전' }).getByRole('button').first().click();
   await restorePreview.getByText(retainedText, { exact: true }).waitFor();
   await savedVersion(legacyVersion.date).click();
