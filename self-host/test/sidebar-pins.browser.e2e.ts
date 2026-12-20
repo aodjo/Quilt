@@ -353,7 +353,7 @@ try {
   await screenshot(page, 'mobile');
   await pin(savedView).locator('[data-sidebar-pin-link]').click();
   await page.waitForURL(`${origin}${viewPath(source, savedView)}`);
-  assert.equal(await page.locator('[data-workspace-navigation-open]').count(), 0);
+  await page.locator('[data-workspace-navigation-open]').waitFor({ state: 'detached' });
   assert.deepEqual(runtimeErrors, []);
   console.log('Verified live saved-view pins, per-tab limits, linked views, personal ACL and workspace scope, row navigation, and compact drawer.');
 } catch (error) {

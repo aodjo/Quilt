@@ -996,6 +996,7 @@ try {
   await peekHeading('타임라인 날짜가 있는 행').waitFor();
   await page.keyboard.press(`${peekShortcut}J`);
   await page.waitForURL((url) => url.searchParams.get('row') === plottedNextId);
+  await peekHeading(plottedNextId === timelineTrackRow.rowId ? timelineTrackDoc.title : timelineBarDoc.title).waitFor();
   await page.keyboard.press(`${peekShortcut}K`);
   await peekHeading('타임라인 날짜가 있는 행').waitFor();
   await peekClose.click();
