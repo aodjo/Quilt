@@ -1,5 +1,6 @@
 // Keep the Cloudflare-only runtime out of the Node HTTP adapter.
 import app from './index';
+import { workerUpdates } from './lib/worker-update';
 import { attachmentBucket } from './attachment';
 import type { Bindings } from './types';
 export { DocumentRoom } from './document-room';
@@ -10,7 +11,8 @@ type Runtime = Omit<Bindings, 'BUCKET'> & (
 );
 
 function bindings(env: Runtime): Bindings {
-  return 'BUCKET' in env ? env : { ...env, BUCKET: attachmentBucket(env.ATTACHMENTS) };
+  const runtime = 'BUCKET' in env ? env : { ...env, BUCKET: attachmentBucket(env.ATTACHMENTS) };
+  return { ...runtime, SERVER_UPDATES: workerUpdates(runtime) };
 }
 
 export default {

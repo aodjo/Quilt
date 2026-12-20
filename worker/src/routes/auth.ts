@@ -11,6 +11,7 @@
  *
  * Only the selected login provider can issue new browser sessions.
  */
+import { versionPattern } from '../lib/server-update';
 import { hashPassword, matchesPassword, savePassword, validPassword } from '../lib/local-password';
 import { googleClient, googleClientSummary, sealGoogleClient } from '../lib/google-credentials';
 import { Hono } from 'hono';
@@ -543,6 +544,21 @@ authRouter.get('/google/callback', async (c) => {
 });
 
 // ── Admin ──
+
+authRouter.on(['GET', 'POST'], '/admin/server-update', async (c) => {
+  const gate = await requireDefaultAdmin(c);
+  if (gate) return gate;
+  c.header('Cache-Control', 'private, no-store');
+  const updates = c.env.SERVER_UPDATES;
+  if (!updates) return c.json({ phase: 'disabled' });
+  if (c.req.method === 'GET') return c.json(await updates.check());
+  if (c.req.header('Origin') !== publicOrigin(c.env, c.req.url))
+    return c.json({ error: c.get('t')('errors.forbidden') }, 403);
+  const { version } = await readJson<{ version?: unknown }>(c);
+  if (typeof version !== 'string' || !versionPattern.test(version))
+    return c.json({ error: 'Invalid release version' }, 400);
+  return c.json(await updates.start(version));
+});
 
 /** GET /api/auth/admin/overview */
 authRouter.get('/admin/overview', async (c) => {
