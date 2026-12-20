@@ -4,7 +4,7 @@
 
 | 기능 | Docker 단일 서버 | Cloudflare Workers |
 |---|---|---|
-| 데이터 | SQLite와 로컬 파일 | D1과 R2 |
+| 데이터 | SQLite와 로컬 파일 | D1과 Durable Objects, 선택 사항으로 R2 |
 | 자체 로그인 또는 Google 로그인 | 지원 | 지원 |
 | 문서·데이터베이스 게시 및 공개 해제 | 지원 | 지원 |
 | 문서 실시간 공동 편집 | WebSocket과 Yjs | Durable Objects, WebSocket과 Yjs |
@@ -63,7 +63,9 @@ DOMAIN=notes.example.com
 
 ## Cloudflare Workers
 
-저장소의 `worker/wrangler.jsonc`에는 기존 운영 대상이 지정되어 있습니다. 별도 배포에서는 먼저 자신의 계정, Worker 이름, 도메인, D1 데이터베이스 ID 및 R2 버킷으로 변경하세요. 바인딩 이름은 `DB`, `BUCKET`, `ASSETS`, `DOCUMENT_ROOMS`를 유지하고 D1 이름을 바꾸면 `worker/package.json`과 `scripts/check-worker.sh`의 대상도 맞춥니다.
+Cloudflare 계정에서 사용할 Worker 이름과 D1 데이터베이스를 준비하세요. `worker/wrangler.jsonc`의 `database_id`를 생성한 D1의 ID로 바꾸고, 여러 계정을 사용하는 경우 `account_id`도 지정하세요. 바인딩 이름은 `DB`, `ASSETS`, `DOCUMENT_ROOMS`, `ATTACHMENTS`를 유지하고 D1 이름을 바꾸면 `worker/package.json`과 `scripts/check-worker.sh`의 대상도 맞춥니다.
+
+첨부파일은 기본적으로 파일마다 별도의 Durable Object에 저장합니다. **이미 R2를 쓰고 있다면 배포 전에** `r2_buckets` 설정의 주석을 해제하고 기존 버킷을 `BUCKET`에 연결하세요. 이 바인딩이 있으면 업로드와 다운로드 모두 R2를 사용합니다. 저장소를 변경해도 기존 파일은 자동으로 이동하지 않습니다.
 
 ```sh
 npm --prefix self-host ci
@@ -98,7 +100,7 @@ npm run deploy
 ## 백업과 업데이트
 
 - Docker는 컨테이너를 중지하고 `/data` 전체를 백업합니다. SQLite 본체와 WAL, 첨부파일, 자동 생성된 세션 키가 포함되므로 백업 파일도 비밀값처럼 보호하세요. 직접 설정한 `.env`와 `SESSION_SECRET`은 별도로 보관하세요. `docker compose down -v`는 영구 볼륨도 삭제하므로 업데이트에 사용하지 않습니다.
-- Worker 배포 전에는 D1 복구 지점, R2 첨부파일 백업, 이전 배포 버전을 확보합니다. 코드만 되돌려도 D1 스키마는 그대로 남습니다.
+- Worker 배포 전에는 D1 복구 지점과 이전 배포 버전을 기록하고 첨부파일 저장소의 복구 방법을 확인합니다. D1 복구 범위에는 Durable Objects와 R2의 파일이 포함되지 않습니다.
 
 ```sh
 mkdir -p -m 700 ../quilt-backups
