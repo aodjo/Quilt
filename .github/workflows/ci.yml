@@ -102,7 +102,7 @@ jobs:
       - run: ./scripts/check-docker.sh
 
   self-host:
-    name: Self-host — API, collaboration, browser
+    name: Self-host — API, collaboration, upgrade
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -132,11 +132,47 @@ jobs:
           path: self-host/dist/quilt-node24.json.gz
           if-no-files-found: error
           retention-days: 1
-      - name: Run all Chromium suites
+
+  browser:
+    name: Chromium — ${{ matrix.group }}
+    needs: client
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [collaboration, databases, moves, workspace]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-dist
+          path: client/dist
+      - run: npm ci
+        working-directory: worker
+      - run: npm ci
+        working-directory: client
+      - run: npm ci
         working-directory: self-host
+      - run: npx playwright install --with-deps chromium
+        working-directory: self-host
+      - name: Run Chromium suites
+        working-directory: self-host
+        env:
+          GROUP: ${{ matrix.group }}
         run: |
           for suite in $(node -p "Object.keys(require('./package.json').scripts).filter(s => s.endsWith(':browser')).join(' ')"); do
-            npm run "$suite"
+            case "$suite" in
+              test:browser) group=collaboration ;;
+              test:database:browser) group=databases ;;
+              test:cells:browser|test:library-database-move:browser|test:database-row-move:browser) group=moves ;;
+              *) group=workspace ;;
+            esac
+            if [ "$group" = "$GROUP" ]; then
+              npm run "$suite"
+            fi
           done
 
   server:
