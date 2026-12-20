@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import * as api from '../lib/api';
@@ -426,14 +426,18 @@ export function DocumentHistory({
   const [refreshCount, setRefreshCount] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
-  useImperativeHandle(ref, () => ({
-    open(invoker) {
-      if (readOnly || denied) return false;
-      returnFocus.current = invoker ?? trigger.current;
-      setOpen(true);
-      return true;
-    },
-  }), [readOnly, denied]);
+  const openHistory = useCallback((invoker?: HTMLElement | null) => {
+    if (readOnly || denied) return false;
+    if (open) return true;
+    returnFocus.current = invoker ?? trigger.current;
+    // The toolbar can still hold the revision from before a peer's edit.
+    // Only offer restoration against a revision fetched for this opening.
+    setLoaded(false);
+    setFailed(false);
+    setOpen(true);
+    return true;
+  }, [readOnly, denied, open]);
+  useImperativeHandle(ref, () => ({ open: openHistory }), [openHistory]);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
@@ -467,7 +471,8 @@ export function DocumentHistory({
       clearTimeout(timer);
       timer = setTimeout(() => void refresh(), 400);
     };
-    schedule();
+    if (open) void refresh();
+    else schedule();
     const unsubscribe = client?.subscribe(schedule);
     const interval = setInterval(schedule, 30000);
     window.addEventListener('focus', schedule);
@@ -506,10 +511,7 @@ export function DocumentHistory({
           aria-label={t('history.title')}
           aria-haspopup="dialog"
           aria-expanded={open}
-          onClick={() => {
-            returnFocus.current = trigger.current;
-            setOpen(true);
-          }}
+          onClick={() => openHistory()}
         >
           {label}
         </button>
