@@ -437,9 +437,9 @@ export function logout() {
   return request<{ success: boolean }>(`${BASE}/auth/logout`, { method: 'POST' });
 }
 
-export function serverUpdate(version?: string, signal?: AbortSignal) {
+export function serverUpdate(version?: string, signal?: AbortSignal, background = false) {
   return request<import('../../../worker/src/lib/server-update').UpdateStatus>(
-    `${BASE}/auth/admin/server-update`, {
+    `${BASE}/auth/admin/server-update${background ? '?background=1' : ''}`, {
       cache: 'no-store', signal,
       ...(version && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }) }),
     },

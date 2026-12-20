@@ -551,7 +551,7 @@ authRouter.on(['GET', 'POST'], '/admin/server-update', async (c) => {
   c.header('Cache-Control', 'private, no-store');
   const updates = c.env.SERVER_UPDATES;
   if (!updates) return c.json({ phase: 'disabled' });
-  if (c.req.method === 'GET') return c.json(await updates.check());
+  if (c.req.method === 'GET') return c.json(await updates.check(c.req.query('background') === '1'));
   if (c.req.header('Origin') !== publicOrigin(c.env, c.req.url))
     return c.json({ error: c.get('t')('errors.forbidden') }, 403);
   const { version } = await readJson<{ version?: unknown }>(c);

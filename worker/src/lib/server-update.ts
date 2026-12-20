@@ -9,7 +9,7 @@ export interface UpdateStatus {
   url?: string;
 }
 export interface ServerUpdates {
-  check(): Promise<UpdateStatus>;
+  check(background?: boolean): Promise<UpdateStatus>;
   start(version: string): Promise<UpdateStatus>;
 }
 
@@ -36,7 +36,18 @@ export function github(repo: string, path: string, token?: string, body?: object
 }
 
 interface Asset { id: number; name: string; digest: string; size: number }
-export async function latestRelease(repo: string, token?: string) {
+// Share public lookups between administrator tabs. Manual checks and installs
+// always fetch the current release, and private responses are never cached.
+let recent: { repo: string; until: number; release: Awaited<ReturnType<typeof fetchRelease>> } | undefined;
+export async function latestRelease(repo: string, token?: string, background = false) {
+  if (token) return fetchRelease(repo, token);
+  if (background && recent?.repo === repo && Date.now() < recent.until) return recent.release;
+  const release = await fetchRelease(repo);
+  recent = { repo, until: Date.now() + 120_000, release };
+  return release;
+}
+
+async function fetchRelease(repo: string, token?: string) {
   const response = await github(repo, 'releases/latest', token);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('Release lookup failed');

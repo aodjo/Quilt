@@ -20,14 +20,14 @@ function plan(release: Release): Plan {
 export function dockerUpdates(data: string, current: string, repo: string): ServerUpdates {
   let pending = false;
   const base = { host: 'docker', current } as const;
-  async function status(requested?: string): Promise<UpdateStatus> {
+  async function status(requested?: string, background = false): Promise<UpdateStatus> {
     if (!repo || !process.send) return { ...base, phase: 'disabled' };
     const progress = progressFile(data);
     try {
       const state = existsSync(progress) ? JSON.parse(readFileSync(progress, 'utf8')) : null;
       if (state && state.phase !== 'failed') return { ...base, ...state };
       if (pending) return { ...base, phase: 'downloading' };
-      const release = await latestRelease(repo);
+      const release = await latestRelease(repo, undefined, background);
       if (!release) return { ...base, phase: 'unpublished' };
       if (!newer(release.version, current)) return { ...base, phase: 'current' };
       const details = { ...base, target: release.version, url: release.url };
@@ -46,7 +46,7 @@ export function dockerUpdates(data: string, current: string, repo: string): Serv
     }
   }
   process.on('message', message => { if (message === 'update-failed') pending = false; });
-  return { check: () => status(), start: status };
+  return { check: background => status(undefined, background), start: version => status(version) };
 }
 
 // Resolve the repository and asset independently in the supervisor. The

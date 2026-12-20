@@ -3,6 +3,7 @@ import { compareBuild, loadedBuildLabel, releaseNotes } from '../lib/compareBuil
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
+import { useServerUpdate } from './useServerUpdate';
 import './update-notice.css';
 
 const interval = 5 * 60_000;
@@ -31,6 +32,9 @@ function Changes({ lines }: { lines: string[] }) {
 
 export function UpdateNotice({ manual = false }: { manual?: boolean }) {
   const { t, locale } = useI18n();
+  const server = useServerUpdate(true);
+  const [later, setLater] = useState(() => sessionStorage.getItem('quilt.server.later'));
+  const [started, setStarted] = useState(false);
   const [notice, setNotice] = useState<'current' | 'error' | Update | null>(null);
   const [checking, setChecking] = useState(false);
   const pending = useRef<AbortController | null>(null);
@@ -75,6 +79,44 @@ export function UpdateNotice({ manual = false }: { manual?: boolean }) {
   function dismiss() {
     setNotice(null);
     if (update) sessionStorage.setItem(reminder, update.id);
+  }
+  const { status, phase, install } = server;
+  const target = status?.target;
+  const showRelease = target && target !== later && (install || server.running);
+  const showResult = started && (server.offline || phase === 'installed' || phase === 'unreachable');
+  if (status && (showRelease || showResult)) {
+    const finished = phase === 'installed';
+    const dismissServer = () => {
+      if (target) {
+        sessionStorage.setItem('quilt.server.later', target);
+        setLater(target);
+      }
+      setStarted(false);
+    };
+    return createPortal(
+      <aside className="quilt-update" role="status">
+        <strong>{t(install && phase === 'available' ? 'update.available' : 'admin.sections.updates')}</strong>
+        <div className="quilt-update-versions">
+          v{status.current}{target && <> → v{target}</>}
+        </div>
+        <p>{t('serverUpdate.' + phase)}</p>
+        {install && <p>{t(status.host === 'workers' ? 'serverUpdate.workflow' : 'serverUpdate.backupHint')}</p>}
+        {status.url && <a href={status.url} target="_blank" rel="noopener noreferrer">
+          {t(status.url.includes('/actions/runs/') ? 'serverUpdate.run' : 'serverUpdate.notes')}
+        </a>}
+        <div className="quilt-update-actions">
+          <button onClick={dismissServer}>{t(install ? 'update.later' : 'update.close')}</button>
+          {install && <button disabled={server.checking} onClick={() => {
+            setStarted(true);
+            void server.check(install);
+          }}>{t(server.checking ? 'serverUpdate.starting' : 'serverUpdate.install')}</button>}
+          {finished && <button onClick={() => location.reload()}>{t('serverUpdate.reload')}</button>}
+          {phase === 'unreachable' && <button disabled={server.checking} onClick={() => void server.check()}>
+            {t('update.check')}
+          </button>}
+        </div>
+      </aside>, document.body,
+    );
   }
   return <>
     {manual && <button disabled={checking} onClick={() => void check(true)}>

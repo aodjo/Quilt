@@ -62,6 +62,13 @@ try {
   const guest = await browser.newContext({ baseURL: origin });
   assert.ok((await guest.request.post('/api/auth/login', { data: { ...member, newPassword: crypto.randomUUID() } })).ok());
   assert.equal((await guest.request.post(path, { data: { version: manifest.version }, headers: { Origin: origin } })).status(), 403);
+  assert.ok((await guest.request.post('/api/workspaces', { data: { name: 'Member' }, headers: { Origin: origin } })).ok());
+  const memberPage = await guest.newPage();
+  let memberChecks = 0;
+  memberPage.on('request', req => { if (req.url().includes(path)) memberChecks++; });
+  await memberPage.goto('/');
+  await memberPage.locator('.workspace-credit').waitFor();
+  assert.equal(memberChecks, 0);
   await guest.close();
   await page.goto('/admin');
   await page.locator('.admin-dashboard-actions button').first().click();
@@ -69,6 +76,19 @@ try {
   await page.getByText('저장소에서 설치할 정식 릴리스를 찾지 못했습니다.').waitFor();
   writeFileSync(fixture, 'bad-digest');
   await page.locator('.admin-update-check').click();
+  await page.locator('.admin-update-row .admin-primary').waitFor();
+  const popup = page.locator('.quilt-update');
+  const check = () => page.waitForResponse(r => r.url().includes(path) && r.request().method() === 'GET');
+  await Promise.all([check(), page.goto('/')]);
+  await popup.getByText('Quilt 업데이트가 있습니다').waitFor();
+  assert.match(await popup.innerText(), /v0\.0\.1.*→/);
+  assert.ok((await popup.innerText()).includes('v' + manifest.version));
+  await popup.getByRole('button', { name: '나중에' }).click();
+  await Promise.all([check(), page.reload()]);
+  assert.equal(await popup.count(), 0);
+  await page.goto('/admin#updates');
+  await page.locator('.admin-update-row').waitFor();
+
   const button = page.getByRole('button', { name: '서버 업데이트', exact: true });
   await button.waitFor();
   assert.ok((await page.locator('.admin-update-row strong').innerText()).includes('v' + manifest.version));
@@ -78,11 +98,22 @@ try {
   const failure = page.getByText('업데이트하지 못했습니다.', { exact: false });
   for (const mode of ['bad-digest', 'broken', 'ok']) {
     writeFileSync(fixture, mode);
-    await button.click();
+    if (mode === 'ok') {
+      // A new admin tab can install directly from the notice.
+      await page.evaluate(() => sessionStorage.removeItem('quilt.server.later'));
+      let installs = 0;
+      page.on('request', req => { if (req.url().includes(path) && req.method() === 'POST') installs++; });
+      await page.goto('/');
+      await popup.getByRole('button', { name: '서버 업데이트' }).click();
+      await popup.getByText('서버 업데이트가 완료됐습니다.').waitFor();
+      assert.equal(installs, 1);
+      await Promise.all([check(), popup.getByRole('button', { name: '새로고침' }).click()]);
+      assert.equal(await popup.count(), 0);
+    } else await button.click();
     if (mode !== 'ok') {
       await failure.waitFor({ state: 'hidden' });
       await failure.waitFor();
-    } else await page.getByText('서버 업데이트가 완료됐습니다.').waitFor();
+    }
     const response = await page.request.get('/api/workspaces');
     assert.ok(response.ok() && (await response.json()).workspaces.some(w => w.id === workspace.id));
     console.log('Checked', mode, 'with existing workspace and session');

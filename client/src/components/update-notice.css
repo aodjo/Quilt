@@ -53,3 +53,5 @@
   word-break: keep-all;
 }
 .quilt-update li + li { margin-top: 5px; }
+.quilt-update a { display: inline-block; margin-top: 8px; color: var(--text-primary); text-decoration: underline; }
+.quilt-update-actions button:disabled { opacity: .6; cursor: wait; }
