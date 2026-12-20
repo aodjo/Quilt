@@ -3202,6 +3202,11 @@ test('deleted database properties restore owned settings, exact cells and both r
     assert.equal((await f.req('owner', `/api/trash/${trashId('restore_early')}/restore`, 'POST')).status, 200);
     await f.addRow('new', 'Added after deletion');
     await f.mutate({ type: 'template.delete', id: 'replace_template' });
+    const archived = f.db.sqlite.prepare(
+      "SELECT archive_json FROM database_deleted_properties WHERE deletion_id=?",
+    ).get(entry.deletionId)!;
+    const archive = JSON.parse(String(archived.archive_json));
+    assert.ok(Array.isArray(archive.rows) && Array.isArray(archive.templates));
     await f.mutate({ type: 'template.add', template: { id: 'replace_template', name: 'New', content: '', cells: { other: 'fresh' } } });
     await f.mutate({ type: 'view.update', id: 'default', patch: {
       name: 'Changed while archived', filters: [{ id: 'new-filter', propertyId: 'other', operator: 'is_not_empty' }],

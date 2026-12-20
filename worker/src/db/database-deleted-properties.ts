@@ -152,17 +152,19 @@ export function propertyArchiveStatements(
 
   // A row that did not yet have a document receives one as it enters trash.
   // Remember that document so a recreated ID cannot inherit that row's values.
+  // Scalar subqueries can return plain text. Reapply json() before json_set
+  // so rows, templates and views stay arrays on every SQLite version.
   if (removedRows.length) {
     const identities = Object.fromEntries(removedRows.map(({ id, pageId, createdAt }) => [id, { pageId, createdAt }]));
     statements.push(db.prepare(
-      `UPDATE database_deleted_properties SET archive_json=json_set(archive_json,'$.rows',(
+      `UPDATE database_deleted_properties SET archive_json=json_set(archive_json,'$.rows',json((
         SELECT json_group_array(json(CASE WHEN removed.key IS NULL THEN saved.value
           ELSE json_set(saved.value,'$.pageId',removed.value ->> '$.pageId') END))
         FROM json_each(archive_json,'$.rows') saved
         LEFT JOIN json_each(?) removed
           ON removed.key=saved.value ->> '$.id' AND removed.value ->> '$.createdAt'=saved.value ->> '$.createdAt'
           AND saved.value ->> '$.pageId' IS NULL
-      )) WHERE ${identity} AND ${committed}`,
+      ))) WHERE ${identity} AND ${committed}`,
     ).bind(JSON.stringify(identities), ...scope, ...condition));
   }
   const nextViewIds = new Set(after.views.map(({ id }) => id));
@@ -172,10 +174,10 @@ export function propertyArchiveStatements(
   for (const [field, ids] of [['templates', removedTemplates], ['views', removedViews]] as const) {
     if (!ids.length) continue;
     statements.push(db.prepare(
-      `UPDATE database_deleted_properties SET archive_json=json_set(archive_json,'$.${field}',(
+      `UPDATE database_deleted_properties SET archive_json=json_set(archive_json,'$.${field}',json((
         SELECT json_group_array(json(saved.value)) FROM json_each(archive_json,'$.${field}') saved
         WHERE saved.value ->> '$.id' NOT IN(SELECT value FROM json_each(?))
-      )) WHERE ${identity} AND ${committed}`,
+      ))) WHERE ${identity} AND ${committed}`,
     ).bind(JSON.stringify(ids), ...scope, ...condition));
   }
   if (restored) {
@@ -270,11 +272,11 @@ export function detachPurgedInversesInTrash(db: D1Database, page: DatabaseIdenti
     AND (field.value ->> '$.relation.inverseArchiveId' IS NULL
       OR field.value ->> '$.relation.inverseArchiveId'=detach.value ->> '$.deletionId')`;
   return db.prepare(`WITH detached(value) AS MATERIALIZED (SELECT value FROM json_each(?))
-    UPDATE trash_meta AS trash SET page_meta_json=json_set(trash.page_meta_json,'$._databaseProperties',(
+    UPDATE trash_meta AS trash SET page_meta_json=json_set(trash.page_meta_json,'$._databaseProperties',json((
       SELECT json_group_array(json(CASE WHEN detach.value IS NULL THEN field.value ELSE
         json_remove(field.value,'$.relation.inversePropertyId','$.relation.inverseArchiveId') END))
       FROM json_each(trash.page_meta_json,'$._databaseProperties') field LEFT JOIN detached detach ON ${matches}
-    )) WHERE trash.page_meta_json ->> '$._databaseId'=? AND trash.page_meta_json ->> '$._databaseCreatedAt'=?
+    ))) WHERE trash.page_meta_json ->> '$._databaseId'=? AND trash.page_meta_json ->> '$._databaseCreatedAt'=?
       AND trash.page_meta_json ->> '$._databaseRow.pageId'=trash.page_id
       AND EXISTS(SELECT 1 FROM json_each(trash.page_meta_json,'$._databaseProperties') field JOIN detached detach ON ${matches})`)
     .bind(JSON.stringify(fields), ...identityValues(page));

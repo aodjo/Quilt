@@ -1369,10 +1369,10 @@ async function prepareDatabaseCommit(
     const affected = JSON.stringify(changedColorProperties);
     const hasChangedType = "rule.value ->> '$.condition.propertyId' IN (SELECT value FROM json_each(?))";
     statements.push(db.prepare(
-      `UPDATE linked_database_views SET view_json=json_set(view_json,'$.conditionalColors',(
+      `UPDATE linked_database_views SET view_json=json_set(view_json,'$.conditionalColors',json((
         SELECT json_group_array(json(rule.value)) FROM json_each(view_json,'$.conditionalColors') rule
         WHERE NOT (${hasChangedType})
-      )) WHERE source_id=? AND ${gate}
+      ))) WHERE source_id=? AND ${gate}
       AND EXISTS(SELECT 1 FROM json_each(view_json,'$.conditionalColors') rule WHERE ${hasChangedType})`,
     ).bind(affected, page.id, ...condition, affected));
   }
@@ -1386,10 +1386,10 @@ async function prepareDatabaseCommit(
     const affected = JSON.stringify(changedSortEligibility);
     const invalidSort = "criterion.value ->> '$.propertyId' IN (SELECT value FROM json_each(?))";
     statements.push(db.prepare(
-      `UPDATE linked_database_views SET view_json=json_set(view_json,'$.sorts',(
+      `UPDATE linked_database_views SET view_json=json_set(view_json,'$.sorts',json((
         SELECT json_group_array(json(criterion.value)) FROM json_each(view_json,'$.sorts') criterion
         WHERE NOT (${invalidSort})
-      )) WHERE source_id=? AND ${gate}
+      ))) WHERE source_id=? AND ${gate}
       AND EXISTS(SELECT 1 FROM json_each(view_json,'$.sorts') criterion WHERE ${invalidSort})`,
     ).bind(affected, page.id, ...condition, affected));
   }
