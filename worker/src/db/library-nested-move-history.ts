@@ -8,7 +8,10 @@ import { pagePermissionRankQuery } from './permissions';
 const parentSnapshot = (page: string) => `json_array(${page}.id,${page}.created_at,${page}.type,${page}.parent_id,
   ${page}.scope,${page}.team_id,${page}.owner_id, NULLIF(${page}.wrapped_key,'') IS NOT NULL)`;
 const placement = (page: string) => `json_array(${page}.parent_id,${page}.scope,${page}.team_id,${page}.sort_order)`;
-const nextPlacement = `json_array(update_plan.next_parent_id,update_plan.next_scope,update_plan.next_team_id,update_plan.next_position)`;
+// Nested history is only recorded for a single root. Descendants keep
+// their parent and order, inheriting scope and team only on a scope change.
+// Referencing the full updates CTE twice exceeds SQLite's expansion limit.
+const nextPlacement = `json_array(root.next_parent_id,root.next_scope,root.next_team_id,pos.position)`;
 const sharingSnapshot = (branch: string) => `(
   SELECT json_group_array(json_array(page_id,kind,subject,access,detail)) FROM (
     SELECT grant_row.page_id,'permission' AS kind,grant_row.user_id AS subject,grant_row.permission AS access,NULL AS detail
@@ -26,12 +29,12 @@ const sharingSnapshot = (branch: string) => `(
 function neighbor(at: string, before: boolean) {
   const comparison = before ? '<' : '>';
   const order = before ? 'DESC' : 'ASC';
-  return `(SELECT json_array(sibling.id,sibling.created_at,sibling.sort_order) FROM pages_meta sibling
+  return `json((SELECT json_array(sibling.id,sibling.created_at,sibling.sort_order) FROM pages_meta sibling
     WHERE sibling.workspace_id=request.workspace_id AND sibling.id<>root.id
       AND sibling.parent_id IS ${at} ->> '$[0]' AND sibling.scope=${at} ->> '$[1]'
       AND CASE sibling.scope WHEN 'personal' THEN sibling.owner_id IS root.owner_id ELSE sibling.team_id IS ${at} ->> '$[2]' END
       AND (sibling.sort_order,sibling.created_at,sibling.id) ${comparison} (${at} ->> '$[3]',root.created_at,root.id)
-    ORDER BY sibling.sort_order ${order},sibling.created_at ${order},sibling.id ${order} LIMIT 1)`;
+    ORDER BY sibling.sort_order ${order},sibling.created_at ${order},sibling.id ${order} LIMIT 1))`;
 }
 
 const neighborsSnapshot = (location: string) => `json_array(
@@ -51,18 +54,20 @@ export function recordLibraryNestedMove(
       ) AS parents,
       (SELECT json_group_array(json_array(page.id,page.created_at,page.owner_id,page.type,
         NULLIF(page.wrapped_key,'') IS NOT NULL,json(${placement('page')}),
-        json(CASE WHEN update_plan.id IS NULL THEN ${placement('page')} ELSE ${nextPlacement} END)))
+        json(CASE WHEN page.id=root.id THEN ${nextPlacement}
+          WHEN root.changes_scope THEN json_array(page.parent_id,root.next_scope,root.next_team_id,page.sort_order)
+          ELSE ${placement('page')} END)))
         FROM subtree branch JOIN pages_meta page ON page.id=branch.id
-        LEFT JOIN updates update_plan ON update_plan.id=branch.id
+        WHERE branch.root_id=root.id
       ) AS pages,
       CASE WHEN root.changes_scope THEN ${sharingSnapshot('subtree')} END AS sharing
-    FROM root_moves root JOIN updates update_plan ON update_plan.id=root.id CROSS JOIN request
+    FROM root_moves root JOIN placements pos ON pos.id=root.id CROSS JOIN request
   )
   INSERT INTO library_nested_move_history(id,workspace_id,actor_id,page_id,database_row,original_parent,
     parents,pages,neighbors,sharing,created_at)
   SELECT ?,request.workspace_id,request.actor_id,root.id,request.target_id,root.parent_id,
     snapshot.parents,snapshot.pages,${neighborsSnapshot('snapshot')},snapshot.sharing,request.stamp
-  FROM nested_snapshot snapshot JOIN root_moves root ON root.id=snapshot.id CROSS JOIN request
+  FROM nested_snapshot snapshot JOIN pages_meta root ON root.id=snapshot.id CROSS JOIN request
   LEFT JOIN pages_meta previous ON previous.id=root.parent_id
   WHERE (SELECT fault FROM decision) IS NULL AND ${eligibleLocation('snapshot.old_location')}
     AND (previous.id IS NULL OR (

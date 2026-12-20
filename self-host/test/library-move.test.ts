@@ -8,7 +8,7 @@ import type { RowImportSnapshot } from '../../worker/src/db/library-row-import-h
 import { chartValueKey, EMPTY_CHART_GROUP } from '../../worker/src/lib/database-chart';
 import type { DatabaseRowMoveResult, DatabaseRowMoveUndoResult } from '../../worker/src/lib/database-row-move-types';
 import type { DbData, DbDeletedProperty, DbMutation, DbRow } from '../../worker/src/lib/database-types';
-import { MAX_LIBRARY_MOVE_PAGES, type LibraryMoveDestination, type LibraryMoveRequest, type LibraryMoveResult } from '../../worker/src/lib/library-move-types';
+import { MAX_LIBRARY_MOVE_PAGES, type LibraryMoveDestination, type LibraryMoveRequest, type LibraryMoveResult, type LibraryNestedMoveHistoryResult } from '../../worker/src/lib/library-move-types';
 import { startSession } from '../../worker/src/lib/session';
 import type { AppEnv, Page, Workspace } from '../../worker/src/types';
 import { createHost } from '../src/app';
@@ -74,6 +74,33 @@ async function fixture() {
     rmSync(directory, { recursive: true, force: true });
   } };
 }
+
+test('nesting a page under a database row preserves its subtree through undo and redo', async () => {
+  const f = await fixture();
+  try {
+    const source = await f.page('Personal page');
+    const child = await f.page('Child', { parentId: source.id });
+    const database = await f.page('Team database', { type: 'database', scope: 'team', teamId: f.team.teamId });
+    const rowId = await f.addRow(database.id, 'Target');
+    const { pageId } = await f.json<{ pageId: string }>('owner', `/api/database/${database.id}/row/${rowId}/page`);
+    const { undoId } = await f.json<LibraryMoveResult>('owner', '/api/library/move', 'POST', {
+      ids: [source.id], destination: { kind: 'page', pageId }, rowDestination: { databaseId: database.id, rowId },
+    }, f.workspace.id);
+    assert.ok(undoId);
+    assert.equal((await f.read(source.id)).parentId, pageId);
+    for (const [direction, expectedVersion] of [['undo', 0], ['redo', 1]] as const) {
+      const result: LibraryNestedMoveHistoryResult = await f.json('owner', '/api/library/move/nested-history', 'POST', {
+        undoId, direction, expectedVersion, requestId: crypto.randomUUID(),
+      }, f.workspace.id);
+      assert.deepEqual(result, { movedIds: [source.id], version: expectedVersion + 1 });
+      assert.equal((await f.read(source.id)).parentId, direction === 'undo' ? null : pageId);
+      const descendant = await f.read(child.id);
+      assert.equal(descendant.parentId, source.id);
+      assert.equal(descendant.scope, direction === 'undo' ? 'personal' : 'team');
+      assert.equal(descendant.order, child.order);
+    }
+  } finally { await f.close(); }
+});
 
 test('Library bulk move preserves document and database-row identities and atomically changes inherited access', async () => {
   const f = await fixture();
