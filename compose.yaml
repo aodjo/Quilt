@@ -1,0 +1,39 @@
+services:
+  quilt:
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - '127.0.0.1:${QUILT_PORT:-8788}:8788'
+    environment:
+      QUILT_UPDATE_REPOSITORY: ${QUILT_UPDATE_REPOSITORY-aodjo/Quilt}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:${QUILT_PORT:-8788}}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      SSO_ALLOWED_DOMAINS: ${SSO_ALLOWED_DOMAINS:-}
+      FORM_EMAIL_FROM: ${FORM_EMAIL_FROM:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+    volumes:
+      - quilt-data:/data
+  https:
+    image: caddy:2-alpine
+    profiles: [public]
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    volumes:
+      - ./self-host/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      quilt:
+        condition: service_healthy
+volumes:
+  quilt-data:
+  caddy-data:
+  caddy-config:

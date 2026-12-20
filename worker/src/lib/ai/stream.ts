@@ -103,8 +103,10 @@ async function* parseAnthropic(body: ReadableStream<Uint8Array>): AsyncGenerator
       const d = event.delta;
       if (d?.type === 'text_delta') yield { type: 'token', text: d.text };
       else if (d?.type === 'thinking_delta') yield { type: 'thinking', text: d.thinking };
-      else if (d?.type === 'signature_delta') yield { type: 'thinking_signature', signature: d.signature };
-      else if (d?.type === 'input_json_delta') yield { type: 'tool_delta', index: event.index ?? index, json: d.partial_json };
+      else if (d?.type === 'signature_delta')
+        yield { type: 'thinking_signature', signature: d.signature };
+      else if (d?.type === 'input_json_delta')
+        yield { type: 'tool_delta', index: event.index ?? index, json: d.partial_json };
     } else if (event.type === 'content_block_stop') {
       yield { type: 'tool_stop', index: event.index ?? index };
     }
@@ -137,7 +139,12 @@ async function* parseOpenAI(body: ReadableStream<Uint8Array>): AsyncGenerator<Pa
       const idx = tc.index ?? 0;
       if (!started.has(idx) && tc.function?.name) {
         started.add(idx);
-        yield { type: 'tool_start', id: tc.id ?? `call_${idx}`, name: tc.function.name, index: idx };
+        yield {
+          type: 'tool_start',
+          id: tc.id ?? `call_${idx}`,
+          name: tc.function.name,
+          index: idx,
+        };
       }
       if (tc.function?.arguments) {
         yield { type: 'tool_delta', index: idx, json: tc.function.arguments };
@@ -170,7 +177,11 @@ async function* parseGemini(body: ReadableStream<Uint8Array>): AsyncGenerator<Pa
       } else if (part.functionCall) {
         const idx = index++;
         yield { type: 'tool_start', id: `call_${idx}`, name: part.functionCall.name, index: idx };
-        yield { type: 'tool_delta', index: idx, json: JSON.stringify(part.functionCall.args ?? {}) };
+        yield {
+          type: 'tool_delta',
+          index: idx,
+          json: JSON.stringify(part.functionCall.args ?? {}),
+        };
         yield { type: 'tool_stop', index: idx };
       }
     }
@@ -206,7 +217,11 @@ async function openStream(
 
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
       body: JSON.stringify(body),
       signal,
     });
@@ -218,8 +233,10 @@ async function openStream(
     const baseUrl = provider === 'xai' ? 'https://api.x.ai/v1' : 'https://api.openai.com/v1';
     const oai: unknown[] = [{ role: 'system', content: systemPrompt }];
     for (const m of messages) {
-      if (m.role === 'tool') oai.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m.content });
-      else if (m.tool_calls?.length) oai.push({ role: 'assistant', content: m.content ?? null, tool_calls: m.tool_calls });
+      if (m.role === 'tool')
+        oai.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m.content });
+      else if (m.tool_calls?.length)
+        oai.push({ role: 'assistant', content: m.content ?? null, tool_calls: m.tool_calls });
       else if (typeof m.content === 'string') oai.push({ role: m.role, content: m.content });
     }
 
@@ -240,7 +257,10 @@ async function openStream(
     const contents: unknown[] = [];
     for (const m of messages) {
       if (typeof m.content === 'string' && m.content.trim()) {
-        contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] });
+        contents.push({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.content }],
+        });
       } else if (Array.isArray(m.content)) {
         contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: m.content });
       }
@@ -335,7 +355,7 @@ export async function streamChat(o: StreamOptions): Promise<void> {
     for (const call of calls) {
       // Arguments and results carry private note content and are never logged.
       o.onEvent({ type: 'tool_exec', name: call.name });
-      const result = await executeTool(o.db, call.name, call.args, o.userId);
+      const result = await executeTool(call.name);
       results.push({ id: call.id, name: call.name, result });
       o.onEvent({ type: 'tool_result', name: call.name });
     }
@@ -343,11 +363,16 @@ export async function streamChat(o: StreamOptions): Promise<void> {
     if (o.provider === 'anthropic') {
       const content: unknown[] = [];
       if (fullText) content.push({ type: 'text', text: fullText });
-      for (const call of calls) content.push({ type: 'tool_use', id: call.id, name: call.name, input: call.args });
+      for (const call of calls)
+        content.push({ type: 'tool_use', id: call.id, name: call.name, input: call.args });
       messages.push({ role: 'assistant', content });
       messages.push({
         role: 'user',
-        content: results.map((r) => ({ type: 'tool_result', tool_use_id: r.id, content: r.result })),
+        content: results.map((r) => ({
+          type: 'tool_result',
+          tool_use_id: r.id,
+          content: r.result,
+        })),
       });
     } else if (o.provider === 'gemini') {
       const parts: unknown[] = [];
@@ -356,7 +381,9 @@ export async function streamChat(o: StreamOptions): Promise<void> {
       messages.push({ role: 'assistant', content: parts });
       messages.push({
         role: 'user',
-        content: results.map((r) => ({ functionResponse: { name: r.name, response: { result: r.result } } })),
+        content: results.map((r) => ({
+          functionResponse: { name: r.name, response: { result: r.result } },
+        })),
       });
     } else {
       messages.push({
@@ -368,7 +395,8 @@ export async function streamChat(o: StreamOptions): Promise<void> {
           function: { name: call.name, arguments: JSON.stringify(call.args) },
         })),
       });
-      for (const r of results) messages.push({ role: 'tool', tool_call_id: r.id, content: r.result });
+      for (const r of results)
+        messages.push({ role: 'tool', tool_call_id: r.id, content: r.result });
     }
   }
 

@@ -1,0 +1,79 @@
+name: Back-merge
+
+# The second half of "finish a release", which git-flow does by hand and
+# everyone eventually forgets.
+#
+# When a release/* or hotfix/* branch merges into main, that same work has to
+# reach develop as well. Skip it once and develop is missing a fix that is live
+# in production — the next release quietly reverts it, and the bug comes back
+# with no commit that looks responsible.
+#
+# This does not merge anything on its own. It opens a pull request, because a
+# back-merge can conflict and resolving a conflict unattended is how you lose a
+# hotfix a second time.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: back-merge
+  cancel-in-progress: false
+
+jobs:
+  open-pr:
+    name: Open a pull request from main into develop
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The comparison needs both branches, so the shallow default will not
+          # do.
+          fetch-depth: 0
+
+      - name: Compare main against develop
+        id: diverged
+        run: |
+          behind=$(git rev-list --count origin/develop..origin/main)
+          echo "count=$behind" >> "$GITHUB_OUTPUT"
+          if [ "$behind" -eq 0 ]; then
+            echo "develop already contains main. Nothing to back-merge."
+          else
+            echo "main is $behind commit(s) ahead of develop."
+          fi
+
+      - name: Open the pull request
+        if: steps.diverged.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AHEAD: ${{ steps.diverged.outputs.count }}
+        run: |
+          # An existing open PR is left alone: it already tracks the branch, so
+          # a second one would just be noise for the same merge.
+          existing=$(gh pr list --base develop --head main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            echo "PR #$existing is already open for this back-merge."
+            exit 0
+          fi
+
+          # Built with printf rather than a heredoc: a heredoc body has to start
+          # at column 0, which lands outside the YAML block scalar and makes the
+          # workflow file unparseable.
+          body=$(printf '%s\n' \
+            "\`main\` is ahead of \`develop\` by $AHEAD commit(s) — a release or hotfix shipped and has not come back yet." \
+            "" \
+            "Merge this so the next release does not revert what is currently live." \
+            "" \
+            "If it conflicts, resolve in favour of whichever side is newer in *intent*, not newer in time: the change on \`main\` shipped because something was wrong, and \`develop\`'s version of the same file was usually written without knowing about it." \
+            "" \
+            "Opened automatically by \`.github/workflows/back-merge.yml\`.")
+
+          gh pr create \
+            --base develop \
+            --head main \
+            --title "Back-merge main into develop" \
+            --body "$body"

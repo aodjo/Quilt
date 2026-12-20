@@ -1,0 +1,179 @@
+# Quilt
+
+우리 서버에서 쓰는 팀 워크스페이스, Quilt. 문서를 함께 쓰고 업무를 보드와 캘린더로 관리하세요.
+
+[![Quilt v1.0.0](https://img.shields.io/badge/Quilt-v1.0.0-6554C0?style=flat)](client/package.json)
+[![Docker Compose](https://img.shields.io/badge/Docker-Compose-1967C2?style=flat&logo=docker&logoColor=white)](#docker로-시작하기)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-C45113?style=flat&logo=cloudflare&logoColor=white)](#cloudflare-workers)
+[![GitHub Stars](https://img.shields.io/github/stars/aodjo/Quilt?style=flat&logo=github&label=Stars&color=E3B341)](https://github.com/aodjo/Quilt)
+
+## 목차
+
+- [배포 환경 비교](#배포-환경-비교)
+- [Docker로 시작하기](#docker로-시작하기)
+- [처음 로그인하기](#처음-로그인하기)
+  - [외부 공개 및 선택 설정](#외부-공개-및-선택-설정)
+  - [로그인 방식 변경](#로그인-방식-변경)
+- [Cloudflare Workers](#cloudflare-workers)
+- [서버 업데이트](#서버-업데이트)
+- [수동 백업과 복구](#수동-백업과-복구)
+
+## 배포 환경 비교
+
+| 기능 | Docker 단일 서버 | Cloudflare Workers |
+|---|---|---|
+| 데이터 | SQLite와 로컬 파일 | D1과 Durable Objects, 선택 사항으로 R2 |
+| 자체 로그인 또는 Google 로그인 | 지원 | 지원 |
+| 문서·데이터베이스 게시 및 공개 해제 | 지원 | 지원 |
+| 문서 실시간 공동 편집 | WebSocket과 Yjs | Durable Objects, WebSocket과 Yjs |
+
+두 환경 모두 한국어와 영어를 지원합니다. 기기에서 암호화한 문서는 실시간 공동 편집 대상에서 제외됩니다. Docker와 Workers에 각각 설치한 Quilt의 데이터는 자동으로 동기화되지 않습니다.
+
+## Docker로 시작하기
+
+Docker Compose가 설치된 환경에서 저장소를 내려받고 루트 디렉터리에서 실행합니다.
+
+```sh
+docker compose up -d
+```
+
+첫 실행 때 Docker가 이미지를 빌드하고 Quilt가 데이터베이스와 세션 키를 생성합니다. 호스트에 Node.js를 설치하거나 `.env`를 만들 필요가 없습니다. [http://localhost:8788](http://localhost:8788)을 열면 초기 설정이 시작됩니다.
+
+기본 포트를 이미 사용 중이라면 `QUILT_PORT=8790 docker compose up -d`로 포트를 변경할 수 있습니다. 별도의 설치를 추가하려면 다른 프로젝트 이름과 포트를 함께 지정하세요. 예를 들어 `QUILT_PORT=8790 docker compose -p quilt-second up -d`는 독립된 데이터 볼륨을 사용합니다. 이후에도 같은 프로젝트 이름과 포트를 사용하세요.
+
+```sh
+docker compose ps
+curl --fail http://localhost:8788/healthz
+```
+
+## 처음 로그인하기
+
+**새 설치에서는 처음 설정을 저장한 사람이 관리자를 지정합니다.** 외부에 공개하기 전에 초기 설정을 마치세요. 원격 서버에서는 설정을 마칠 때까지 설치 담당자만 접속할 수 있도록 접근을 제한하세요.
+
+1. 초기 설정 화면에서 관리자 이메일을 입력합니다.
+2. **자체 로그인**을 선택하면 새 관리자 비밀번호를 12자 이상으로 입력하고 한 번 더 입력해 확인합니다. **Google 로그인**을 선택하면 표시된 리디렉션 URI를 Google의 웹 애플리케이션용 OAuth 클라이언트에 등록하고 클라이언트 ID와 보안 비밀번호를 입력합니다.
+3. 저장 후 관리자 이메일로 로그인합니다. 같은 데이터베이스에 계정이나 로그인 설정이 있으면 초기 설정 화면과 API가 닫힙니다. 새 데이터베이스를 연결하면 별도의 설치로 시작합니다.
+
+### 외부 공개 및 선택 설정
+
+로컬에서 설정을 마친 뒤 외부에 공개할 때는 저장소 루트의 `.env`에 다음 두 값을 실제 도메인으로 지정합니다. 기존 파일이 있다면 다른 값은 유지하세요.
+
+```dotenv
+PUBLIC_ORIGIN=https://notes.example.com
+DOMAIN=notes.example.com
+```
+
+도메인의 DNS와 80·443 포트를 준비한 다음 같은 프로젝트에서 `docker compose --profile public up -d`로 Caddy를 함께 실행합니다. Google 로그인은 새 주소의 `/api/auth/google/callback`도 등록하세요. 다른 프록시를 사용하면 `/api/collaboration/*`에 WebSocket 연결을 전달하세요. 데이터 볼륨은 한 번에 하나의 Quilt 서버에만 연결합니다.
+
+자동 생성한 세션 키는 `quilt-data` 볼륨의 `/data/.session-secret`에 보관합니다. 기존에 `SESSION_SECRET`을 직접 지정한 설치에서는 해당 값을 계속 사용하세요. 환경 변수로 지정한 키는 볼륨에 복사하지 않습니다. 기존 데이터베이스의 키가 없거나 손상되면 서버가 시작되지 않으므로 원래 키를 복원하세요.
+
+관리자 이메일을 배포 설정에서 지정하려면 `ADMIN_EMAIL`을 사용합니다. 이 값이 있으면 초기 설정에서 이메일 입력란을 숨기고, 저장된 이메일보다 배포 설정을 우선합니다.
+
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_EMAIL`을 모두 지정하면 빈 설치에서 Google 관리자를 초대합니다. Google이 해당 이메일을 확인한 후 관리자 권한이 활성화됩니다.
+
+### 로그인 방식 변경
+
+**관리자 → 로그인 방식**에서 한 가지를 선택합니다. 전환하는 관리자의 현재 세션을 제외한 다른 세션이 종료됩니다.
+
+- **자체 로그인**으로 전환할 때는 관리자 비밀번호를 새로 정합니다. 사용자 관리에서 새 사용자에게 임시 비밀번호를 지정합니다. 비밀번호가 없는 기존 사용자는 **비밀번호 설정**을 누릅니다. 임시 비밀번호는 별도의 안전한 경로로 전달하세요. 첫 로그인에서 새 비밀번호를 정해야 합니다. 재설정하면 해당 사용자의 기존 세션이 종료됩니다.
+- **Google 로그인**에서는 이메일로 초대하고 비밀번호 입력란은 숨깁니다. 자체 로그인은 차단되며 일반 사용자의 기존 비밀번호 해시는 유지됩니다. Google에 관리자 이메일로 로그인할 수 있는지 먼저 확인하세요. 등록한 보안 비밀번호는 다시 표시되지 않습니다. 클라이언트 ID를 그대로 두고 비밀번호 칸을 비우면 저장된 값을 유지합니다.
+- 대시보드에 저장한 OAuth 설정이 배포 환경 변수보다 우선합니다. `SESSION_SECRET`에서 파생한 키로 보안 비밀번호를 암호화합니다. 키를 교체하기 전 복구 가능한 백업과 OAuth 재등록 방법을 준비하세요. 기존 환경 변수 설정으로 돌아가려면 로그인 방식에서 **저장된 인증 정보를 삭제하고 배포 설정 사용**을 선택합니다.
+
+## Cloudflare Workers
+
+Cloudflare 계정에서 사용할 Worker 이름과 D1 데이터베이스를 준비하세요. `worker/wrangler.jsonc`의 `database_id`를 생성한 D1의 ID로 바꾸고, 여러 계정을 사용하는 경우 `account_id`도 지정하세요. 바인딩 이름은 `DB`, `ASSETS`, `DOCUMENT_ROOMS`, `ATTACHMENTS`를 유지하고 D1 이름을 바꾸면 `worker/package.json`과 `scripts/check-worker.sh`의 대상도 맞춥니다.
+
+첨부파일은 기본적으로 파일마다 별도의 Durable Object에 저장합니다. **이미 R2를 쓰고 있다면 배포 전에** `r2_buckets` 설정의 주석을 해제하고 기존 버킷을 `BUCKET`에 연결하세요. 이 바인딩이 있으면 업로드와 다운로드 모두 R2를 사용합니다. 저장소를 변경해도 기존 파일은 자동으로 이동하지 않습니다.
+
+```sh
+npm --prefix self-host ci
+npm --prefix client ci
+npm --prefix worker ci
+npm --prefix client run build
+./scripts/check-worker.sh
+```
+
+이 검사는 임시 로컬 D1을 사용합니다. 두 사용자와 공유 링크 방문자의 실시간 편집을 검증하려면 아래 명령도 실행하세요.
+
+```sh
+(cd self-host && npx playwright install chromium)
+./scripts/check-worker.sh --collaboration
+```
+
+문서마다 `DocumentRoom`이 연결을 관리합니다. 문서 본문과 Yjs 동기화 상태를 D1에 함께 저장하므로 기존 설치를 업데이트할 때는 D1 마이그레이션 `0069_live_documents.sql`을 먼저 적용하세요. `worker/wrangler.jsonc`의 [Durable Objects 마이그레이션](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)은 Worker 배포 시 적용됩니다.
+
+자체 로그인을 운영에서 사용하기 전 [Workers CPU 한도](https://developers.cloudflare.com/workers/platform/limits/#cpu-time)와 실제 배포에서의 로그인 부하를 확인하세요. 비밀번호 해싱은 CPU를 사용하며 무료 플랜의 요청당 10ms 한도 내 동작을 보장하지 않습니다.
+
+배포 대상에 `SESSION_SECRET`을 Worker secret으로 설정합니다. 새 D1을 사용하면 처음 배포할 때 관리자만 접근할 수 있게 제한하고 초기 설정을 완료하세요. 기존 Google 설정도 지원합니다. Google을 사용한다면 해당 배포 주소의 `/api/auth/google/callback`을 등록합니다. 아래 명령은 지정된 원격 리소스를 변경하므로 대상과 백업을 먼저 확인합니다.
+
+```sh
+cd worker
+npx wrangler secret put SESSION_SECRET
+npm run migrate:remote
+npm run deploy
+```
+
+이 저장소의 GitHub Actions는 `main`에 병합하면 자동 배포합니다. production 환경에 `CLOUDFLARE_API_TOKEN`이 필요합니다. CI에서 양쪽 런타임과 브라우저를 검사한 뒤 D1 마이그레이션, Worker 배포, 버전 태그 생성을 순서대로 진행합니다. Docker 서버 업데이트는 별도로 실행합니다.
+
+## 서버 업데이트
+
+**관리자 → 서버 업데이트**에서 현재 버전과 릴리스 노트를 확인하세요. 새 정식 버전이 있으면 **서버 업데이트**를 한 번 누릅니다. 작업이 끝나면 **새로고침**을 눌러 새 화면을 불러옵니다.
+
+Docker는 설치 파일을 검증하고 서버를 잠시 중지한 뒤 데이터를 백업합니다. 새 서버가 시작되지 않으면 이전 버전과 데이터베이스로 돌아갑니다. 기존 설치는 이 기능이 포함된 소스를 받은 뒤 처음 한 번만 `docker compose up -d --build`를 실행하세요.
+
+<details>
+<summary>Docker 업데이트 저장소와 백업 위치</summary>
+
+기본 저장소는 `aodjo/Quilt`입니다. 자체 배포판을 쓰면 신뢰하는 공개 저장소를 `.env`에 `QUILT_UPDATE_REPOSITORY=소유자/저장소`로 지정하세요. 값을 비우면 서버 업데이트가 꺼집니다. 저장소를 변경하면 컨테이너를 다시 생성하세요.
+
+자동 백업은 같은 볼륨의 `/data/.quilt-updates/backup-*`에 남습니다. 백업 공간을 확인하고 오래된 백업은 별도로 보관하세요. 서버 업데이트는 앱과 마이그레이션을 교체합니다. Node.js나 기본 이미지 변경에는 Docker 이미지를 다시 빌드해야 합니다.
+
+</details>
+
+<details>
+<summary>Cloudflare Workers 업데이트 연결</summary>
+
+운영에 사용하는 GitHub 저장소에 `deploy.yml`과 검증된 버전 태그가 있어야 합니다. 태그의 `worker/wrangler.jsonc`가 내 배포 대상을 가리키는지 확인하세요. GitHub Actions의 production 환경에는 기존 배포용 `CLOUDFLARE_API_TOKEN`이 필요합니다.
+
+`worker`에서 아래 명령으로 Worker에 저장소 이름과 해당 저장소의 [워크플로 실행 권한](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)이 있는 토큰을 각각 등록합니다.
+
+```sh
+npx wrangler secret put QUILT_UPDATE_REPOSITORY
+npx wrangler secret put QUILT_UPDATE_TOKEN
+```
+
+첫 번째 값은 `소유자/저장소`입니다. 두 번째 값은 해당 저장소에만 접근할 수 있고 Actions 읽기·쓰기와 Contents 읽기가 허용된 GitHub 토큰입니다. 버튼을 누르면 정식 릴리스 태그에서 CI, D1 마이그레이션, Worker 배포가 실행됩니다. 이 경로에서는 D1을 자동으로 되돌리지 않습니다.
+
+</details>
+
+<details>
+<summary>릴리스 발행자용 안내</summary>
+
+`client/package.json`과 일치하는 버전 태그를 만든 뒤 해당 태그에서 GitHub Actions의 **Publish Quilt release**를 실행합니다. 예를 들어 `gh workflow run release.yml --ref v1.0.1`을 실행하면 CI를 통과한 `quilt-node24.json.gz`가 정식 릴리스에 첨부됩니다. 같은 버전의 재빌드나 사전 릴리스는 업데이트 대상으로 표시되지 않습니다.
+
+</details>
+
+## 수동 백업과 복구
+
+- Docker는 컨테이너를 중지하고 `/data` 전체를 백업합니다. SQLite 본체와 WAL, 첨부파일, 자동 생성된 세션 키가 포함되므로 백업 파일도 비밀값처럼 보호하세요. 직접 설정한 `.env`와 `SESSION_SECRET`은 별도로 보관하세요. `docker compose down -v`는 영구 볼륨도 삭제하므로 업데이트에 사용하지 않습니다.
+- Worker 배포 전에는 D1 복구 지점과 이전 배포 버전을 기록하고 첨부파일 저장소의 복구 방법을 확인합니다. D1 복구 범위에는 Durable Objects와 R2의 파일이 포함되지 않습니다.
+
+```sh
+mkdir -p -m 700 ../quilt-backups
+docker compose stop quilt
+docker compose run --rm --no-deps --user root -v "$PWD/../quilt-backups:/backup" quilt \
+  tar -czf "/backup/quilt-$(date +%Y%m%d-%H%M%S).tar.gz" -C /data .
+docker compose up -d --build
+```
+
+공개 프로필로 실행 중이면 마지막 명령에 `docker compose --profile public up -d --build`를 사용하세요. 컨테이너를 교체해도 같은 볼륨의 계정과 문서, 자동 생성된 키를 유지합니다.
+
+Docker 복구 시 이전 버전의 소스와 설정을 준비하고 별도 Compose 프로젝트의 빈 볼륨에 백업을 풉니다. 기존 볼륨은 정상 동작을 확인할 때까지 유지하세요. 원본과 동일한 포트를 쓰므로 이전 서버는 중지합니다.
+
+```sh
+docker compose -p quilt-restore run --rm --no-deps --user root \
+  -v "$PWD/../quilt-backups:/backup:ro" quilt tar -xzf /backup/선택한백업.tar.gz -C /data
+docker compose -p quilt-restore up -d --build
+```
+
+복구 후 로그인, 문서 본문, 첨부파일, 게시 링크를 확인합니다. 실제 서비스를 열기 전에 별도 환경에서 복구를 연습하세요.

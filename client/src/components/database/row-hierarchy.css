@@ -1,0 +1,53 @@
+.qdb-settings-content > label.qdb-settings-checkbox {
+  flex-direction: row;
+  align-items: center;
+}
+.qdb-hierarchy-dialog.qdb-settings {
+  width: min(420px, calc(100% - 24px));
+}
+.qdb-hierarchy-dialog > .qdb-settings-content {
+  min-height: 0;
+}
+.qdb-hierarchy-dialog .qdb-settings-content > p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.qdb-hierarchy-dialog > footer > .qdb-danger {
+  margin-right: 0;
+}
+.qdb-row-hierarchy {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0 18px;
+  font-size: 13px;
+}
+.qdb-row-hierarchy-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.qdb-row-hierarchy-group > span {
+  min-width: 80px;
+  color: var(--text-secondary);
+}
+.qdb-row-hierarchy-group > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 6px;
+  overflow-wrap: anywhere;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.qdb-row-hierarchy-group > button:hover {
+  background: var(--bg-hover);
+}

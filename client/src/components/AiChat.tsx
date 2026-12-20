@@ -1,5 +1,6 @@
+import { PageIconMark, readPageGlyph } from './PageIconMark';
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { BsReverseLayoutSidebarInsetReverse } from "react-icons/bs";
+import { BsReverseLayoutSidebarInsetReverse } from 'react-icons/bs';
 import { useAppContext } from '../App';
 import { searchUsers } from '../lib/api';
 import * as api from '../lib/api';
@@ -92,7 +93,7 @@ const URL_ENTITIES: Record<string, string> = {
 function escapeHtml(value: string): string {
   return value.replace(
     /[<>"']|&(?!(?:#\d{1,7}|#[Xx][\da-fA-F]{1,6}|\w+);)/g,
-    ch => HTML_ESCAPES[ch]
+    (ch) => HTML_ESCAPES[ch],
   );
 }
 
@@ -102,21 +103,24 @@ function escapeHtml(value: string): string {
  * decoded back into a scheme by the browser.
  */
 function escapeUrlAttr(value: string): string {
-  return value.replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]);
+  return value.replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
 }
 
 /** Decodes the numeric and named character references browsers resolve in attributes. */
 function decodeEntities(value: string): string {
-  return value.replace(/&(#\d{1,7}|#[Xx][\da-fA-F]{1,6}|[a-zA-Z][\dA-Za-z]*);?/g, (match, body: string) => {
-    if (body.charAt(0) === '#') {
-      const hex = body.charAt(1) === 'x' || body.charAt(1) === 'X';
-      const code = hex ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
-      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return match;
-      return String.fromCodePoint(code);
-    }
-    const named = URL_ENTITIES[body.toLowerCase()];
-    return named === undefined ? match : named;
-  });
+  return value.replace(
+    /&(#\d{1,7}|#[Xx][\da-fA-F]{1,6}|[a-zA-Z][\dA-Za-z]*);?/g,
+    (match, body: string) => {
+      if (body.charAt(0) === '#') {
+        const hex = body.charAt(1) === 'x' || body.charAt(1) === 'X';
+        const code = hex ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+        if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return match;
+        return String.fromCodePoint(code);
+      }
+      const named = URL_ENTITIES[body.toLowerCase()];
+      return named === undefined ? match : named;
+    },
+  );
 }
 
 /** Drops the whitespace and control characters browsers ignore inside a URL. */
@@ -142,7 +146,10 @@ function sanitizeUrl(url: string | null | undefined): string | null {
   if (colon !== -1) {
     // A ':' after the first '/', '?' or '#' belongs to the path, not to a scheme.
     const boundary = probe.search(/[/?#]/);
-    if ((boundary === -1 || colon < boundary) && !SAFE_URL_SCHEMES.includes(probe.slice(0, colon + 1))) {
+    if (
+      (boundary === -1 || colon < boundary) &&
+      !SAFE_URL_SCHEMES.includes(probe.slice(0, colon + 1))
+    ) {
       return null;
     }
   }
@@ -244,22 +251,31 @@ function ThinkingBlock({ text, isStreaming }: { text: string; isStreaming: boole
   }, [currentTitle]);
 
   const label = isStreaming
-    ? (displayTitle || t('aiChat.thinkingInProgress'))
+    ? displayTitle || t('aiChat.thinkingInProgress')
     : t('aiChat.thinkingDone');
 
   return (
     <div className="ai-thinking">
       <button className="ai-thinking-toggle" onClick={() => setOpen(!open)}>
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" style={{ color: 'var(--text-secondary)' }}>
-          <path d="M8 1.385c-2.23 0-4.035 1.793-4.035 3.985 0 .782.193 1.525.56 2.147.09.161.181.312.281.473.454.725.86 1.386.86 2.08a.63.63 0 0 0 .624.625.63.63 0 0 0 .625-.625c.01-1.064-.553-1.972-1.041-2.75l-.27-.448a3 3 0 0 1-.389-1.512C5.215 3.853 6.46 2.625 8 2.625s2.785 1.228 2.785 2.735c0 .558-.137 1.084-.39 1.512l-.269.449-.01.016c-.475.773-1.03 1.675-1.03 2.723a.63.63 0 0 0 .55.62v.015h.074a.63.63 0 0 0 .625-.625c0-.684.406-1.355.859-2.08v-.002l.001-.001q.067-.117.139-.233t.141-.237c.367-.622.56-1.365.56-2.147 0-2.202-1.815-3.985-4.035-3.985m-1.6 10.19a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h3.2a.63.63 0 0 0 .625-.625.63.63 0 0 0-.625-.625zm.8 1.8a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h1.6A.63.63 0 0 0 9.425 14a.63.63 0 0 0-.625-.625z"/>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <path d="M8 1.385c-2.23 0-4.035 1.793-4.035 3.985 0 .782.193 1.525.56 2.147.09.161.181.312.281.473.454.725.86 1.386.86 2.08a.63.63 0 0 0 .624.625.63.63 0 0 0 .625-.625c.01-1.064-.553-1.972-1.041-2.75l-.27-.448a3 3 0 0 1-.389-1.512C5.215 3.853 6.46 2.625 8 2.625s2.785 1.228 2.785 2.735c0 .558-.137 1.084-.39 1.512l-.269.449-.01.016c-.475.773-1.03 1.675-1.03 2.723a.63.63 0 0 0 .55.62v.015h.074a.63.63 0 0 0 .625-.625c0-.684.406-1.355.859-2.08v-.002l.001-.001q.067-.117.139-.233t.141-.237c.367-.622.56-1.365.56-2.147 0-2.202-1.815-3.985-4.035-3.985m-1.6 10.19a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h3.2a.63.63 0 0 0 .625-.625.63.63 0 0 0-.625-.625zm.8 1.8a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h1.6A.63.63 0 0 0 9.425 14a.63.63 0 0 0-.625-.625z" />
         </svg>
         <span className={`ai-thinking-label${animating ? ' slide-up' : ''}`}>{label}</span>
         <svg
-          width="16" height="16" viewBox="0 0 16 16" fill="currentColor"
+          width="16"
+          height="16"
+          viewBox="0 0 16 16"
+          fill="currentColor"
           className={`ai-thinking-chevron${open ? ' open' : ''}`}
           style={{ color: 'var(--text-muted)' }}
         >
-          <path d="M6.722 3.238a.625.625 0 1 0-.884.884L9.716 8l-3.878 3.878a.625.625 0 0 0 .884.884l4.32-4.32a.625.625 0 0 0 0-.884z"/>
+          <path d="M6.722 3.238a.625.625 0 1 0-.884.884L9.716 8l-3.878 3.878a.625.625 0 0 0 .884.884l4.32-4.32a.625.625 0 0 0 0-.884z" />
         </svg>
       </button>
       {open && (
@@ -333,29 +349,42 @@ function getTextBeforeCursor(el: HTMLElement): string {
   return text;
 }
 
-const PAGE_ICON_SVG = '<svg width="14" height="14" viewBox="4.12 2.37 11.75 15.25" fill="currentColor"><path d="M13.3 14.25a.55.55 0 0 1-.55.55h-5.5a.55.55 0 1 1 0-1.1h5.5a.55.55 0 0 1 .55.55m-.55-1.95a.55.55 0 1 0 0-1.1h-5.5a.55.55 0 0 0 0 1.1z"/><path d="M6.25 2.375A2.125 2.125 0 0 0 4.125 4.5v11c0 1.174.951 2.125 2.125 2.125h7.5a2.125 2.125 0 0 0 2.125-2.125V8.121c0-.563-.224-1.104-.622-1.502L11.63 2.997a2.13 2.13 0 0 0-1.502-.622zM5.375 4.5c0-.483.392-.875.875-.875h3.7V6.25A2.05 2.05 0 0 0 12 8.3h2.625v7.2a.875.875 0 0 1-.875.875h-7.5a.875.875 0 0 1-.875-.875zm8.691 2.7H12a.95.95 0 0 1-.95-.95V4.184z"/></svg>';
+const PAGE_ICON_SVG =
+  '<svg width="14" height="14" viewBox="4.12 2.37 11.75 15.25" fill="currentColor"><path d="M13.3 14.25a.55.55 0 0 1-.55.55h-5.5a.55.55 0 1 1 0-1.1h5.5a.55.55 0 0 1 .55.55m-.55-1.95a.55.55 0 1 0 0-1.1h-5.5a.55.55 0 0 0 0 1.1z"/><path d="M6.25 2.375A2.125 2.125 0 0 0 4.125 4.5v11c0 1.174.951 2.125 2.125 2.125h7.5a2.125 2.125 0 0 0 2.125-2.125V8.121c0-.563-.224-1.104-.622-1.502L11.63 2.997a2.13 2.13 0 0 0-1.502-.622zM5.375 4.5c0-.483.392-.875.875-.875h3.7V6.25A2.05 2.05 0 0 0 12 8.3h2.625v7.2a.875.875 0 0 1-.875.875h-7.5a.875.875 0 0 1-.875-.875zm8.691 2.7H12a.95.95 0 0 1-.95-.95V4.184z"/></svg>';
 
 function MentionIcon({ item }: { item: MentionItem }) {
   if (item.type === 'page') {
     if (item.icon) {
-      return <span className="ai-mention-item-icon ai-mention-icon-emoji">{item.icon}</span>;
+      return <span className="ai-mention-item-icon ai-mention-icon-emoji"><PageIconMark icon={item.icon} /></span>;
     }
-    return <span className="ai-mention-item-icon ai-mention-icon-svg" dangerouslySetInnerHTML={{ __html: PAGE_ICON_SVG }} />;
+    return (
+      <span
+        className="ai-mention-item-icon ai-mention-icon-svg"
+        dangerouslySetInnerHTML={{ __html: PAGE_ICON_SVG }}
+      />
+    );
   }
   const letter = (item.name || item.secondary || '?').charAt(0).toUpperCase();
   return <span className="ai-mention-item-icon ai-mention-icon-avatar">{letter}</span>;
 }
 
-function formatDate(ts: number, locale: 'ko' | 'en', t: (key: string, params?: Record<string, string | number>) => string): string {
+function formatDate(
+  ts: number,
+  locale: 'ko' | 'en',
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
   const d = new Date(ts);
   const now = new Date();
   const diff = now.getTime() - ts;
   if (diff < 60000) return t('aiChat.justNow');
   if (diff < 3600000) return t('aiChat.minutesAgo', { count: Math.floor(diff / 60000) });
   if (diff < 86400000) return t('aiChat.hoursAgo', { count: Math.floor(diff / 3600000) });
-  return d.toLocaleDateString(locale === 'ko' ? 'ko-KR' : 'en-US', d.getFullYear() === now.getFullYear()
-    ? { month: 'numeric', day: 'numeric' }
-    : { year: 'numeric', month: 'numeric', day: 'numeric' });
+  return d.toLocaleDateString(
+    locale === 'ko' ? 'ko-KR' : 'en-US',
+    d.getFullYear() === now.getFullYear()
+      ? { month: 'numeric', day: 'numeric' }
+      : { year: 'numeric', month: 'numeric', day: 'numeric' },
+  );
 }
 
 export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModified }: Props) {
@@ -369,8 +398,11 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [includeContext, setIncludeContext] = useState(true);
   const [thinkingEnabled, setThinkingEnabled] = useState(() => {
-    try { return localStorage.getItem(THINKING_KEY) === 'true'; }
-    catch { return false; }
+    try {
+      return localStorage.getItem(THINKING_KEY) === 'true';
+    } catch {
+      return false;
+    }
   });
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -402,23 +434,23 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   onPageModifiedRef.current = onPageModified;
 
   // Flatten all models with provider info
-  const allModels = providers.flatMap(p =>
-    p.models.map(m => ({ ...m, provider: p.provider, providerName: p.name }))
+  const allModels = providers.flatMap((p) =>
+    p.models.map((m) => ({ ...m, provider: p.provider, providerName: p.name })),
   );
-  const currentModel = allModels.find(m => m.id === selectedModel);
+  const currentModel = allModels.find((m) => m.id === selectedModel);
   const supportsThinking = currentModel?.supportsThinking ?? false;
 
   // Fetch available models + restore saved model
   useEffect(() => {
     fetch('/api/ai/models')
-      .then(r => r.json())
-      .then(data => {
+      .then((r) => r.json())
+      .then((data) => {
         const list: ProviderInfo[] = data.providers || [];
         setProviders(list);
         if (list.length > 0) {
           const saved = localStorage.getItem(MODEL_KEY);
-          const allMs = list.flatMap(p => p.models);
-          const initial = (saved && allMs.some(m => m.id === saved)) ? saved : allMs[0]?.id || '';
+          const allMs = list.flatMap((p) => p.models);
+          const initial = saved && allMs.some((m) => m.id === saved) ? saved : allMs[0]?.id || '';
           setSelectedModel(initial);
         }
       })
@@ -428,9 +460,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   // Save current session when messages change
   useEffect(() => {
     if (messages.length === 0) return;
-    setSessions(prev => {
-      const existing = prev.findIndex(s => s.id === currentSessionId);
-      const title = messages[0].content.slice(0, 30) + (messages[0].content.length > 30 ? '...' : '');
+    setSessions((prev) => {
+      const existing = prev.findIndex((s) => s.id === currentSessionId);
+      const title =
+        messages[0].content.slice(0, 30) + (messages[0].content.length > 30 ? '...' : '');
       const session: ChatSession = {
         id: currentSessionId,
         title,
@@ -466,7 +499,11 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   useEffect(() => {
     if (!showModelPicker && !showHistory) return;
     const handler = (e: MouseEvent) => {
-      if (showModelPicker && modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
+      if (
+        showModelPicker &&
+        modelPickerRef.current &&
+        !modelPickerRef.current.contains(e.target as Node)
+      ) {
         setShowModelPicker(false);
       }
       if (showHistory && historyRef.current && !historyRef.current.contains(e.target as Node)) {
@@ -484,25 +521,35 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     if (mentionQuery === null) return [];
     const q = mentionQuery.toLowerCase();
     return pageList
-      .filter(p => !q || p.title.toLowerCase().includes(q))
+      .filter((p) => !q || p.title.toLowerCase().includes(q))
       .slice(0, 5)
-      .map(p => ({ type: 'page' as const, id: p.id, name: p.title || t('common.untitled'), icon: p.icon || '' }));
+      .map((p) => ({
+        type: 'page' as const,
+        id: p.id,
+        name: p.title || t('common.untitled'),
+        icon: p.icon || '',
+      }));
   }, [mentionQuery, pageList, t]);
 
   // Fetch users with debounce
   useEffect(() => {
-    if (mentionQuery === null) { setUsers([]); return; }
+    if (mentionQuery === null) {
+      setUsers([]);
+      return;
+    }
     clearTimeout(userFetchTimer.current);
     userFetchTimer.current = setTimeout(async () => {
       try {
         const { users: found } = await searchUsers(mentionQuery);
-        setUsers(found.map(u => ({
-          type: 'user' as const,
-          id: u.id,
-          name: u.name || u.username,
-          icon: '',
-          secondary: u.username,
-        })));
+        setUsers(
+          found.map((u) => ({
+            type: 'user' as const,
+            id: u.id,
+            name: u.name || u.username,
+            icon: '',
+            secondary: u.username,
+          })),
+        );
       } catch {
         setUsers([]);
       }
@@ -521,8 +568,12 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   useEffect(() => {
     if (mentionQuery === null) return;
     const handler = (e: MouseEvent) => {
-      if (mentionMenuRef.current && !mentionMenuRef.current.contains(e.target as Node) &&
-          inputRef.current && !inputRef.current.contains(e.target as Node)) {
+      if (
+        mentionMenuRef.current &&
+        !mentionMenuRef.current.contains(e.target as Node) &&
+        inputRef.current &&
+        !inputRef.current.contains(e.target as Node)
+      ) {
         setMentionQuery(null);
       }
     };
@@ -530,12 +581,15 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     return () => document.removeEventListener('mousedown', handler);
   }, [mentionQuery]);
 
-  const getProviderForModel = useCallback((modelId: string) => {
-    for (const p of providers) {
-      if (p.models.some(m => m.id === modelId)) return p.provider;
-    }
-    return '';
-  }, [providers]);
+  const getProviderForModel = useCallback(
+    (modelId: string) => {
+      for (const p of providers) {
+        if (p.models.some((m) => m.id === modelId)) return p.provider;
+      }
+      return '';
+    },
+    [providers],
+  );
 
   // ── @ detection on input ──
   const detectMention = useCallback(() => {
@@ -544,7 +598,8 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     const atIdx = textBefore.lastIndexOf('@');
     if (atIdx !== -1) {
       const charBefore = atIdx > 0 ? textBefore[atIdx - 1] : '';
-      const isValid = atIdx === 0 || charBefore === ' ' || charBefore === '\n' || charBefore === '\u00A0';
+      const isValid =
+        atIdx === 0 || charBefore === ' ' || charBefore === '\n' || charBefore === '\u00A0';
       const query = textBefore.slice(atIdx + 1);
       if (isValid && !query.includes(' ') && !query.includes('\n')) {
         setMentionQuery(query);
@@ -610,7 +665,9 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     iconSpan.className = 'ai-pill-icon';
     if (item.type === 'page') {
       if (item.icon) {
-        iconSpan.textContent = item.icon;
+        const glyph = readPageGlyph(item.icon);
+        iconSpan.textContent = glyph?.text ?? item.icon;
+        if (glyph) iconSpan.style.color = glyph.color;
         iconSpan.classList.add('ai-pill-icon-emoji');
       } else {
         iconSpan.innerHTML = PAGE_ICON_SVG;
@@ -659,7 +716,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     if (!provider) return;
 
     const userMsg: Message = { role: 'user', content: trimmed };
-    setMessages(prev => [...prev, userMsg, { role: 'assistant', content: '' }]);
+    setMessages((prev) => [...prev, userMsg, { role: 'assistant', content: '' }]);
     el.innerHTML = '';
     setIsEmpty(true);
     loadingRef.current = true;
@@ -671,16 +728,16 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     let mentionedPages: { id: string; title: string; content: string }[] = [];
     if (mentionedPageIds.length > 0) {
       const fetched = await Promise.all(
-        mentionedPageIds.map(async id => {
+        mentionedPageIds.map(async (id) => {
           try {
             const data = await api.fetchPage(id);
             return { id, title: data.title || '', content: data.content || '' };
           } catch {
             return { id, title: '', content: '' };
           }
-        })
+        }),
       );
-      mentionedPages = fetched.filter(c => c.content);
+      mentionedPages = fetched.filter((c) => c.content);
     }
 
     const allMessages = [...messagesRef.current, userMsg];
@@ -695,8 +752,8 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
         body: JSON.stringify({
           provider,
           model: selectedModel,
-          messages: allMessages.map(m => ({ role: m.role, content: m.content })),
-          pageContext: (ic && pc) ? pc : null,
+          messages: allMessages.map((m) => ({ role: m.role, content: m.content })),
+          pageContext: ic && pc ? pc : null,
           mentionedPages: mentionedPages.length > 0 ? mentionedPages : undefined,
           promptType: 'chat',
           thinking: thinkingParam,
@@ -712,9 +769,12 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
         } catch {
           if (errText) errMsg = errText.slice(0, 200);
         }
-        setMessages(prev => {
+        setMessages((prev) => {
           const copy = [...prev];
-          copy[copy.length - 1] = { role: 'assistant', content: t('aiChat.errorPrefix', { message: errMsg }) };
+          copy[copy.length - 1] = {
+            role: 'assistant',
+            content: t('aiChat.errorPrefix', { message: errMsg }),
+          };
           return copy;
         });
         loadingRef.current = false;
@@ -724,7 +784,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
 
       const reader = res.body?.getReader();
       if (!reader) {
-        setMessages(prev => {
+        setMessages((prev) => {
           const copy = [...prev];
           copy[copy.length - 1] = { role: 'assistant', content: t('aiChat.readResponseFailed') };
           return copy;
@@ -764,7 +824,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
             switch (data.type) {
               case 'thinking':
                 thinkingText += data.text;
-                setMessages(prev => {
+                setMessages((prev) => {
                   const copy = [...prev];
                   copy[copy.length - 1] = buildMsg();
                   return copy;
@@ -774,11 +834,14 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 assistantText += data.text;
                 const last = segments[segments.length - 1];
                 if (last && last.type === 'text') {
-                  segments = [...segments.slice(0, -1), { type: 'text', text: last.text + data.text }];
+                  segments = [
+                    ...segments.slice(0, -1),
+                    { type: 'text', text: last.text + data.text },
+                  ];
                 } else {
                   segments = [...segments, { type: 'text', text: data.text }];
                 }
-                setMessages(prev => {
+                setMessages((prev) => {
                   const copy = [...prev];
                   copy[copy.length - 1] = buildMsg();
                   return copy;
@@ -787,10 +850,16 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
               }
               case 'tool_start':
                 setToolStatus(`${getToolLabel(data.name, t)}...`);
-                if (!toolCallsList.some(c => c.name === data.name)) {
-                  toolCallsList = [...toolCallsList, { name: data.name, label: getToolLabel(data.name, t) }];
-                  segments = [...segments, { type: 'tool', name: data.name, label: getToolLabel(data.name, t) }];
-                  setMessages(prev => {
+                if (!toolCallsList.some((c) => c.name === data.name)) {
+                  toolCallsList = [
+                    ...toolCallsList,
+                    { name: data.name, label: getToolLabel(data.name, t) },
+                  ];
+                  segments = [
+                    ...segments,
+                    { type: 'tool', name: data.name, label: getToolLabel(data.name, t) },
+                  ];
+                  setMessages((prev) => {
                     const copy = [...prev];
                     copy[copy.length - 1] = buildMsg();
                     return copy;
@@ -808,8 +877,14 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 break;
               case 'error':
                 assistantText += `\n\n${t('aiChat.errorPrefix', { message: data.message })}`;
-                segments = [...segments, { type: 'text', text: `\n\n${t('aiChat.errorPrefix', { message: data.message })}` }];
-                setMessages(prev => {
+                segments = [
+                  ...segments,
+                  {
+                    type: 'text',
+                    text: `\n\n${t('aiChat.errorPrefix', { message: data.message })}`,
+                  },
+                ];
+                setMessages((prev) => {
                   const copy = [...prev];
                   copy[copy.length - 1] = buildMsg();
                   return copy;
@@ -823,9 +898,12 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : t('aiChat.networkError');
-      setMessages(prev => {
+      setMessages((prev) => {
         const copy = [...prev];
-        copy[copy.length - 1] = { role: 'assistant', content: t('aiChat.errorPrefix', { message: msg }) };
+        copy[copy.length - 1] = {
+          role: 'assistant',
+          content: t('aiChat.errorPrefix', { message: msg }),
+        };
         return copy;
       });
     }
@@ -836,37 +914,40 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   }, [selectedModel, getProviderForModel, thinkingEnabled, supportsThinking, t]);
 
   // ── Keyboard handling ──
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (composingRef.current) return;
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (composingRef.current) return;
 
-    if (mentionQuery !== null && allMentionItems.length > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setMentionIndex(prev => Math.min(prev + 1, allMentionItems.length - 1));
-        return;
+      if (mentionQuery !== null && allMentionItems.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setMentionIndex((prev) => Math.min(prev + 1, allMentionItems.length - 1));
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setMentionIndex((prev) => Math.max(prev - 1, 0));
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          insertMentionPill(allMentionItems[mentionIndex]);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setMentionQuery(null);
+          return;
+        }
       }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setMentionIndex(prev => Math.max(prev - 1, 0));
-        return;
-      }
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        insertMentionPill(allMentionItems[mentionIndex]);
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setMentionQuery(null);
-        return;
-      }
-    }
 
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  }, [handleSend, mentionQuery, allMentionItems, mentionIndex, insertMentionPill]);
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        handleSend();
+      }
+    },
+    [handleSend, mentionQuery, allMentionItems, mentionIndex, insertMentionPill],
+  );
 
   // ── Session management ──
   const handleNewChat = useCallback(() => {
@@ -876,30 +957,36 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
     if (inputRef.current) inputRef.current.innerHTML = '';
   }, []);
 
-  const handleLoadSession = useCallback((session: ChatSession) => {
-    setMessages(session.messages);
-    setCurrentSessionId(session.id);
-    setToolStatus(null);
-    setShowHistory(false);
-    // Restore model if available
-    if (session.model && allModels.some(m => m.id === session.model)) {
-      setSelectedModel(session.model);
-    }
-    if (inputRef.current) inputRef.current.innerHTML = '';
-  }, [allModels]);
+  const handleLoadSession = useCallback(
+    (session: ChatSession) => {
+      setMessages(session.messages);
+      setCurrentSessionId(session.id);
+      setToolStatus(null);
+      setShowHistory(false);
+      // Restore model if available
+      if (session.model && allModels.some((m) => m.id === session.model)) {
+        setSelectedModel(session.model);
+      }
+      if (inputRef.current) inputRef.current.innerHTML = '';
+    },
+    [allModels],
+  );
 
-  const handleDeleteSession = useCallback((sessionId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setSessions(prev => {
-      const next = prev.filter(s => s.id !== sessionId);
-      persistSessions(next);
-      return next;
-    });
-    if (sessionId === currentSessionId) {
-      setMessages([]);
-      setCurrentSessionId(generateId());
-    }
-  }, [currentSessionId]);
+  const handleDeleteSession = useCallback(
+    (sessionId: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      setSessions((prev) => {
+        const next = prev.filter((s) => s.id !== sessionId);
+        persistSessions(next);
+        return next;
+      });
+      if (sessionId === currentSessionId) {
+        setMessages([]);
+        setCurrentSessionId(generateId());
+      }
+    },
+    [currentSessionId],
+  );
 
   const handleSelectModel = useCallback((modelId: string) => {
     setSelectedModel(modelId);
@@ -908,7 +995,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   }, []);
 
   const handleToggleThinking = useCallback(() => {
-    setThinkingEnabled(prev => {
+    setThinkingEnabled((prev) => {
       const next = !prev;
       localStorage.setItem(THINKING_KEY, String(next));
       return next;
@@ -936,9 +1023,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   }, []);
 
   // Conversation title from first user message
-  const chatTitle = messages.length > 0
-    ? (messages[0].content.slice(0, 24) + (messages[0].content.length > 24 ? '...' : ''))
-    : t('aiChat.newChat');
+  const chatTitle =
+    messages.length > 0
+      ? messages[0].content.slice(0, 24) + (messages[0].content.length > 24 ? '...' : '')
+      : t('aiChat.newChat');
 
   const hasPages = pageResults.length > 0;
   const hasUsers = users.length > 0;
@@ -949,14 +1037,30 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
       <div className="ai-chat-header">
         <div className="ai-chat-header-left" ref={historyRef}>
           <div className="ai-avatar">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z" strokeLinejoin="round"/>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+            >
+              <path
+                d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z"
+                strokeLinejoin="round"
+              />
             </svg>
           </div>
           <button className="ai-chat-title-btn" onClick={() => setShowHistory(!showHistory)}>
             <span>{chatTitle}</span>
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" className={`ai-history-chevron${showHistory ? ' open' : ''}`}>
-              <path d="M4.238 6.722a.625.625 0 0 1 .884-.884L8 8.716l2.878-2.878a.625.625 0 0 1 .884.884l-3.32 3.32a.625.625 0 0 1-.884 0z"/>
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="currentColor"
+              className={`ai-history-chevron${showHistory ? ' open' : ''}`}
+            >
+              <path d="M4.238 6.722a.625.625 0 0 1 .884-.884L8 8.716l2.878-2.878a.625.625 0 0 1 .884.884l-3.32 3.32a.625.625 0 0 1-.884 0z" />
             </svg>
           </button>
           {showHistory && (
@@ -968,7 +1072,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 <div className="ai-history-empty">{t('aiChat.historyEmpty')}</div>
               ) : (
                 <div className="ai-history-list">
-                  {sessions.map(s => (
+                  {sessions.map((s) => (
                     <div
                       key={s.id}
                       className={`ai-history-item${s.id === currentSessionId ? ' active' : ''}`}
@@ -976,7 +1080,9 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                     >
                       <div className="ai-history-item-info">
                         <span className="ai-history-item-title">{s.title}</span>
-                        <span className="ai-history-item-date">{formatDate(s.updatedAt, locale, t)}</span>
+                        <span className="ai-history-item-date">
+                          {formatDate(s.updatedAt, locale, t)}
+                        </span>
                       </div>
                       <button
                         className="ai-history-item-delete"
@@ -984,7 +1090,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                         title={t('aiChat.deleteHistory')}
                       >
                         <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
-                          <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
+                          <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884" />
                         </svg>
                       </button>
                     </div>
@@ -997,24 +1103,28 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
         <div className="ai-chat-header-actions">
           <button className="ai-header-btn" onClick={handleNewChat} title={t('aiChat.newAiChat')}>
             <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
-              <path d="m16.774 4.341-.59.589-1.109-1.11.596-.594a.784.784 0 0 1 1.103 0c.302.302.302.8 0 1.102z"/>
-              <path d="M8.65 12.462l6.816-6.813-1.11-1.11-6.822 6.808a1.1 1.1 0 0 0-.236.393l-.289.932c-.052.196.131.38.315.314l.932-.288a.9.9 0 0 0 .394-.236"/>
-              <path d="M4.375 6.25c0-1.036.84-1.875 1.875-1.875H11a.625.625 0 1 0 0-1.25H6.25A3.125 3.125 0 0 0 3.125 6.25v7.5c0 1.726 1.4 3.125 3.125 3.125h7.5c1.726 0 3.125-1.4 3.125-3.125V9a.625.625 0 1 0-1.25 0v4.75c0 1.036-.84 1.875-1.875 1.875h-7.5a1.875 1.875 0 0 1-1.875-1.875z"/>
+              <path d="m16.774 4.341-.59.589-1.109-1.11.596-.594a.784.784 0 0 1 1.103 0c.302.302.302.8 0 1.102z" />
+              <path d="M8.65 12.462l6.816-6.813-1.11-1.11-6.822 6.808a1.1 1.1 0 0 0-.236.393l-.289.932c-.052.196.131.38.315.314l.932-.288a.9.9 0 0 0 .394-.236" />
+              <path d="M4.375 6.25c0-1.036.84-1.875 1.875-1.875H11a.625.625 0 1 0 0-1.25H6.25A3.125 3.125 0 0 0 3.125 6.25v7.5c0 1.726 1.4 3.125 3.125 3.125h7.5c1.726 0 3.125-1.4 3.125-3.125V9a.625.625 0 1 0-1.25 0v4.75c0 1.036-.84 1.875-1.875 1.875h-7.5a1.875 1.875 0 0 1-1.875-1.875z" />
             </svg>
           </button>
-          <button className="ai-header-btn" onClick={onToggleMode} title={mode === 'popup' ? t('aiChat.switchToSidebar') : t('aiChat.switchToPopup')}>
+          <button
+            className="ai-header-btn"
+            onClick={onToggleMode}
+            title={mode === 'popup' ? t('aiChat.switchToSidebar') : t('aiChat.switchToPopup')}
+          >
             {mode === 'popup' ? (
               <BsReverseLayoutSidebarInsetReverse />
             ) : (
-                <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
-                  <path d="M11.93 9.125a.5.5 0 0 0-.5.5v3.75a.5.5 0 0 0 .5.5h3.145a.5.5 0 0 0 .5-.5v-3.75a.5.5 0 0 0-.5-.5z"/>
-                  <path d="M4.5 4.125A2.125 2.125 0 0 0 2.375 6.25v7.5c0 1.174.951 2.125 2.125 2.125h11a2.125 2.125 0 0 0 2.125-2.125v-7.5A2.125 2.125 0 0 0 15.5 4.125zM3.625 6.25c0-.483.392-.875.875-.875h11c.483 0 .875.392.875.875v7.5a.875.875 0 0 1-.875.875h-11a.875.875 0 0 1-.875-.875z"/>
-                </svg>
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
+                <path d="M11.93 9.125a.5.5 0 0 0-.5.5v3.75a.5.5 0 0 0 .5.5h3.145a.5.5 0 0 0 .5-.5v-3.75a.5.5 0 0 0-.5-.5z" />
+                <path d="M4.5 4.125A2.125 2.125 0 0 0 2.375 6.25v7.5c0 1.174.951 2.125 2.125 2.125h11a2.125 2.125 0 0 0 2.125-2.125v-7.5A2.125 2.125 0 0 0 15.5 4.125zM3.625 6.25c0-.483.392-.875.875-.875h11c.483 0 .875.392.875.875v7.5a.875.875 0 0 1-.875.875h-11a.875.875 0 0 1-.875-.875z" />
+              </svg>
             )}
           </button>
           <button className="ai-header-btn" onClick={onClose} title={t('aiChat.hideChat')}>
             <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
-              <path d="M4 9.375a.625.625 0 1 0 0 1.25h12a.625.625 0 1 0 0-1.25z"/>
+              <path d="M4 9.375a.625.625 0 1 0 0 1.25h12a.625.625 0 1 0 0-1.25z" />
             </svg>
           </button>
         </div>
@@ -1025,8 +1135,19 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
         {messages.length === 0 && (
           <div className="ai-empty">
             <div className="ai-empty-icon">
-              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" opacity="0.4">
-                <path d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z" strokeLinejoin="round"/>
+              <svg
+                width="36"
+                height="36"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1"
+                opacity="0.4"
+              >
+                <path
+                  d="M12 2L9.5 9.5 2 12l7.5 2.5L12 22l2.5-7.5L22 12l-7.5-2.5L12 2z"
+                  strokeLinejoin="round"
+                />
               </svg>
             </div>
             <span>{t('aiChat.emptyPrompt')}</span>
@@ -1035,9 +1156,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
         {messages.map((m, i) => (
           <div key={i} className={`ai-msg ai-msg-${m.role}`}>
             {m.role === 'user' ? (
-              <div className="ai-msg-bubble">
-                {m.content}
-              </div>
+              <div className="ai-msg-bubble">{m.content}</div>
             ) : (
               <>
                 {m.thinking && (
@@ -1049,18 +1168,25 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 {m.segments && m.segments.length > 0 ? (
                   m.segments.map((seg, j) =>
                     seg.type === 'text' ? (
-                      <div key={j} className="ai-msg-content ai-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(seg.text) }} />
+                      <div
+                        key={j}
+                        className="ai-msg-content ai-markdown"
+                        dangerouslySetInnerHTML={{ __html: renderMarkdown(seg.text) }}
+                      />
                     ) : (
                       <div key={j} className="ai-tool-inline">
                         <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
-                          <path d="M7.3 1.075a1.25 1.25 0 0 1 1.4 0l1.225.817a1.25 1.25 0 0 0 .559.2l1.46.2a1.25 1.25 0 0 1 .99.99l.2 1.46c.03.202.1.392.2.559l.817 1.224a1.25 1.25 0 0 1 0 1.401l-.816 1.224a1.25 1.25 0 0 0-.201.56l-.2 1.459a1.25 1.25 0 0 1-.99.99l-1.46.2a1.25 1.25 0 0 0-.56.201l-1.224.816a1.25 1.25 0 0 1-1.401 0l-1.224-.816a1.25 1.25 0 0 0-.56-.2l-1.459-.2a1.25 1.25 0 0 1-.99-.99l-.2-1.46a1.25 1.25 0 0 0-.201-.56L1.075 8.7a1.25 1.25 0 0 1 0-1.401l.816-1.224a1.25 1.25 0 0 0 .2-.56l.2-1.459a1.25 1.25 0 0 1 .99-.99l1.46-.2a1.25 1.25 0 0 0 .56-.201z"/>
+                          <path d="M7.3 1.075a1.25 1.25 0 0 1 1.4 0l1.225.817a1.25 1.25 0 0 0 .559.2l1.46.2a1.25 1.25 0 0 1 .99.99l.2 1.46c.03.202.1.392.2.559l.817 1.224a1.25 1.25 0 0 1 0 1.401l-.816 1.224a1.25 1.25 0 0 0-.201.56l-.2 1.459a1.25 1.25 0 0 1-.99.99l-1.46.2a1.25 1.25 0 0 0-.56.201l-1.224.816a1.25 1.25 0 0 1-1.401 0l-1.224-.816a1.25 1.25 0 0 0-.56-.2l-1.459-.2a1.25 1.25 0 0 1-.99-.99l-.2-1.46a1.25 1.25 0 0 0-.201-.56L1.075 8.7a1.25 1.25 0 0 1 0-1.401l.816-1.224a1.25 1.25 0 0 0 .2-.56l.2-1.459a1.25 1.25 0 0 1 .99-.99l1.46-.2a1.25 1.25 0 0 0 .56-.201z" />
                         </svg>
                         <span>{seg.label}</span>
                       </div>
-                    )
+                    ),
                   )
                 ) : m.content ? (
-                  <div className="ai-msg-content ai-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />
+                  <div
+                    className="ai-msg-content ai-markdown"
+                    dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }}
+                  />
                 ) : loading ? (
                   <div className="ai-msg-skeleton">
                     <div className="ai-skeleton-line" style={{ width: '100%' }} />
@@ -1075,12 +1201,21 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                       title={t('aiChat.copyResponse')}
                     >
                       {copiedIdx === i ? (
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
                           <polyline points="20 6 9 17 4 12" />
                         </svg>
                       ) : (
                         <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
-                          <path d="M3.25 1.375c-1.036 0-1.875.84-1.875 1.875v6c0 1.036.84 1.875 1.875 1.875h1.625v1.625c0 1.036.84 1.875 1.875 1.875h6c1.036 0 1.875-.84 1.875-1.875v-6c0-1.036-.84-1.875-1.875-1.875h-1.625V3.25c0-1.036-.84-1.875-1.875-1.875zM2.625 3.25c0-.345.28-.625.625-.625h6c.345 0 .625.28.625.625v1.625H6.75c-1.036 0-1.875.84-1.875 1.875v3.125H3.25a.625.625 0 0 1-.625-.625zm3.5 3.5c0-.345.28-.625.625-.625h6c.345 0 .625.28.625.625v6c0 .345-.28.625-.625.625h-6a.625.625 0 0 1-.625-.625z"/>
+                          <path d="M3.25 1.375c-1.036 0-1.875.84-1.875 1.875v6c0 1.036.84 1.875 1.875 1.875h1.625v1.625c0 1.036.84 1.875 1.875 1.875h6c1.036 0 1.875-.84 1.875-1.875v-6c0-1.036-.84-1.875-1.875-1.875h-1.625V3.25c0-1.036-.84-1.875-1.875-1.875zM2.625 3.25c0-.345.28-.625.625-.625h6c.345 0 .625.28.625.625v1.625H6.75c-1.036 0-1.875.84-1.875 1.875v3.125H3.25a.625.625 0 0 1-.625-.625zm3.5 3.5c0-.345.28-.625.625-.625h6c.345 0 .625.28.625.625v6c0 .345-.28.625-.625.625h-6a.625.625 0 0 1-.625-.625z" />
                         </svg>
                       )}
                     </button>
@@ -1107,9 +1242,17 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
             <div className="ai-context-chips">
               <button className="ai-context-chip" onClick={() => setIncludeContext(false)}>
                 <span className="ai-chip-icon">{'\uD83D\uDCC4'}</span>
-                <span className="ai-chip-label">{pageContext.title || t('aiChat.currentPage')}</span>
-                <svg className="ai-chip-x" width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
-                  <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884"/>
+                <span className="ai-chip-label">
+                  {pageContext.title || t('aiChat.currentPage')}
+                </span>
+                <svg
+                  className="ai-chip-x"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                >
+                  <path d="M12.642 3.358a.625.625 0 0 0-.884 0L8 7.116 4.242 3.358a.625.625 0 1 0-.884.884L7.116 8l-3.758 3.758a.625.625 0 0 0 .884.884L8 8.884l3.758 3.758a.625.625 0 1 0 .884-.884L8.884 8l3.758-3.758a.625.625 0 0 0 0-.884" />
                 </svg>
               </button>
             </div>
@@ -1126,7 +1269,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                       key={`p-${item.id}`}
                       className={`ai-mention-item${i === mentionIndex ? ' selected' : ''}`}
                       onMouseEnter={() => setMentionIndex(i)}
-                      onMouseDown={(e) => { e.preventDefault(); insertMentionPill(item); }}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        insertMentionPill(item);
+                      }}
                     >
                       <MentionIcon item={item} />
                       <span className="ai-mention-item-name">{item.name}</span>
@@ -1144,7 +1290,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                         key={`u-${item.id}`}
                         className={`ai-mention-item${idx === mentionIndex ? ' selected' : ''}`}
                         onMouseEnter={() => setMentionIndex(idx)}
-                        onMouseDown={(e) => { e.preventDefault(); insertMentionPill(item); }}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          insertMentionPill(item);
+                        }}
                       >
                         <MentionIcon item={item} />
                         <span className="ai-mention-item-name">{item.name}</span>
@@ -1166,9 +1315,17 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
             contentEditable
             suppressContentEditableWarning
             data-placeholder={t('aiChat.inputPlaceholder')}
-            onInput={() => { detectMention(); checkEmpty(); }}
-            onCompositionStart={() => { composingRef.current = true; }}
-            onCompositionEnd={() => { composingRef.current = false; detectMention(); }}
+            onInput={() => {
+              detectMention();
+              checkEmpty();
+            }}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              detectMention();
+            }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             spellCheck={false}
@@ -1176,9 +1333,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
 
           <div className="ai-input-toolbar">
             <div className="ai-toolbar-left">
-              {providers.length === 0 && (
-                <span className="ai-no-key">{t('aiChat.noApiKey')}</span>
-              )}
+              {providers.length === 0 && <span className="ai-no-key">{t('aiChat.noApiKey')}</span>}
             </div>
             <div className="ai-toolbar-right" ref={modelPickerRef}>
               <button
@@ -1190,10 +1345,10 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
               </button>
               {showModelPicker && (
                 <div className="ai-model-picker">
-                  {providers.map(p => (
+                  {providers.map((p) => (
                     <div key={p.provider} className="ai-model-group">
                       <div className="ai-model-group-label">{p.name}</div>
-                      {p.models.map(m => (
+                      {p.models.map((m) => (
                         <button
                           key={m.id}
                           className={`ai-model-option${m.id === selectedModel ? ' selected' : ''}`}
@@ -1201,7 +1356,16 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                         >
                           {m.name}
                           {m.id === selectedModel && (
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                            <svg
+                              width="14"
+                              height="14"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.5"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
                               <polyline points="20 6 9 17 4 12" />
                             </svg>
                           )}
@@ -1215,10 +1379,16 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 className={`ai-thinking-btn${thinkingEnabled && supportsThinking ? ' active' : ''}${!supportsThinking ? ' disabled' : ''}`}
                 onClick={handleToggleThinking}
                 disabled={!supportsThinking}
-                title={supportsThinking ? (thinkingEnabled ? t('aiChat.thinkingDisable') : t('aiChat.thinkingEnable')) : t('aiChat.thinkingUnsupported')}
+                title={
+                  supportsThinking
+                    ? thinkingEnabled
+                      ? t('aiChat.thinkingDisable')
+                      : t('aiChat.thinkingEnable')
+                    : t('aiChat.thinkingUnsupported')
+                }
               >
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-                  <path d="M8 1.385c-2.23 0-4.035 1.793-4.035 3.985 0 .782.193 1.525.56 2.147.09.161.181.312.281.473.454.725.86 1.386.86 2.08a.63.63 0 0 0 .624.625.63.63 0 0 0 .625-.625c.01-1.064-.553-1.972-1.041-2.75l-.27-.448a3 3 0 0 1-.389-1.512C5.215 3.853 6.46 2.625 8 2.625s2.785 1.228 2.785 2.735c0 .558-.137 1.084-.39 1.512l-.269.449-.01.016c-.475.773-1.03 1.675-1.03 2.723a.63.63 0 0 0 .55.62v.015h.074a.63.63 0 0 0 .625-.625c0-.684.406-1.355.859-2.08v-.002l.001-.001q.067-.117.139-.233t.141-.237c.367-.622.56-1.365.56-2.147 0-2.202-1.815-3.985-4.035-3.985m-1.6 10.19a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h3.2a.63.63 0 0 0 .625-.625.63.63 0 0 0-.625-.625zm.8 1.8a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h1.6A.63.63 0 0 0 9.425 14a.63.63 0 0 0-.625-.625z"/>
+                  <path d="M8 1.385c-2.23 0-4.035 1.793-4.035 3.985 0 .782.193 1.525.56 2.147.09.161.181.312.281.473.454.725.86 1.386.86 2.08a.63.63 0 0 0 .624.625.63.63 0 0 0 .625-.625c.01-1.064-.553-1.972-1.041-2.75l-.27-.448a3 3 0 0 1-.389-1.512C5.215 3.853 6.46 2.625 8 2.625s2.785 1.228 2.785 2.735c0 .558-.137 1.084-.39 1.512l-.269.449-.01.016c-.475.773-1.03 1.675-1.03 2.723a.63.63 0 0 0 .55.62v.015h.074a.63.63 0 0 0 .625-.625c0-.684.406-1.355.859-2.08v-.002l.001-.001q.067-.117.139-.233t.141-.237c.367-.622.56-1.365.56-2.147 0-2.202-1.815-3.985-4.035-3.985m-1.6 10.19a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h3.2a.63.63 0 0 0 .625-.625.63.63 0 0 0-.625-.625zm.8 1.8a.63.63 0 0 0-.625.625.63.63 0 0 0 .625.625h1.6A.63.63 0 0 0 9.425 14a.63.63 0 0 0-.625-.625z" />
                 </svg>
               </button>
               <button
@@ -1227,7 +1397,7 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
                 disabled={isEmpty || loading || providers.length === 0}
               >
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-                  <path d="M8.53 2.22a.75.75 0 0 0-1.06 0L3.15 6.54A.75.75 0 0 0 4.21 7.6l3.04-3.04v8.737c0 .388.336.703.75.703s.75-.315.75-.703V4.56l3.04 3.04a.75.75 0 0 0 1.06-1.061z"/>
+                  <path d="M8.53 2.22a.75.75 0 0 0-1.06 0L3.15 6.54A.75.75 0 0 0 4.21 7.6l3.04-3.04v8.737c0 .388.336.703.75.703s.75-.315.75-.703V4.56l3.04 3.04a.75.75 0 0 0 1.06-1.061z" />
                 </svg>
               </button>
             </div>
@@ -1238,12 +1408,20 @@ export function AiChat({ mode, onToggleMode, onClose, pageContext, onPageModifie
   );
 }
 
-function getToolLabel(name: string, t: (key: string, params?: Record<string, string | number>) => string): string {
+function getToolLabel(
+  name: string,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
   switch (name) {
-    case 'search_pages': return t('aiChat.tool.searchPages');
-    case 'read_page': return t('aiChat.tool.readPage');
-    case 'create_page': return t('aiChat.tool.createPage');
-    case 'update_blocks': return t('aiChat.tool.updateBlocks');
-    default: return name;
+    case 'search_pages':
+      return t('aiChat.tool.searchPages');
+    case 'read_page':
+      return t('aiChat.tool.readPage');
+    case 'create_page':
+      return t('aiChat.tool.createPage');
+    case 'update_blocks':
+      return t('aiChat.tool.updateBlocks');
+    default:
+      return name;
   }
 }

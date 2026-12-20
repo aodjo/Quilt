@@ -2,15 +2,21 @@ name: Deploy
 
 # main is the release line: anything that lands here goes live.
 #
-# Nothing should be pushed to main directly — open a pull request from develop,
-# let CI pass, then merge. The pull_request trigger in ci.yml is what makes that
-# check meaningful.
+# Under git-flow, main only ever receives a merge from a release/* or hotfix/*
+# branch. Nothing is pushed to it directly and nothing is merged from a feature
+# branch — open the pull request from the release branch, let CI pass, merge.
+# The pull_request trigger in ci.yml is what makes that check meaningful.
 on:
   push:
     branches: [main]
   # Manual re-run, for redeploying an unchanged commit after a config or secret
   # change on the Cloudflare side.
   workflow_dispatch:
+
+# Tagging the released commit needs write access to the repository. Everything
+# else here only reads.
+permissions:
+  contents: write
 
 # Never let two deploys race. A cancelled deploy is recoverable; two wrangler
 # uploads interleaving is not.
@@ -19,52 +25,63 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   deploy:
-    name: Build and deploy to Cloudflare
+    needs: verify
+    name: Deploy verified build to Cloudflare
     runs-on: ubuntu-latest
     environment: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      # Gate the deploy on the tests rather than trusting that CI already ran.
-      # A direct push to main, or a merge that skipped checks, would otherwise
-      # deploy untested code.
-      - name: Install client
-        run: npm ci
-        working-directory: client
-
-      - name: Client tests
-        run: npm test
-        working-directory: client
-
-      - name: Build client
-        run: npm run build
-        working-directory: client
-
-      - name: Install worker
-        run: npm ci
-        working-directory: worker
-
-      - name: Worker typecheck
-        run: npm run typecheck
-        working-directory: worker
-
-      # Schema first. Deploying code that expects a column the database does not
-      # have yet is the one ordering that breaks production.
-      - name: Apply D1 migrations
-        uses: cloudflare/wrangler-action@v3
+      - uses: actions/download-artifact@v4
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          workingDirectory: worker
-          command: d1 migrations apply quilt --remote
+          name: client-dist
+          path: client/dist
+
+      - name: Install pinned Wrangler
+        run: npm ci
+        working-directory: worker
+
+      # Use the same local CLI version as the startup check.
+      - name: Apply D1 migrations
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npm run migrate:remote
 
       - name: Deploy worker
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          workingDirectory: worker
-          command: deploy
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npm run deploy
+
+      # Tagged AFTER the deploy succeeds, so a tag means "this shipped" rather
+      # than "someone intended to ship this". A failed deploy leaves no tag and
+      # the same version can be tried again.
+      #
+      # The version comes from client/package.json, which a release branch bumps
+      # as its first commit. Re-running the workflow on an unchanged commit finds
+      # the tag already present and does nothing.
+      - name: Tag the release
+        run: |
+          version="v$(node -p "require('./client/package.json').version")"
+          if git rev-parse "$version" >/dev/null 2>&1; then
+            echo "$version already tagged; nothing to do."
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$version" -m "Release $version"
+          git push origin "$version"
+          echo "Tagged $version"

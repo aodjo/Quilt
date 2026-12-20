@@ -56,9 +56,12 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const t = useCallback((key: string, params?: Params) => {
-    return translate(locale, key, params);
-  }, [locale]);
+  const t = useCallback(
+    (key: string, params?: Params) => {
+      return translate(locale, key, params);
+    },
+    [locale],
+  );
 
   const value = useMemo(() => ({ locale, setLocale, t }), [locale, setLocale, t]);
 

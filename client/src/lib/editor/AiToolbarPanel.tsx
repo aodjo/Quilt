@@ -88,34 +88,85 @@ interface AiCategory {
   actions: AiAction[];
 }
 
-function getAiCategories(t: (key: string, params?: Record<string, string | number>) => string): AiCategory[] {
+function getAiCategories(
+  t: (key: string, params?: Record<string, string | number>) => string,
+): AiCategory[] {
   return [
     {
       label: t('aiToolbar.category.edit'),
       actions: [
-        { id: 'improve', label: t('aiToolbar.action.improve'), icon: <Pencil {...ICON} />, prompt: 'improve' },
+        {
+          id: 'improve',
+          label: t('aiToolbar.action.improve'),
+          icon: <Pencil {...ICON} />,
+          prompt: 'improve',
+        },
         { id: 'fix', label: t('aiToolbar.action.fix'), icon: <Pencil {...ICON} />, prompt: 'fix' },
-        { id: 'shorter', label: t('aiToolbar.action.shorter'), icon: <Pencil {...ICON} />, prompt: 'shorter' },
-        { id: 'longer', label: t('aiToolbar.action.longer'), icon: <Pencil {...ICON} />, prompt: 'longer' },
+        {
+          id: 'shorter',
+          label: t('aiToolbar.action.shorter'),
+          icon: <Pencil {...ICON} />,
+          prompt: 'shorter',
+        },
+        {
+          id: 'longer',
+          label: t('aiToolbar.action.longer'),
+          icon: <Pencil {...ICON} />,
+          prompt: 'longer',
+        },
       ],
     },
     {
       label: t('aiToolbar.category.transform'),
       actions: [
-        { id: 'summarize', label: t('aiToolbar.action.summarize'), icon: <FileText {...ICON} />, prompt: 'summarize' },
-        { id: 'explain', label: t('aiToolbar.action.explain'), icon: <FileText {...ICON} />, prompt: 'explain' },
+        {
+          id: 'summarize',
+          label: t('aiToolbar.action.summarize'),
+          icon: <FileText {...ICON} />,
+          prompt: 'summarize',
+        },
+        {
+          id: 'explain',
+          label: t('aiToolbar.action.explain'),
+          icon: <FileText {...ICON} />,
+          prompt: 'explain',
+        },
         // No dedicated prompt file exists, so the generic custom prompt runs with
         // the instruction carried in the message content.
-        { id: 'action-items', label: t('aiToolbar.action.actionItems'), icon: <CheckSquare {...ICON} />, prompt: 'custom', promptPrefix: t('aiToolbar.action.actionItems') },
+        {
+          id: 'action-items',
+          label: t('aiToolbar.action.actionItems'),
+          icon: <CheckSquare {...ICON} />,
+          prompt: 'custom',
+          promptPrefix: t('aiToolbar.action.actionItems'),
+        },
       ],
     },
     {
       label: t('aiToolbar.category.translate'),
       actions: [
         // The target language travels in the message content; the prompt file is shared.
-        { id: 'translate-en', label: t('aiToolbar.action.translateEn'), icon: <Pencil {...ICON} />, prompt: 'translate', promptPrefix: t('aiToolbar.prompt.translateEn') },
-        { id: 'translate-ko', label: t('aiToolbar.action.translateKo'), icon: <Pencil {...ICON} />, prompt: 'translate', promptPrefix: t('aiToolbar.prompt.translateKo') },
-        { id: 'translate-ja', label: t('aiToolbar.action.translateJa'), icon: <Pencil {...ICON} />, prompt: 'translate', promptPrefix: t('aiToolbar.prompt.translateJa') },
+        {
+          id: 'translate-en',
+          label: t('aiToolbar.action.translateEn'),
+          icon: <Pencil {...ICON} />,
+          prompt: 'translate',
+          promptPrefix: t('aiToolbar.prompt.translateEn'),
+        },
+        {
+          id: 'translate-ko',
+          label: t('aiToolbar.action.translateKo'),
+          icon: <Pencil {...ICON} />,
+          prompt: 'translate',
+          promptPrefix: t('aiToolbar.prompt.translateKo'),
+        },
+        {
+          id: 'translate-ja',
+          label: t('aiToolbar.action.translateJa'),
+          icon: <Pencil {...ICON} />,
+          prompt: 'translate',
+          promptPrefix: t('aiToolbar.prompt.translateJa'),
+        },
       ],
     },
   ];
@@ -131,7 +182,7 @@ interface Props {
 
 export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, onClose }: Props) {
   const { t } = useI18n();
-  const { state, dispatch, saveSnapshot } = useEditorContext();
+  const { outline, dispatch, saveSnapshot } = useEditorContext();
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -167,121 +218,130 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
     return () => document.removeEventListener('keydown', handler);
   }, [onClose, loading]);
 
-  const executeAi = useCallback(async (actionId: string, customPrompt?: string) => {
-    if (loading) return;
-    setLoading(true);
-    setResult(null);
-    setError(null);
+  const executeAi = useCallback(
+    async (actionId: string, customPrompt?: string) => {
+      if (loading) return;
+      setLoading(true);
+      setResult(null);
+      setError(null);
 
-    try {
-      const modelsRes = await fetch('/api/ai/models');
-      const modelsData = await modelsRes.json();
-      const providers = modelsData.providers || [];
-      if (providers.length === 0) {
-        setError(t('aiToolbar.noApiKey'));
-        setLoading(false);
-        return;
-      }
-
-      const provider = providers[0].provider;
-      const model = providers[0].models[0]?.id;
-
-      const action = aiCategories.flatMap(c => c.actions).find(a => a.id === actionId);
-
-      // Get block content with styles
-      const blockContents: TextContent[][] = [];
-      for (const id of blockIds) {
-        const block = state.blocks.find(b => b.id === id);
-        if (block?.content) {
-          blockContents.push(block.content as TextContent[]);
+      try {
+        const modelsRes = await fetch('/api/ai/models');
+        const modelsData = await modelsRes.json();
+        const providers = modelsData.providers || [];
+        if (providers.length === 0) {
+          setError(t('aiToolbar.noApiKey'));
+          setLoading(false);
+          return;
         }
-      }
-      const contentJson = JSON.stringify(blockContents.flat());
 
-      let messageContent: string;
-      if (customPrompt) {
-        messageContent = `${customPrompt}\n\n${t('aiToolbar.targetContent')}:\n${contentJson}`;
-      } else if (action?.promptPrefix) {
-        messageContent = `${action.promptPrefix}\n\n${contentJson}`;
-      } else {
-        messageContent = contentJson;
-      }
+        const provider = providers[0].provider;
+        const model = providers[0].models[0]?.id;
 
-      // Must stay in the 'toolbar-<basename>' shape the server allowlists.
-      const promptType = customPrompt ? 'toolbar-custom' : `toolbar-${action?.prompt || 'custom'}`;
+        const action = aiCategories.flatMap((c) => c.actions).find((a) => a.id === actionId);
 
-      const res = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider,
-          model,
-          messages: [{ role: 'user', content: messageContent }],
-          promptType,
-        }),
-      });
+        // Get block content with styles
+        const blockContents: TextContent[][] = [];
+        for (const id of blockIds) {
+          const block = outline.blocks.find((b) => b.id === id);
+          if (block?.content) {
+            blockContents.push(block.content as TextContent[]);
+          }
+        }
+        const contentJson = JSON.stringify(blockContents.flat());
 
-      if (!res.ok) {
-        setError(t('aiToolbar.requestFailed'));
-        setLoading(false);
-        return;
-      }
+        let messageContent: string;
+        if (customPrompt) {
+          messageContent = `${customPrompt}\n\n${t('aiToolbar.targetContent')}:\n${contentJson}`;
+        } else if (action?.promptPrefix) {
+          messageContent = `${action.promptPrefix}\n\n${contentJson}`;
+        } else {
+          messageContent = contentJson;
+        }
 
-      const reader = res.body?.getReader();
-      if (!reader) {
-        setError(t('aiToolbar.requestFailed'));
-        setLoading(false);
-        return;
-      }
+        // Must stay in the 'toolbar-<basename>' shape the server allowlists.
+        const promptType = customPrompt
+          ? 'toolbar-custom'
+          : `toolbar-${action?.prompt || 'custom'}`;
 
-      const decoder = new TextDecoder();
-      let text = '';
-      let buffer = '';
-      let streamError: string | null = null;
+        const res = await fetch('/api/ai/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider,
+            model,
+            messages: [{ role: 'user', content: messageContent }],
+            promptType,
+          }),
+        });
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          try {
-            const data = JSON.parse(line.slice(6));
-            if (data.type === 'token') {
-              text += data.text;
-              setResult(text);
-            } else if (data.type === 'error') {
-              streamError = typeof data.message === 'string' ? data.message : '';
+        if (!res.ok) {
+          setError(t('aiToolbar.requestFailed'));
+          setLoading(false);
+          return;
+        }
+
+        const reader = res.body?.getReader();
+        if (!reader) {
+          setError(t('aiToolbar.requestFailed'));
+          setLoading(false);
+          return;
+        }
+
+        const decoder = new TextDecoder();
+        let text = '';
+        let buffer = '';
+        let streamError: string | null = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            try {
+              const data = JSON.parse(line.slice(6));
+              if (data.type === 'token') {
+                text += data.text;
+                setResult(text);
+              } else if (data.type === 'error') {
+                streamError = typeof data.message === 'string' ? data.message : '';
+              }
+            } catch {
+              /* skip */
             }
-          } catch { /* skip */ }
+          }
         }
-      }
 
-      // A stream that failed mid-flight leaves partial or empty output; show the
-      // failure instead of silently ending with nothing.
-      if (streamError !== null) {
-        setResult(null);
-        setError(streamError
-          ? `${t('aiToolbar.requestFailed')}: ${streamError}`
-          : t('aiToolbar.requestFailed'));
-        setLoading(false);
-        return;
-      }
+        // A stream that failed mid-flight leaves partial or empty output; show the
+        // failure instead of silently ending with nothing.
+        if (streamError !== null) {
+          setResult(null);
+          setError(
+            streamError
+              ? `${t('aiToolbar.requestFailed')}: ${streamError}`
+              : t('aiToolbar.requestFailed'),
+          );
+          setLoading(false);
+          return;
+        }
 
-      if (!text) {
-        setError(t('aiToolbar.requestFailed'));
-        setLoading(false);
-        return;
-      }
+        if (!text) {
+          setError(t('aiToolbar.requestFailed'));
+          setLoading(false);
+          return;
+        }
 
-      setResult(text);
-    } catch {
-      setError(t('aiToolbar.networkError'));
-    }
-    setLoading(false);
-  }, [loading, state.blocks, blockIds, aiCategories, t]);
+        setResult(text);
+      } catch {
+        setError(t('aiToolbar.networkError'));
+      }
+      setLoading(false);
+    },
+    [loading, outline.blocks, blockIds, aiCategories, t],
+  );
 
   const handleSubmit = useCallback(() => {
     if (!prompt.trim()) return;
@@ -314,9 +374,9 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       ref={containerRef}
       className="quilt-ai-panel"
       style={{ top: adjustedY, left: adjustedX }}
-      onMouseDown={e => e.stopPropagation()}
-      onMouseUp={e => e.stopPropagation()}
-      onClick={e => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onMouseUp={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
     >
       {/* Input area */}
       <div className="quilt-ai-panel-input-area">
@@ -326,8 +386,8 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
           className="quilt-ai-panel-input"
           placeholder={t('aiToolbar.inputPlaceholder')}
           value={prompt}
-          onChange={e => setPrompt(e.target.value)}
-          onKeyDown={e => {
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => {
             if (e.key === 'Enter' && prompt.trim()) {
               e.preventDefault();
               handleSubmit();
@@ -359,8 +419,12 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
         <div className="quilt-ai-panel-result quilt-ai-panel-error">
           <div className="quilt-ai-panel-result-text">{error}</div>
           <div className="quilt-ai-panel-result-actions">
-            <button className="quilt-ai-reject" onClick={() => setError(null)}>{t('aiToolbar.retry')}</button>
-            <button className="quilt-ai-reject" onClick={onClose}>{t('common.cancel')}</button>
+            <button className="quilt-ai-reject" onClick={() => setError(null)}>
+              {t('aiToolbar.retry')}
+            </button>
+            <button className="quilt-ai-reject" onClick={onClose}>
+              {t('common.cancel')}
+            </button>
           </div>
         </div>
       )}
@@ -370,9 +434,15 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
         <div className="quilt-ai-panel-result">
           <div className="quilt-ai-panel-result-text">{renderStyledContent(result)}</div>
           <div className="quilt-ai-panel-result-actions">
-            <button className="quilt-ai-accept" onClick={handleAccept}>{t('aiToolbar.replace')}</button>
-            <button className="quilt-ai-reject" onClick={() => setResult(null)}>{t('aiToolbar.retry')}</button>
-            <button className="quilt-ai-reject" onClick={onClose}>{t('common.cancel')}</button>
+            <button className="quilt-ai-accept" onClick={handleAccept}>
+              {t('aiToolbar.replace')}
+            </button>
+            <button className="quilt-ai-reject" onClick={() => setResult(null)}>
+              {t('aiToolbar.retry')}
+            </button>
+            <button className="quilt-ai-reject" onClick={onClose}>
+              {t('common.cancel')}
+            </button>
           </div>
         </div>
       )}
@@ -380,10 +450,10 @@ export function AiToolbarPanel({ x, y, selectedText: _selectedText, blockIds, on
       {/* Action menu - only show when not loading and no result or error */}
       {!loading && !result && !error && (
         <div className="quilt-ai-panel-menu">
-          {aiCategories.map(category => (
+          {aiCategories.map((category) => (
             <div key={category.label} className="quilt-ai-panel-category">
               <div className="quilt-ai-panel-category-label">{category.label}</div>
-              {category.actions.map(action => (
+              {category.actions.map((action) => (
                 <button
                   key={action.id}
                   className={`quilt-ai-panel-action${hoveredAction === action.id ? ' hovered' : ''}`}

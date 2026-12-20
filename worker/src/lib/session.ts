@@ -2,17 +2,132 @@
  * Sessions, replacing express-session.
  *
  * The cookie carries only an opaque id signed with HMAC-SHA256; the payload
- * lives in D1. That keeps revocation possible — changing a password can delete
- * a user's other session rows, which a self-contained signed-payload cookie
+ * lives in D1. That keeps revocation possible — deleting an account can drop
+ * every session row it holds, which a self-contained signed-payload cookie
  * could never support.
  */
 import type { Context } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import type { AppEnv, SessionData } from '../types';
+import type { AppEnv, SessionData, User } from '../types';
 import { getSession, putSession, deleteSession } from '../db/sessions';
+import { getUserById } from '../db/users';
+import { getSsoConfig } from '../db/config';
+import { isBlockedIdentity } from './access-policy';
 
 /** Cookie name. Unchanged from the Express deployment. */
 export const SESSION_COOKIE = 'connect.sid';
+export const ACCOUNTS_COOKIE = 'quilt.accounts';
+const MAX_BROWSER_ACCOUNTS = 8;
+interface BrowserSession {
+  sid: string;
+  token: string;
+  data: SessionData;
+}
+interface BrowserAccountSession extends BrowserSession {
+  user: User;
+}
+
+/** Credentials stay in signed, HttpOnly cookies and the server-side session store. */
+async function browserSessions(c: Context<AppEnv>): Promise<BrowserSession[]> {
+  if (!c.env.SESSION_SECRET) return [];
+  let tokens: string[] = [];
+  const raw = getCookie(c, ACCOUNTS_COOKIE);
+  if (raw && raw.length < 2048)
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length <= MAX_BROWSER_ACCOUNTS)
+        tokens = parsed.filter((v): v is string => typeof v === 'string' && v.length < 200);
+    } catch {
+      /* Ignore an invalid cookie. */
+    }
+  const active = getCookie(c, SESSION_COOKIE);
+  if (active) tokens.push(active);
+  const sessions: BrowserSession[] = [];
+  for (const token of new Set(tokens)) {
+    const sid = await unsign(token, c.env.SESSION_SECRET);
+    if (!sid) continue;
+    const data = await getSession(c.env.DB, sid);
+    if (!data) continue;
+    sessions.push({ sid, token, data });
+  }
+  return sessions;
+}
+
+export async function readBrowserAccountSessions(
+  c: Context<AppEnv>,
+): Promise<BrowserAccountSession[]> {
+  const sessions = await browserSessions(c);
+  if (!sessions.length) return [];
+  const policy = await getSsoConfig(c.env.DB),
+    accounts = new Map<string, BrowserAccountSession>();
+  for (const session of sessions) {
+    const user = await getUserById(c.env.DB, session.data.userId);
+    if (user && !isBlockedIdentity(user, policy, c.env.ADMIN_EMAIL))
+      accounts.set(user.id, { ...session, user });
+  }
+  return [...accounts.values()];
+}
+
+function writeBrowserAccounts(c: Context<AppEnv>, accounts: Array<{ token: string }>) {
+  if (!accounts.length) {
+    deleteCookie(c, ACCOUNTS_COOKIE, { path: '/', secure: isSecure(c) });
+    return;
+  }
+  setCookie(c, ACCOUNTS_COOKIE, JSON.stringify(accounts.map((a) => a.token)), {
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: isSecure(c),
+    path: '/',
+    maxAge: Math.floor(SESSION_TTL_MS / 1000),
+  });
+}
+
+export async function switchBrowserAccount(c: Context<AppEnv>, userId: string): Promise<boolean> {
+  const account = (await readBrowserAccountSessions(c)).find((a) => a.user.id === userId);
+  if (!account) return false;
+  await startSession(c, { ...account.data, createdAt: Date.now() });
+  return true;
+}
+
+export async function logoutBrowserAccount(c: Context<AppEnv>, userId: string): Promise<void> {
+  const accounts = await readBrowserAccountSessions(c),
+    active = await readSession(c);
+  for (const session of await browserSessions(c))
+    if (session.data.userId === userId) await deleteSession(c.env.DB, session.sid);
+  const remaining = accounts.filter((a) => a.user.id !== userId);
+  if (active?.data.userId === userId) {
+    deleteCookie(c, SESSION_COOKIE, { path: '/', secure: isSecure(c) });
+    if (remaining[0]) {
+      // Switch using a fresh request view that cannot re-import the removed account.
+      const next = remaining[0],
+        sid = newSessionId(),
+        token = await sign(sid, c.env.SESSION_SECRET!);
+      await putSession(
+        c.env.DB,
+        sid,
+        { ...next.data, createdAt: Date.now() },
+        Date.now() + SESSION_TTL_MS,
+      );
+      await deleteSession(c.env.DB, next.sid);
+      next.sid = sid;
+      next.token = token;
+      setCookie(c, SESSION_COOKIE, token, {
+        httpOnly: true,
+        sameSite: 'Lax',
+        secure: isSecure(c),
+        path: '/',
+        maxAge: Math.floor(SESSION_TTL_MS / 1000),
+      });
+    }
+  }
+  writeBrowserAccounts(c, remaining);
+}
+
+export async function logoutAllBrowserAccounts(c: Context<AppEnv>): Promise<void> {
+  for (const account of await browserSessions(c)) await deleteSession(c.env.DB, account.sid);
+  deleteCookie(c, SESSION_COOKIE, { path: '/', secure: isSecure(c) });
+  deleteCookie(c, ACCOUNTS_COOKIE, { path: '/', secure: isSecure(c) });
+}
 
 /** Session lifetime: 7 days, matching the Express cookie maxAge. */
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -81,7 +196,7 @@ async function unsign(value: string, secret: string): Promise<string | null> {
   // Re-derive the raw signature bytes from the presented base64url so verify()
   // does the comparison, instead of an early-exit string compare.
   const normalized = provided.replace(/-/g, '+').replace(/_/g, '/');
-  let raw: Uint8Array;
+  let raw: Uint8Array<ArrayBuffer>;
   try {
     const binary = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '='));
     raw = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
@@ -130,8 +245,7 @@ export async function readSession(
  * Always mints a new id rather than reusing whatever the browser presented.
  * That is what closes session fixation: an attacker who plants a session id in
  * a victim's browser gains nothing, because the id the victim ends up
- * authenticated under is one the attacker never saw. Callers must use this on
- * login AND after a password change.
+ * authenticated under is one the attacker never saw.
  *
  * @param c Hono context.
  * @param data Session payload to store.
@@ -140,18 +254,29 @@ export async function readSession(
 export async function startSession(c: Context<AppEnv>, data: SessionData): Promise<string> {
   const secret = c.env.SESSION_SECRET;
   if (!secret) throw new Error('SESSION_SECRET is not configured');
+  const accounts = await readBrowserAccountSessions(c);
 
   const sid = newSessionId();
   const expiresAt = Date.now() + SESSION_TTL_MS;
   await putSession(c.env.DB, sid, data, expiresAt);
 
-  setCookie(c, SESSION_COOKIE, await sign(sid, secret), {
+  const token = await sign(sid, secret);
+  setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'Lax',
     secure: isSecure(c),
     path: '/',
     maxAge: Math.floor(SESSION_TTL_MS / 1000),
   });
+  for (const previous of await browserSessions(c))
+    if (previous.data.userId === data.userId) await deleteSession(c.env.DB, previous.sid);
+  const remembered = accounts
+    .filter((account) => account.user.id !== data.userId)
+    .map((account) => ({ sid: account.sid, token: account.token }));
+  remembered.push({ sid, token });
+  for (const removed of remembered.slice(0, -MAX_BROWSER_ACCOUNTS))
+    await deleteSession(c.env.DB, removed.sid);
+  writeBrowserAccounts(c, remembered.slice(-MAX_BROWSER_ACCOUNTS));
 
   return sid;
 }

@@ -16,6 +16,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   contentToText,
+  inlineCodeRuns,
   splitContentAt,
   mergeContent,
   isSameStyles,
@@ -96,7 +97,7 @@ describe('splitContentAt invariants (every offset)', () => {
         assert.equal(
           contentToText(before) + contentToText(after),
           full,
-          `text lost or duplicated at offset ${offset} of ${full.length}`
+          `text lost or duplicated at offset ${offset} of ${full.length}`,
         );
       }
     });
@@ -107,16 +108,16 @@ describe('splitContentAt invariants (every offset)', () => {
         assert.equal(
           contentToText(mergeContent(before, after)),
           full,
-          `split/merge round trip broken at offset ${offset} of ${full.length}`
+          `split/merge round trip broken at offset ${offset} of ${full.length}`,
         );
       }
     });
 
     test(`${name}: no mention is duplicated or dropped at any offset`, () => {
-      const mentionIds = content.filter(c => c.type === 'mention').map(c => c.id);
+      const mentionIds = content.filter((c) => c.type === 'mention').map((c) => c.id);
       for (let offset = 0; offset <= full.length; offset++) {
         const [before, after] = splitContentAt(content, offset);
-        const seen = [...before, ...after].filter(c => c.type === 'mention').map(c => c.id);
+        const seen = [...before, ...after].filter((c) => c.type === 'mention').map((c) => c.id);
         assert.deepEqual(seen, mentionIds, `mention set changed at offset ${offset}`);
       }
     });
@@ -154,7 +155,11 @@ describe('splitContentAt placement', () => {
     const pageContent = [pageMention('p1', 'Home')];
     for (let offset = 1; offset <= 4; offset++) {
       const [before, after] = splitContentAt(pageContent, offset);
-      assert.deepEqual(before, pageContent, `offset ${offset} should keep the mention whole in before`);
+      assert.deepEqual(
+        before,
+        pageContent,
+        `offset ${offset} should keep the mention whole in before`,
+      );
       assert.deepEqual(after, []);
     }
 
@@ -163,7 +168,11 @@ describe('splitContentAt placement', () => {
     const userContent = [userMention('u1', 'ada')];
     for (let offset = 1; offset <= 4; offset++) {
       const [before, after] = splitContentAt(userContent, offset);
-      assert.deepEqual(before, userContent, `offset ${offset} should keep the mention whole in before`);
+      assert.deepEqual(
+        before,
+        userContent,
+        `offset ${offset} should keep the mention whole in before`,
+      );
       assert.deepEqual(after, []);
     }
   });
@@ -202,9 +211,9 @@ describe('isSameStyles', () => {
     assert.equal(
       isSameStyles(
         { bold: false, italic: false, code: false, underline: false, strikethrough: false },
-        {}
+        {},
       ),
-      true
+      true,
     );
   });
 
@@ -343,5 +352,32 @@ describe('mergeContent', () => {
     assert.equal(same.length, 1);
     const diff = mergeContent([txt('a', { link: 'https://x' })], [txt('b', { link: 'https://y' })]);
     assert.equal(diff.length, 2);
+  });
+});
+
+describe('inlineCodeRuns', () => {
+  test('converts single backtick pairs without losing surrounding text', () => {
+    assert.deepEqual(inlineCodeRuns('값은 `sda` + `가 나`!'), [
+      { type: 'text', text: '값은 ', styles: {} },
+      { type: 'text', text: 'sda', styles: { code: true } },
+      { type: 'text', text: ' + ', styles: {} },
+      { type: 'text', text: '가 나', styles: { code: true } },
+      { type: 'text', text: '!', styles: {} },
+    ]);
+  });
+
+  test('leaves unmatched delimiters, blank spans, escapes and fences alone', () => {
+    for (const text of ['`sda', '``', '` `', '\\`sda`', '``sda``', '```sda```', '`a\nb`']) {
+      assert.deepEqual(inlineCodeRuns(text), [{ type: 'text', text, styles: {} }]);
+    }
+    assert.deepEqual(inlineCodeRuns(''), []);
+  });
+
+  test('only formats the span closed by the current input', () => {
+    const before = '`untouched` `new';
+    assert.deepEqual(inlineCodeRuns(before + '`', before.length), [
+      { type: 'text', text: '`untouched` ', styles: {} },
+      { type: 'text', text: 'new', styles: { code: true } },
+    ]);
   });
 });

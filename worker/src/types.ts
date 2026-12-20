@@ -7,15 +7,44 @@
  * the mapping between the two lives in worker/src/db/ and nowhere else.
  */
 
+import type { LinkedDatabaseViewWrite } from './lib/database-linked';
+import type { DatabaseBlockWrite } from './db/database-blocks';
+import type { CommentTextAnchor } from './lib/comment-text-anchor';
+export type { CommentTextAnchor, CommentTextRange } from './lib/comment-text-anchor';
+export type { TrashListItem, TrashPreview } from './lib/trash-types';
+
 // ── Cloudflare bindings ──
 
+/** Storage operations shared by R2, Durable Objects and self-hosted files. */
+export interface UploadBucket {
+  get(key: string): Promise<{
+    body: ReadableStream; size: number; httpMetadata?: { contentType?: string }; httpEtag?: string;
+  } | null>;
+  put(key: string, body: ReadableStream | ArrayBuffer | Uint8Array<ArrayBuffer>,
+    options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  delete(keys: string | string[]): Promise<void>;
+}
+
 export interface Bindings {
+  QUILT_UPDATE_TOKEN?: string;
+  QUILT_UPDATE_REPOSITORY?: string;
+  SERVER_UPDATES?: import('./lib/server-update').ServerUpdates;
   /** D1 database holding every table in worker/migrations. */
   DB: D1Database;
-  /** R2 bucket holding uploaded images. Replaces the old on-disk uploads dir. */
-  BUCKET: R2Bucket;
+  /** Cloudflare assigns one room to each plaintext document. */
+  DOCUMENT_ROOMS?: DurableObjectNamespace;
+  BUCKET: UploadBucket;
   /** Static asset binding serving the built SPA from client/dist. */
-  ASSETS: Fetcher;
+  ASSETS?: Fetcher;
+  APPEND_LINKED_DATABASE_VIEW?: (write: LinkedDatabaseViewWrite, editorId: string) => void;
+  INSERT_DATABASE_BLOCK?: (write: DatabaseBlockWrite, actor: User) => void;
+  MOVE_DATABASE_SOURCE_TO_DOCUMENT?: (write: import('./db/database-source-move').DatabaseSourceMoveWrite, actor: User) => void;
+  RESTORE_LIVE_DOCUMENT?: (
+    pageId: string,
+    content: string,
+    contentUpdatedAt: number,
+    actor: User,
+  ) => { status: 'complete'; restored: boolean; updatedAt: number } | { status: 'conflict' } | null;
 
   /** Signs the session cookie. Required — the Worker rejects requests without it. */
   SESSION_SECRET?: string;
@@ -29,6 +58,23 @@ export interface Bindings {
    * only — an internal tool must not let any Google account self-register.
    */
   SSO_ALLOWED_DOMAINS?: string;
+  /**
+   * Optional administrator override. Otherwise resolved from the first setup.
+   *
+   * A missing address never grants admin access.
+   */
+  ADMIN_EMAIL?: string;
+  /**
+   * Absolute origin this deployment is reached at, e.g. http://localhost:8788.
+   *
+   * Only needed locally: `wrangler dev` rewrites the request URL to the first
+   * configured route, so without this the OAuth redirect_uri points at
+   * production. Unset in production, where the request URL is already right.
+   */
+  PUBLIC_ORIGIN?: string;
+  /** Optional outbound form mail. FORM_EMAIL_FROM must belong to a domain verified in Resend. */
+  FORM_EMAIL_FROM?: string;
+  RESEND_API_KEY?: string;
   NODE_ENV?: string;
 }
 
@@ -44,6 +90,7 @@ export interface Variables {
   locale: Locale;
   /** Translator bound to the resolved locale. */
   t: (key: string, params?: Record<string, string | number>) => string;
+  workspaceId?: string;
 }
 
 export type AppEnv = { Bindings: Bindings; Variables: Variables };
@@ -54,12 +101,14 @@ export type Locale = 'ko' | 'en';
 export type PageScope = 'personal' | 'team';
 export type PageType = 'doc' | 'database';
 
+/**
+ * An account.
+ *
+ * Local password hashes are stored separately and never included in a user object.
+ */
 export interface User {
   id: string;
   username: string;
-  /** Null for an SSO-only account that has never had a password. */
-  passwordHash: string | null;
-  mustChangePassword: boolean;
   name: string;
   profileImage: string;
   email: string | null;
@@ -71,10 +120,17 @@ export interface User {
   updatedAt: number;
 }
 
-/** User shape safe to return to a client: never carries passwordHash. */
-export type SafeUser = Omit<User, 'passwordHash' | 'mustChangePassword'>;
+/**
+ * User shape safe to return to a client.
+ *
+ * Identical to User now that no secret is stored on the row. Kept as a distinct
+ * name so the sanitising call sites still read as deliberate, and so adding a
+ * secret field later cannot silently start returning it.
+ */
+export type SafeUser = User;
 
 export interface Page {
+  workspaceId?: string | null;
   id: string;
   title: string;
   parentId: string | null;
@@ -86,6 +142,13 @@ export interface Page {
   ownerId: string | null;
   teamId: string | null;
   order: number;
+  /**
+   * The page's own key, wrapped by the owner's vault key.
+   *
+   * Null only for a page created before encryption existed. The server stores
+   * it and hands it back; it cannot open it.
+   */
+  wrappedKey: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -104,10 +167,20 @@ export interface Comment {
   authorId: string;
   authorName: string;
   parentId: string | null;
+  blockId?: string;
+  textAnchor?: CommentTextAnchor;
+  propertyId?: string;
+  /** Present only when the current reader requests their own read state. */
+  unread?: boolean;
+  /** Present for eligible threads in a signed-in reader's read state. */
+  muted?: boolean;
   resolved: boolean;
   createdAt: number;
+  editedAt?: number;
   reactions: Reaction[];
 }
+
+export type CommentNotificationMode = 'replies' | 'all';
 
 export interface Reaction {
   emoji: string;
@@ -116,10 +189,23 @@ export interface Reaction {
 }
 
 export interface Team {
+  workspaceId?: string | null;
+  isDefault?: boolean;
   id: string;
   name: string;
   ownerId: string | null;
   members: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Workspace {
+  memberCount?: number;
+  id: string;
+  name: string;
+  ownerId: string | null;
+  role: 'owner' | 'member' | 'guest';
+  defaultTeamId: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -154,11 +240,10 @@ export interface TrashItem {
   history: Array<{ filename: string; content: string; createdAt: number }>;
 }
 
+/** The metadata a reader may use to browse or filter authenticated Trash. */
 /** Session payload stored as JSON in sessions.sess. */
 export interface SessionData {
   userId: string;
-  /** Mirrors users.must_change_password so the gate needs no extra read. */
-  mustChangePassword: boolean;
   locale?: Locale;
   createdAt: number;
 }
@@ -171,7 +256,65 @@ export interface LoginBranding {
   description: string;
 }
 
+// ── End-to-end encryption ──
+
+/**
+ * A user's key material, as stored.
+ *
+ * Every field is produced and consumed on the device. The Worker persists them
+ * and hands them back at unlock; it has no code path that uses them, and must
+ * never grow one — these values are the only thing standing between the service
+ * operator and every note in the database.
+ *
+ * Mirrors StoredKeyMaterial in client/src/lib/crypto/keys.ts. The two must stay
+ * in step, because they are the same JSON on either side of the wire.
+ */
+export interface StoredKeyMaterial {
+  wrappedPrivateKey: string;
+  /** Not secret: other users need it to share a page with this one. */
+  publicKey: string;
+}
+
+/**
+ * One person's copy of a page key.
+ *
+ * Wrapped under an ECDH secret between sharedBy and userId, so the Worker
+ * relays it without being able to open it.
+ */
+export interface PageShare {
+  pageId: string;
+  userId: string;
+  wrappedKey: string;
+  /** Whose public key the recipient needs to derive the secret. */
+  sharedBy: string | null;
+}
+
+/** How a wrapper's key-encrypting key is derived on the device. */
+export type WrapperMethod = 'passkey' | 'drive' | 'recovery-key';
+
+/**
+ * One way into a vault.
+ *
+ * A user has several: a passkey per device, a file in their Drive app folder,
+ * optionally a recovery key on paper. Each seals the same vault key under a
+ * different secret, none of which the Worker ever receives.
+ *
+ * Mirrors VaultWrapper in client/src/lib/crypto/wrappers.ts.
+ */
+export interface VaultWrapper {
+  id: string;
+  method: WrapperMethod;
+  wrappedKey: string;
+  /** Re-derivation hints — a credential id, a Drive file id, a salt. Opaque. */
+  metadata: Record<string, unknown>;
+  label: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
 export interface SsoConfig {
+  /** Missing on deployments created before local login. */
+  mode?: 'local' | 'google';
   /** Google sign-in is offered only when this is true AND the secrets exist. */
   enabled: boolean;
   /**
@@ -180,4 +323,9 @@ export interface SsoConfig {
    * email's domain.
    */
   allowedDomains: string[];
+  /** Verified email addresses allowed to create an account without an invite. */
+  allowedEmails: string[];
+  /** Denied for new and existing accounts; the verified deployment admin is exempt. */
+  blockedEmails: string[];
+  blockedDomains: string[];
 }

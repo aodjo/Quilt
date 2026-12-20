@@ -12,7 +12,10 @@ export function Modal({ open, onClose, children }: ModalProps) {
   useEffect(() => {
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog:modal')) {
+        e.preventDefault();
+        onClose();
+      }
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
@@ -22,7 +25,7 @@ export function Modal({ open, onClose, children }: ModalProps) {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" onClick={e => e.stopPropagation()}>
+      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
         {children}
       </div>
     </div>
@@ -35,11 +38,20 @@ interface InputModalProps {
   title: string;
   placeholder?: string;
   defaultValue?: string;
+  maxLength?: number;
   onConfirm: (value: string) => void;
   onClose: () => void;
 }
 
-export function InputModal({ open, title, placeholder, defaultValue = '', onConfirm, onClose }: InputModalProps) {
+export function InputModal({
+  open,
+  title,
+  placeholder,
+  defaultValue = '',
+  maxLength,
+  onConfirm,
+  onClose,
+}: InputModalProps) {
   const { t } = useI18n();
   const [value, setValue] = useState(defaultValue);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -67,12 +79,19 @@ export function InputModal({ open, title, placeholder, defaultValue = '', onConf
         className="modal-input"
         value={value}
         placeholder={placeholder}
-        onChange={e => setValue(e.target.value)}
-        onKeyDown={e => { if (e.key === 'Enter') submit(); }}
+        maxLength={maxLength}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') submit();
+        }}
       />
       <div className="modal-actions">
-        <button className="modal-btn" onClick={onClose}>{t('common.cancel')}</button>
-        <button className="modal-btn primary" onClick={submit}>{t('common.confirm')}</button>
+        <button className="modal-btn" onClick={onClose}>
+          {t('common.cancel')}
+        </button>
+        <button className="modal-btn primary" onClick={submit}>
+          {t('common.confirm')}
+        </button>
       </div>
     </Modal>
   );
@@ -88,7 +107,14 @@ interface ConfirmModalProps {
   onClose: () => void;
 }
 
-export function ConfirmModal({ open, title, message, danger, onConfirm, onClose }: ConfirmModalProps) {
+export function ConfirmModal({
+  open,
+  title,
+  message,
+  danger,
+  onConfirm,
+  onClose,
+}: ConfirmModalProps) {
   const { t } = useI18n();
 
   return (
@@ -96,10 +122,15 @@ export function ConfirmModal({ open, title, message, danger, onConfirm, onClose 
       <div className="modal-title">{title}</div>
       <div className="modal-message">{message}</div>
       <div className="modal-actions">
-        <button className="modal-btn" onClick={onClose}>{t('common.cancel')}</button>
+        <button className="modal-btn" onClick={onClose}>
+          {t('common.cancel')}
+        </button>
         <button
           className={`modal-btn ${danger ? 'danger' : 'primary'}`}
-          onClick={() => { onConfirm(); onClose(); }}
+          onClick={() => {
+            onConfirm();
+            onClose();
+          }}
         >
           {t('common.confirm')}
         </button>

@@ -4,7 +4,7 @@
  * Handles parsing of JSON block data, markdown content,
  * and serialization back to JSON for storage.
  */
-import type { Block, InlineContent } from './types';
+import type { Block, InlineContent } from './block-types';
 import { createBlock } from './utils';
 
 /**
@@ -28,7 +28,7 @@ export const PARSE_ERROR_BLOCK_ID = '__quilt-parse-error__';
  * @returns True when the stored document failed to parse
  */
 export function isParseError(blocks: Block[]): boolean {
-  return blocks.length === 1 && blocks[0].id === PARSE_ERROR_BLOCK_ID;
+  return blocks.length === 1 && blocks[0]?.id === PARSE_ERROR_BLOCK_ID;
 }
 
 /**
@@ -68,15 +68,47 @@ function createParseErrorBlock(raw: string): Block {
  * @param raw - Raw content string to parse
  * @returns Array of Block objects, or a single parse-error block
  */
+/** First envelope byte: the AES-GCM version tag from lib/crypto/envelope.ts. */
+const ENVELOPE_V1 = 1;
+
+/** Shortest envelope: version byte, 96-bit nonce, 128-bit tag. */
+const ENVELOPE_MIN_BYTES = 1 + 12 + 16;
+
+/**
+ * Whether a stored value is an encryption envelope the editor cannot render.
+ *
+ * Base64 of a v1 envelope always starts 'A', which is neither '[' nor '{', so
+ * without this check it takes the legacy-markdown branch below.
+ *
+ * @param trimmed - Trimmed raw content
+ * @returns True when the value decodes to a v1 envelope
+ */
+function looksLikeEnvelope(trimmed: string): boolean {
+  // Cheap reject first: base64 only, and long enough to hold a sealed message.
+  if (trimmed.length < 40 || !/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed)) return false;
+  try {
+    const head = atob(trimmed.slice(0, 4));
+    // 3 bytes from 4 base64 chars; the version is the first of them.
+    return head.charCodeAt(0) === ENVELOPE_V1 && (trimmed.length / 4) * 3 >= ENVELOPE_MIN_BYTES;
+  } catch {
+    return false;
+  }
+}
+
 export function parseContent(raw: string): Block[] {
   if (!raw) return [createBlock('paragraph')];
 
   const trimmed = raw.trim();
+
+  // Ciphertext must never reach the markdown branch: it would mount the editor
+  // read-write and the first keystroke would save over the note.
+  if (looksLikeEnvelope(trimmed)) return [createParseErrorBlock(raw)];
+
   const looksLikeJson = trimmed.startsWith('[') || trimmed.startsWith('{');
 
   let blocks: Block[];
   if (!looksLikeJson) {
-    blocks = parseMarkdownToBlocks(raw);
+    blocks = parseLegacyMarkdown(raw);
   } else {
     let parsed: unknown;
     try {
@@ -89,10 +121,10 @@ export function parseContent(raw: string): Block[] {
 
     const wrapper = parsed as { format?: string; content?: string } | null;
     if (wrapper && wrapper.format === 'markdown') {
-      blocks = parseMarkdownToBlocks(wrapper.content || '');
+      blocks = parseLegacyMarkdown(wrapper.content || '');
     } else if (Array.isArray(parsed)) {
       try {
-        blocks = normalizeBlocks(parsed);
+        blocks = normalizeBlocks(parsed, legacyBlockIds(raw));
       } catch {
         // Valid JSON, but the block array is malformed beyond normalization.
         return [createParseErrorBlock(raw)];
@@ -107,6 +139,27 @@ export function parseContent(raw: string): Block[] {
   }
 
   return blocks;
+}
+
+// The same stored legacy document must have the same block IDs on every read.
+// Scope the fallback IDs to its source so a replaced document cannot reuse them.
+function legacyBlockIds(source: string) {
+  let prefix: string | undefined;
+  let index = 0;
+  return () => {
+    if (!prefix) {
+      let hash = 2166136261;
+      for (let offset = 0; offset < source.length; offset++)
+        hash = Math.imul(hash ^ source.charCodeAt(offset), 16777619);
+      prefix = `legacy-${source.length}-${(hash >>> 0).toString(36)}`;
+    }
+    return `${prefix}-${index++}`;
+  };
+}
+
+function parseLegacyMarkdown(source: string) {
+  const nextId = legacyBlockIds(source);
+  return parseMarkdownToBlocks(source).map((block) => ({ ...block, id: nextId() }));
 }
 
 /**
@@ -132,7 +185,7 @@ export function parseContent(raw: string): Block[] {
  * @param raw - Array of raw block-like objects
  * @returns Array of properly structured Block objects
  */
-function normalizeBlocks(raw: any[]): Block[] {
+function normalizeBlocks(raw: any[], nextId: () => string): Block[] {
   const result: Block[] = [];
 
   for (const b of raw) {
@@ -145,15 +198,21 @@ function normalizeBlocks(raw: any[]): Block[] {
       checked: b.props?.checked,
       ...(b.props?.latex ? { latex: b.props.latex } : {}),
       ...(b.props?.url ? { url: b.props.url } : {}),
+      ...(blockType === 'linkedDatabase' && typeof b.props?.linkedViewId === 'string'
+        ? { linkedViewId: b.props.linkedViewId }
+        : {}),
+      ...(blockType === 'linkedDatabase' && b.props?.linkedDisplay === 'page'
+        ? { linkedDisplay: 'page' as const }
+        : {}),
       ...(b.props?.language ? { language: b.props.language } : {}),
     };
 
     result.push({
-      id: b.id || crypto.randomUUID?.() || String(Math.random()),
+      id: b.id || nextId(),
       type: blockType,
       props: baseProps,
       content: normalizeContent(b.content),
-      children: b.children ? normalizeBlocks(b.children) : [],
+      children: b.children ? normalizeBlocks(b.children, nextId) : [],
     });
   }
 
@@ -177,9 +236,11 @@ function mapBlockType(type: string): Block['type'] {
     numberedListItem: 'numberedListItem',
     checkListItem: 'checkListItem',
     codeBlock: 'codeBlock',
+    toggle: 'toggle',
     quote: 'quote',
     mathBlock: 'mathBlock',
     urlEmbed: 'urlEmbed',
+    linkedDatabase: 'linkedDatabase',
   };
   return typeMap[type] || 'paragraph';
 }
@@ -251,9 +312,11 @@ function parseMarkdownToBlocks(markdown: string): Block[] {
   for (const line of lines) {
     if (line.startsWith('```')) {
       if (inCodeBlock) {
-        blocks.push(createBlock('codeBlock', {
-          content: [{ type: 'text', text: codeLines.join('\n'), styles: {} }],
-        }));
+        blocks.push(
+          createBlock('codeBlock', {
+            content: [{ type: 'text', text: codeLines.join('\n'), styles: {} }],
+          }),
+        );
         codeLines = [];
         inCodeBlock = false;
       } else {
@@ -267,50 +330,73 @@ function parseMarkdownToBlocks(markdown: string): Block[] {
       continue;
     }
 
-    if (line.startsWith('### ')) {
+    if (line.startsWith('#### ')) {
       blocks.push(createBlock('heading', {
-        props: { level: 3 },
-        content: [{ type: 'text', text: line.slice(4), styles: {} }],
+        props: { level: 4 },
+        content: [{ type: 'text', text: line.slice(5), styles: {} }],
       }));
+    } else if (line.startsWith('### ')) {
+      blocks.push(
+        createBlock('heading', {
+          props: { level: 3 },
+          content: [{ type: 'text', text: line.slice(4), styles: {} }],
+        }),
+      );
     } else if (line.startsWith('## ')) {
-      blocks.push(createBlock('heading', {
-        props: { level: 2 },
-        content: [{ type: 'text', text: line.slice(3), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('heading', {
+          props: { level: 2 },
+          content: [{ type: 'text', text: line.slice(3), styles: {} }],
+        }),
+      );
     } else if (line.startsWith('# ')) {
-      blocks.push(createBlock('heading', {
-        props: { level: 1 },
-        content: [{ type: 'text', text: line.slice(2), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('heading', {
+          props: { level: 1 },
+          content: [{ type: 'text', text: line.slice(2), styles: {} }],
+        }),
+      );
     } else if (line.startsWith('- [x] ') || line.startsWith('- [ ] ')) {
-      blocks.push(createBlock('checkListItem', {
-        props: { checked: line.startsWith('- [x] ') },
-        content: [{ type: 'text', text: line.slice(6), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('checkListItem', {
+          props: { checked: line.startsWith('- [x] ') },
+          content: [{ type: 'text', text: line.slice(6), styles: {} }],
+        }),
+      );
     } else if (line.startsWith('- ') || line.startsWith('* ')) {
-      blocks.push(createBlock('bulletListItem', {
-        content: [{ type: 'text', text: line.slice(2), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('bulletListItem', {
+          content: [{ type: 'text', text: line.slice(2), styles: {} }],
+        }),
+      );
     } else if (/^\d+\.\s/.test(line)) {
-      blocks.push(createBlock('numberedListItem', {
-        content: [{ type: 'text', text: line.replace(/^\d+\.\s/, ''), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('numberedListItem', {
+          content: [{ type: 'text', text: line.replace(/^\d+\.\s/, ''), styles: {} }],
+        }),
+      );
     } else if (line.startsWith('> ')) {
-      blocks.push(createBlock('quote', {
-        content: [{ type: 'text', text: line.slice(2), styles: {} }],
-      }));
+      blocks.push(
+        createBlock('quote', {
+          content: [{ type: 'text', text: line.slice(2), styles: {} }],
+        }),
+      );
     } else {
-      blocks.push(createBlock('paragraph', {
-        content: line ? [{ type: 'text', text: line, styles: {} }] : [],
-      }));
+      blocks.push(
+        createBlock('paragraph', {
+          content: line ? [{ type: 'text', text: line, styles: {} }] : [],
+        }),
+      );
     }
   }
 
   // Handle unclosed code block
   if (inCodeBlock && codeLines.length > 0) {
-    blocks.push(createBlock('codeBlock', {
-      content: [{ type: 'text', text: codeLines.join('\n'), styles: {} }],
-    }));
+    blocks.push(
+      createBlock('codeBlock', {
+        content: [{ type: 'text', text: codeLines.join('\n'), styles: {} }],
+      }),
+    );
   }
 
   return blocks;
@@ -327,8 +413,9 @@ function parseMarkdownToBlocks(markdown: string): Block[] {
  * @returns JSON string representation of the blocks
  */
 export function serializeBlocks(blocks: Block[]): string {
-  if (isParseError(blocks)) {
-    return blocks[0].content.map(c => (c.type === 'text' ? c.text : '')).join('');
+  const [first] = blocks;
+  if (first && isParseError(blocks)) {
+    return first.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
   }
   return JSON.stringify(blocks);
 }

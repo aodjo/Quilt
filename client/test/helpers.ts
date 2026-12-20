@@ -108,7 +108,7 @@ export function userMention(id: string, name: string): MentionContent {
 export function blk(
   id: string,
   type: BlockType,
-  opts: { props?: BlockProps; content?: InlineContent[]; children?: Block[] } = {}
+  opts: { props?: BlockProps; content?: InlineContent[]; children?: Block[] } = {},
 ): Block {
   const p = opts.props ?? {};
   return {
@@ -148,7 +148,7 @@ export function blk(
  */
 export function renderedText(content: InlineContent[]): string {
   return content
-    .map(c => (c.type === 'mention' ? `${c.mentionType === 'page' ? '' : '@'}${c.name}` : c.text))
+    .map((c) => (c.type === 'mention' ? `${c.mentionType === 'page' ? '' : '@'}${c.name}` : c.text))
     .join('');
 }
 
@@ -176,6 +176,6 @@ export function roundTrip(blocks: Block[]): string {
 export function stripIds(blocks: Block[]): Block[] {
   let n = 0;
   const walk = (list: Block[]): Block[] =>
-    list.map(b => ({ ...b, id: `#${n++}`, children: walk(b.children) }));
+    list.map((b) => ({ ...b, id: `#${n++}`, children: walk(b.children) }));
   return walk(JSON.parse(JSON.stringify(blocks)) as Block[]);
 }

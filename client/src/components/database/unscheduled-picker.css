@@ -1,0 +1,55 @@
+.qdb-property-popover.qdb-unscheduled-picker {
+  --qdb-popover-width: min(308px, calc(100vw - 16px));
+}
+
+.qdb-unscheduled-picker ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.qdb-unscheduled-picker li {
+  display: flex;
+  gap: 2px;
+}
+
+.qdb-unscheduled-picker :is(button, .qdb-unscheduled-picker-title) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.qdb-unscheduled-picker button {
+  cursor: pointer;
+}
+
+.qdb-unscheduled-picker button:disabled {
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.qdb-unscheduled-picker .qdb-unscheduled-picker-title {
+  flex: 1;
+  min-width: 0;
+  text-align: start;
+}
+
+.qdb-unscheduled-picker-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qdb-unscheduled-picker svg {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}

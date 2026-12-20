@@ -20,8 +20,18 @@ export function ContextMenu({ x, y, onClose, onNewPage, onRename, onDelete }: Pr
     const handler = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        onClose();
+      }
+    };
     document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('mousedown', handler);
+      document.removeEventListener('keydown', escape);
+    };
   }, [onClose]);
 
   return (
@@ -29,7 +39,9 @@ export function ContextMenu({ x, y, onClose, onNewPage, onRename, onDelete }: Pr
       <button onClick={onNewPage}>{t('context.newSubPage')}</button>
       <div className="context-divider" />
       <button onClick={onRename}>{t('context.rename')}</button>
-      <button className="danger" onClick={onDelete}>{t('context.delete')}</button>
+      <button className="danger" onClick={onDelete}>
+        {t('context.delete')}
+      </button>
     </div>
   );
 }

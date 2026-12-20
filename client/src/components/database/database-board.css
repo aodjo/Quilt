@@ -1,0 +1,92 @@
+.qdb-board.qdb-board-with-subgroups {
+  display: block;
+}
+
+.qdb-board-swimlane {
+  width: max-content;
+  min-width: 100%;
+  padding-bottom: 14px;
+}
+
+.qdb-board-swimlane + .qdb-board-swimlane {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+.qdb-board-swimlane > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px 7px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.qdb-board-swimlane > header small {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.qdb-board-swimlane-columns {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.qdb-board-swimlane-columns > .qdb-board-column {
+  min-height: 88px;
+}
+
+.qdb-board-column > header .qdb-board-group-handle,
+.qdb-board-swimlane > header .qdb-board-group-handle {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: grab;
+}
+
+.qdb-board-group-handle:hover {
+  background: var(--bg-hover);
+}
+
+.qdb-board-group-handle:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.qdb-board-cell[data-drop-target],
+.qdb-board-swimlane[data-drop-target] {
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+
+.qdb-board-cell > .qdb-card[data-board-document-drop='inside'] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.qdb-board-cell > .qdb-card:is([data-board-document-drop='before'], [data-board-document-drop='after']),
+.qdb-board-cell[data-board-document-drop-empty] > header {
+  position: relative;
+}
+
+.qdb-board-cell > .qdb-card:is([data-board-document-drop='before'], [data-board-document-drop='after'])::after,
+.qdb-board-cell[data-board-document-drop-empty] > header::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.qdb-board-cell > .qdb-card[data-board-document-drop='before']::after { top: -5px; }
+.qdb-board-cell > .qdb-card[data-board-document-drop='after']::after { bottom: -5px; }
+.qdb-board-cell[data-board-document-drop-empty] > header::after { bottom: 0; }

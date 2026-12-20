@@ -6,17 +6,22 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "eslint .",
+    "lint": "eslint --flag unstable_native_nodejs_ts_config .",
     "preview": "vite preview",
-    "pretest": "node ./test/check-discovery.mjs",
-    "test": "node --import ./test/ts-resolve.mjs --test \"test/**/*.test.ts\"",
+    "pretest": "node ./test/check-discovery.ts",
+    "test": "node --import ./test/ts-resolve.ts --test \"test/**/*.test.ts\"",
     "test:types": "tsc --noEmit -p test/tsconfig.json"
   },
   "dependencies": {
+    "@pdf-lib/fontkit": "1.1.1",
     "@types/prismjs": "^1.26.6",
+    "fflate": "0.8.3",
+    "fonteditor-core": "2.6.3",
     "katex": "^0.16.28",
+    "leaflet": "^1.9.4",
     "lucide-react": "^0.563.0",
     "marked": "^17.0.1",
+    "pdf-lib": "1.17.1",
     "prismjs": "^1.30.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
@@ -26,6 +31,7 @@
   "devDependencies": {
     "@eslint/js": "^9.39.1",
     "@types/katex": "^0.16.8",
+    "@types/leaflet": "^1.9.21",
     "@types/node": "^24.10.1",
     "@types/react": "^19.2.5",
     "@types/react-dom": "^19.2.3",

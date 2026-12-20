@@ -67,14 +67,16 @@ export async function putSession(
 ): Promise<void> {
   const now = Date.now();
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO sessions(sid, sess, expires_at, updated_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(sid) DO UPDATE SET
         sess = excluded.sess,
         expires_at = excluded.expires_at,
         updated_at = excluded.updated_at
-    `)
+    `,
+    )
     .bind(sid, JSON.stringify(data), expiresAt, now)
     .run();
 }
@@ -94,10 +96,10 @@ export async function deleteSession(db: D1Database, sid: string): Promise<void> 
 /**
  * Revokes every session belonging to a user, optionally sparing one.
  *
- * This is the session-revocation half of the password-change fix: changing a
- * password must log out every other device, or a stolen session survives the
- * remediation. The caller passes its own sid so the user is not logged out of
- * the browser they just used to change it.
+ * Used when an admin deletes an account, and available to any future action
+ * that responds to a compromise: every other device must lose access at once,
+ * or a stolen session outlives the remediation. The caller passes its own sid
+ * so it is not logged out of the browser it is acting from.
  *
  * @param db D1 binding.
  * @param userId Owner of the sessions.
@@ -112,11 +114,13 @@ export async function deleteUserSessions(
   if (!userId) return 0;
   const keep = exceptSid ?? null;
   const result = await db
-    .prepare(`
+    .prepare(
+      `
       DELETE FROM sessions
       WHERE json_extract(sess, '$.userId') = ?
         AND (? IS NULL OR sid <> ?)
-    `)
+    `,
+    )
     .bind(userId, keep, keep)
     .run();
   return toInt(result.meta?.changes, 0);

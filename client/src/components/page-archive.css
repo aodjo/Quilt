@@ -1,0 +1,91 @@
+.page-archive-banner {
+  --archive-surface: #fff5db;
+  --archive-border: #ebd288;
+  --archive-ink: #644d1b;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px clamp(12px, 3vw, 24px);
+  border-block-end: 1px solid var(--archive-border);
+  background: var(--archive-surface);
+  color: var(--archive-ink);
+  font-size: 13px;
+}
+
+[data-theme="dark"] .page-archive-banner {
+  --archive-surface: #30291d;
+  --archive-border: #5f4c27;
+  --archive-ink: #efd899;
+}
+
+.page-archive-banner > svg {
+  flex: none;
+}
+
+.page-archive-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.page-archive-banner a,
+.page-archive-banner button {
+  padding: 4px 8px;
+  border: 1px solid var(--archive-border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.page-archive-banner a:hover,
+.page-archive-banner button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--archive-border) 35%, transparent);
+}
+
+.page-archive-banner button:disabled { opacity: .6; cursor: default; }
+.page-archive-error { color: var(--danger); font-size: 13px; }
+.page-archive-error[role="alert"]:not(.page-archive-text *) { padding: 8px 16px; }
+
+.main:has(> :is(.page-archive-banner, .page-archive-error)) {
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+.main > :is(.page-archive-banner, .page-archive-error) {
+  flex: none;
+  margin: 44px 0 0;
+}
+
+.main > :is(.page-archive-banner, .page-archive-error) ~ :is(.document-page, .qdb-page) {
+  flex: none;
+}
+
+.main > :is(.page-archive-banner, .page-archive-error) ~ .document-page {
+  padding-top: 0;
+}
+
+.main > :is(.page-archive-banner, .page-archive-error) ~ .qdb-page {
+  padding-top: 32px;
+}
+
+.qdb-archive-view-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  justify-content: space-between;
+  min-height: 37px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-size: 13px;
+}

@@ -16,7 +16,10 @@
  * @param mouseY - Current mouse Y position
  * @returns Object containing the ghost element and Y offset for positioning
  */
-export function createGhost(blocks: HTMLElement[], mouseY: number): { ghost: HTMLElement; offsetY: number } {
+export function createGhost(
+  blocks: HTMLElement[],
+  mouseY: number,
+): { ghost: HTMLElement; offsetY: number } {
   const ghost = document.createElement('div');
   ghost.className = 'quilt-drag-ghost';
 
@@ -25,7 +28,7 @@ export function createGhost(blocks: HTMLElement[], mouseY: number): { ghost: HTM
 
   for (const block of blocks) {
     const clone = block.cloneNode(true) as HTMLElement;
-    clone.querySelectorAll('.quilt-drag-handle').forEach(h => h.remove());
+    clone.querySelectorAll('.quilt-drag-handle').forEach((h) => h.remove());
     clone.style.position = 'static';
     clone.style.opacity = '1';
     clone.classList.remove('dragging', 'quilt-block-selected');
@@ -34,7 +37,7 @@ export function createGhost(blocks: HTMLElement[], mouseY: number): { ghost: HTM
 
   const offsetY = mouseY - firstRect.top;
   ghost.style.position = 'fixed';
-  ghost.style.top = (mouseY - offsetY) + 'px';
+  ghost.style.top = mouseY - offsetY + 'px';
   ghost.style.left = firstRect.left + 'px';
   ghost.style.pointerEvents = 'none';
   ghost.style.zIndex = '9999';

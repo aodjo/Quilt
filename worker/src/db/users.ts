@@ -13,8 +13,6 @@ import { buildAssignments, likeContains, toBool, toInt } from './util';
 interface UserRow {
   id: string;
   username: string;
-  password_hash: string | null;
-  must_change_password: number;
   name: string | null;
   profile_image: string | null;
   email: string | null;
@@ -28,8 +26,6 @@ interface UserRow {
 const USER_COLUMNS = `
   id,
   username,
-  password_hash,
-  must_change_password,
   name,
   profile_image,
   email,
@@ -43,8 +39,6 @@ const USER_COLUMNS = `
 const USER_COLUMNS_BY_FIELD: Record<keyof User, string> = {
   id: 'id',
   username: 'username',
-  passwordHash: 'password_hash',
-  mustChangePassword: 'must_change_password',
   name: 'name',
   profileImage: 'profile_image',
   email: 'email',
@@ -64,8 +58,6 @@ export function rowToUser(row: UserRow): User {
   return {
     id: row.id,
     username: row.username,
-    passwordHash: row.password_hash ?? null,
-    mustChangePassword: toBool(row.must_change_password),
     name: row.name ?? '',
     profileImage: row.profile_image ?? '',
     email: row.email ?? null,
@@ -145,7 +137,9 @@ export async function getUserByGoogleSub(db: D1Database, sub: string): Promise<U
 export async function getUserByEmail(db: D1Database, email: string): Promise<User | null> {
   if (!email) return null;
   const row = await db
-    .prepare(`SELECT ${USER_COLUMNS} FROM users WHERE email IS NOT NULL AND LOWER(email) = LOWER(?)`)
+    .prepare(
+      `SELECT ${USER_COLUMNS} FROM users WHERE email IS NOT NULL AND LOWER(email) = LOWER(?)`,
+    )
     .bind(email)
     .first<UserRow>();
   return row ? rowToUser(row) : null;
@@ -181,22 +175,30 @@ export async function listUsers(db: D1Database): Promise<User[]> {
  * @param limit Maximum rows to return.
  * @return Matching users, oldest first.
  */
-export async function searchUsers(db: D1Database, query: string, limit = 10): Promise<User[]> {
+export async function searchUsers(
+  db: D1Database,
+  query: string,
+  limit = 10,
+  workspaceId?: string,
+): Promise<User[]> {
   const trimmed = (query || '').trim();
   if (!trimmed) return [];
 
   const pattern = likeContains(trimmed);
   const safeLimit = Math.max(1, Math.min(toInt(limit, 10), 100));
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT ${USER_COLUMNS}
       FROM users
-      WHERE username LIKE ? ESCAPE '\\'
-         OR (name IS NOT NULL AND name LIKE ? ESCAPE '\\')
+      WHERE (username LIKE ? ESCAPE '\\'
+         OR (name IS NOT NULL AND name LIKE ? ESCAPE '\\'))
+        AND (? IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.user_id=users.id AND wm.workspace_id=?))
       ORDER BY created_at ASC, id ASC
       LIMIT ?
-    `)
-    .bind(pattern, pattern, safeLimit)
+    `,
+    )
+    .bind(pattern, pattern, workspaceId ?? null, workspaceId ?? null, safeLimit)
     .all<UserRow>();
   return results.map(rowToUser);
 }
@@ -224,19 +226,19 @@ export async function countUsers(db: D1Database): Promise<number> {
  * @param user Complete user row.
  * @return Nothing.
  */
-export async function insertUser(db: D1Database, user: User): Promise<void> {
-  await db
-    .prepare(`
+export async function insertUser(db: D1Database, user: User, password?: D1PreparedStatement): Promise<void> {
+  const insert = db
+    .prepare(
+      `
       INSERT INTO users(
-        id, username, password_hash, must_change_password, name, profile_image,
+        id, username, name, profile_image,
         email, email_verified, google_sub, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+    )
     .bind(
       user.id,
       user.username,
-      user.passwordHash,
-      user.mustChangePassword ? 1 : 0,
       user.name ?? '',
       user.profileImage ?? '',
       user.email ?? null,
@@ -244,8 +246,9 @@ export async function insertUser(db: D1Database, user: User): Promise<void> {
       user.googleSub ?? null,
       user.createdAt,
       user.updatedAt,
-    )
-    .run();
+    );
+  if (password) await db.batch([insert, password]);
+  else await insert.run();
 }
 
 /**
@@ -270,7 +273,10 @@ export async function updateUser(db: D1Database, id: string, fields: Partial<Use
   );
   if (!sql) return;
 
-  await db.prepare(`UPDATE users SET ${sql} WHERE id = ?`).bind(...values, id).run();
+  await db
+    .prepare(`UPDATE users SET ${sql} WHERE id = ?`)
+    .bind(...values, id)
+    .run();
 }
 
 /**

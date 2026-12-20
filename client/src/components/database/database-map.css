@@ -1,0 +1,104 @@
+.qdb-map { min-width: 0; }
+
+.qdb-map-canvas {
+  z-index: 0;
+  height: clamp(320px, 58vh, 660px);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.qdb-map-canvas[data-placing] { cursor: crosshair; }
+
+.qdb-map-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.qdb-map-tools .modal-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.qdb-map-unmapped {
+  position: relative;
+}
+
+.qdb-map-unmapped summary { cursor: pointer; }
+
+.qdb-map-unmapped > .qdb-map-pin-list {
+  position: absolute;
+  z-index: 1;
+  top: calc(100% + 4px);
+  inset-inline-start: 0;
+  width: min(265px, calc(100vw - 42px));
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 8px 22px var(--shadow-color);
+}
+
+.qdb-map-pin-list {
+  display: grid;
+  gap: 3px;
+  max-height: 230px;
+  overflow-y: auto;
+}
+
+.qdb-map-pin-list button,
+.qdb-map-pin-list input {
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+}
+
+.qdb-map-pin-list input { border-color: var(--border-color); }
+.qdb-map-pin-list button:hover { background: var(--bg-hover); }
+
+.qdb-map-status {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.qdb-map-marker {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.qdb-map-marker::before {
+  content: '';
+  position: absolute;
+  inset: 3px 4px 5px;
+  transform: rotate(-45deg);
+  border: 2px solid white;
+  border-radius: 50% 50% 50% 0;
+  background: #2f6fb6;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 40%);
+}
+
+.qdb-map-marker-stack::before {
+  inset: 0;
+  transform: none;
+  border-radius: 50%;
+}
+
+.qdb-map-marker-stack > span {
+  z-index: 1;
+  color: white;
+  font-size: 11px;
+  font-weight: 700;
+}

@@ -1,0 +1,148 @@
+.qdb-relation-selected {
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.qdb-relation-page > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.qdb-relation-page > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qdb-relation-page-label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 8px;
+}
+
+.qdb-relation-unlink {
+  display: grid;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.qdb-relation-unlink:hover,
+.qdb-relation-unlink:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.qdb-relation-value,
+.qdb-relation-display-values {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.qdb-relation-page .qdb-relation-display-values[data-position='after'] {
+  margin-left: auto;
+  flex: 0 1 auto;
+}
+
+.qdb-relation-display-value {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.qdb-relation-available-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 4px;
+}
+
+.qdb-relation-available-heading .qdb-relation-unlink {
+  width: 24px;
+  height: 24px;
+}
+
+.qdb-cell-popover.qdb-relation-display-settings {
+  width: 244px;
+  outline: none;
+}
+
+.qdb-relation-display-setting {
+  position: relative;
+}
+
+.qdb-relation-display-setting label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.qdb-relation-display-setting input {
+  margin: 0 0 0 auto;
+  accent-color: var(--accent);
+}
+
+.qdb-relation-display-setting:focus-within {
+  background: var(--bg-hover);
+}
+
+.qdb-relation-display-grip {
+  display: grid;
+  flex: none;
+  width: 20px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: grab;
+}
+
+.qdb-relation-display-grip:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.qdb-relation-display-grip[aria-disabled='true'] {
+  cursor: default;
+}
+
+.qdb-relation-display-setting[data-drop-side]::after {
+  position: absolute;
+  right: 4px;
+  left: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  content: '';
+  pointer-events: none;
+}
+
+.qdb-relation-display-setting[data-drop-side='before']::after { top: 0; }
+.qdb-relation-display-setting[data-drop-side='after']::after { bottom: 0; }
+
+.qdb-relation-display-property-icon {
+  text-align: center;
+  width: 16px;
+  color: var(--text-secondary);
+}

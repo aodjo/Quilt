@@ -1,0 +1,522 @@
+.qdb-form-editor,
+.qdb-form-page {
+  width: min(100%, 660px);
+  margin-inline: auto;
+  box-sizing: border-box;
+  padding: 24px 20px 64px;
+}
+
+.qdb-form-page {
+  padding-top: clamp(28px, 10vh, 96px);
+  color: var(--text-primary);
+}
+
+.qdb-form-editor .modal-btn,
+.qdb-form-response .modal-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}
+
+.qdb-form-actions,
+.qdb-form-card-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qdb-form-editor > .qdb-form-actions {
+  justify-content: flex-end;
+  margin-bottom: 22px;
+}
+
+.qdb-form-card-title {
+  justify-content: space-between;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-appearance {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.qdb-form-appearance .cover-picker {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+.qdb-form-cover {
+  width: 100%;
+  height: clamp(120px, 26vw, 210px);
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.qdb-form-response .qdb-form-cover {
+  margin-bottom: 18px;
+}
+
+.qdb-form-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.qdb-form-cover-dragging {
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.qdb-form-icon {
+  display: flex;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 8px;
+  align-items: center;
+  font-size: 42px;
+  line-height: 1;
+}
+
+.qdb-form-icon img,
+.qdb-icon-picker-image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.qdb-icon-picker-image {
+  width: 18px;
+  height: 18px;
+}
+
+.qdb-form-settings-panel {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 16px));
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px var(--shadow-color);
+}
+
+.qdb-form-settings-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.qdb-form-settings-heading h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 15px;
+}
+
+.qdb-form-settings-body,
+.qdb-form-settings-options {
+  display: grid;
+  gap: 5px;
+}
+
+.qdb-form-settings-options h3 {
+  margin: 8px 0 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.qdb-form-settings-action .lucide-chevron-right {
+  margin-inline-start: auto;
+}
+
+.qdb-form-submit-settings {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.qdb-form-submit-settings-fields {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 12px;
+}
+
+.qdb-form-submit-settings-fields > :nth-child(n+3) {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 440px) {
+  .qdb-form-submit-settings-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+.qdb-form-response .qdb-form-submit.primary {
+  background: var(--qdb-form-submit-color, var(--accent));
+  border-color: var(--qdb-form-submit-color, var(--accent));
+}
+
+.qdb-form-submit[data-color='gray'] { --qdb-form-submit-color: #595f67; }
+.qdb-form-submit[data-color='brown'] { --qdb-form-submit-color: #865538; }
+.qdb-form-submit[data-color='orange'] { --qdb-form-submit-color: #a04a16; }
+.qdb-form-submit[data-color='yellow'] { --qdb-form-submit-color: #7d5b06; }
+.qdb-form-submit[data-color='green'] { --qdb-form-submit-color: #2c7654; }
+.qdb-form-submit[data-color='blue'] { --qdb-form-submit-color: #245f9c; }
+.qdb-form-submit[data-color='purple'] { --qdb-form-submit-color: #73479d; }
+.qdb-form-submit[data-color='pink'] { --qdb-form-submit-color: #95376c; }
+.qdb-form-submit[data-color='red'] { --qdb-form-submit-color: #a53443; }
+
+.qdb-form-confirmation {
+  margin-block: 22px;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-confirmation h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.qdb-form-confirmation p {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+}
+
+.qdb-form-fields,
+.qdb-form-question {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.qdb-form-fields,
+.qdb-form-question-list {
+  display: grid;
+  gap: 18px;
+}
+
+.qdb-form-files {
+  display: grid;
+  gap: 5px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.qdb-form-files li,
+.qdb-form-files a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-files li {
+  justify-content: space-between;
+}
+
+.qdb-form-question-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.qdb-form-question-item,
+.qdb-form-branch {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.qdb-form-branch {
+  margin-inline-start: 14px;
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--border-color);
+}
+
+.qdb-form-branch-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-question-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.qdb-form-question {
+  display: grid;
+  gap: 7px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-question legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.qdb-form-question span > svg {
+  vertical-align: -2px;
+}
+
+.qdb-form-question :is(input:not([type='checkbox'], [type='radio']), textarea, select),
+.qdb-form-question-settings textarea,
+.qdb-form-option-edit input,
+.qdb-form-choice-dropdown summary {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 400;
+  box-sizing: border-box;
+}
+
+.qdb-form-option-editor {
+  display: grid;
+  gap: 6px;
+}
+
+.qdb-form-option-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qdb-form-option-edit input {
+  min-width: 0;
+}
+
+.qdb-form-option-edit button {
+  flex: none;
+}
+
+.qdb-form-option-editor > button {
+  justify-self: start;
+}
+
+.qdb-form-question textarea {
+  min-height: 70px;
+  resize: vertical;
+}
+
+.qdb-form-question-notes {
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 400;
+  white-space: pre-wrap;
+}
+
+.qdb-form-question-settings > div {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.qdb-form-question-settings summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.qdb-form-question-settings textarea {
+  min-height: 60px;
+  resize: vertical;
+}
+
+.qdb-form-choice-dropdown summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.qdb-form-choice-dropdown summary svg {
+  flex: none;
+}
+
+.qdb-form-choice-dropdown[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.qdb-form-choice-options {
+  display: grid;
+  gap: 6px;
+  max-height: 240px;
+  overflow: auto;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+}
+
+.qdb-form-reference-selection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qdb-form-reference-selection > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  font-size: 14px;
+}
+
+.qdb-form-reference-selection .modal-btn {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+}
+
+.qdb-form-reference-options {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.qdb-form-reference-results {
+  display: grid;
+  gap: 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.qdb-form-sharing-warning {
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.qdb-form-check:has(input:disabled) {
+  color: var(--text-secondary);
+}
+
+.qdb-form-clear-choice {
+  justify-self: start;
+}
+
+.qdb-form-check {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-weight: 400;
+}
+
+.qdb-form-check input {
+  accent-color: var(--accent);
+}
+
+.qdb-form-required {
+  color: var(--accent);
+}
+
+.qdb-form-response h1 {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-description {
+  margin: 0 0 24px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-hint {
+  color: var(--text-secondary);
+}
+
+.qdb-form-response form > .modal-btn {
+  margin-top: 22px;
+}
+
+.qdb-form-sharing {
+  width: min(460px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 24px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+.qdb-form-sharing::backdrop {
+  background: rgb(0 0 0 / 38%);
+}
+
+.qdb-form-sharing h2 {
+  margin: 0 0 18px;
+  font-size: 18px;
+}
+
+.qdb-form-sharing .qdb-form-actions {
+  margin-top: 16px;
+}
+
+.qdb-form-sharing-footer {
+  justify-content: flex-end;
+}
+
+.qdb-form-sharing-anonymity,
+.qdb-form-sharing-submission {
+  margin-top: 14px;
+}
+
+.qdb-form-submission {
+  padding-block: 12px;
+}
+
+.qdb-form-submission > dl {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+
+.qdb-form-submission > dl div {
+  display: grid;
+  grid-template-columns: minmax(95px, 30%) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.qdb-form-submission dt {
+  color: var(--text-secondary);
+}
+
+.qdb-form-submission dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.qdb-form-submission > .qdb-form-actions {
+  margin-top: 12px;
+}

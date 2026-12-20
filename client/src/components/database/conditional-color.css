@@ -1,0 +1,38 @@
+[data-conditional-color='gray'] { --qdb-conditional-hue: 145 145 142; }
+[data-conditional-color='brown'] { --qdb-conditional-hue: 159 107 75; }
+[data-conditional-color='orange'] { --qdb-conditional-hue: 217 126 54; }
+[data-conditional-color='yellow'] { --qdb-conditional-hue: 210 168 48; }
+[data-conditional-color='green'] { --qdb-conditional-hue: 68 131 97; }
+[data-conditional-color='blue'] { --qdb-conditional-hue: 62 137 204; }
+[data-conditional-color='purple'] { --qdb-conditional-hue: 145 98 190; }
+[data-conditional-color='pink'] { --qdb-conditional-hue: 190 94 151; }
+[data-conditional-color='red'] { --qdb-conditional-hue: 204 80 80; }
+
+[data-conditional-color] {
+  --qdb-conditional-strength: 16%;
+  --qdb-conditional-fill: color-mix(in srgb, rgb(var(--qdb-conditional-hue)) var(--qdb-conditional-strength), var(--bg-primary));
+}
+
+[data-theme='dark'] [data-conditional-color] {
+  --qdb-conditional-strength: 25%;
+}
+
+.qdb-table td[data-conditional-color]:not(.qdb-editing-cell),
+.qdb-card[data-conditional-color],
+.qdb-list-row[data-conditional-color],
+.qdb-calendar-card[data-conditional-color],
+.qdb-calendar-row[data-conditional-color],
+.qdb-unscheduled button[data-conditional-color],
+.qdb-timeline-table-cell[data-conditional-color],
+.qdb-timeline-bar[data-conditional-color] {
+  background-color: var(--qdb-conditional-fill);
+}
+
+.qdb-table tbody tr:hover > td[data-conditional-color]:not(.qdb-editing-cell),
+.qdb-card[data-conditional-color]:hover,
+.qdb-list-row[data-conditional-color]:hover,
+.qdb-calendar-card[data-conditional-color]:hover,
+.qdb-calendar-row[data-conditional-color]:hover,
+.qdb-timeline-bar[data-conditional-color]:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--qdb-conditional-fill) 80%, var(--bg-hover));
+}

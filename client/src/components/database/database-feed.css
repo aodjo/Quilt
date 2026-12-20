@@ -1,0 +1,159 @@
+.qdb-feed {
+  display: grid;
+  gap: 16px;
+  width: min(100%, 48rem);
+  min-width: 0;
+  margin-inline: auto;
+  padding-block: 12px 24px;
+}
+
+.qdb-feed-card {
+  min-width: 0;
+  padding: 18px 22px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--qdb-conditional-fill, var(--bg-primary));
+}
+
+.qdb-feed-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.qdb-feed-heading > div { min-width: 0; }
+.qdb-feed-heading h3 { margin: 3px 0 0; font-size: 1.2rem; overflow-wrap: anywhere; }
+.qdb-feed-heading h3 button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  padding: 2px 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.qdb-feed-heading h3 button:hover { text-decoration: underline; }
+.qdb-feed-heading h3 svg { flex-shrink: 0; color: var(--text-secondary); }
+
+.qdb-feed-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 10px;
+  color: var(--text-secondary);
+  font-size: .78rem;
+}
+.qdb-feed-byline strong { color: var(--text-primary); font-weight: 550; }
+
+.qdb-feed-properties { display: grid; gap: 4px; margin: 10px 0; }
+.qdb-feed-properties > div {
+  display: grid;
+  grid-template-columns: minmax(0, 8rem) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+  font-size: .83rem;
+}
+.qdb-feed-properties dt { overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
+.qdb-feed-properties dd { min-width: 0; margin: 0; overflow: hidden; }
+.qdb-feed-properties .qdb-cell-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qdb-feed-card[data-wrap-properties] .qdb-feed-properties .qdb-cell-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.qdb-feed-body { min-width: 0; margin-block-start: 10px; overflow-wrap: anywhere; }
+.qdb-feed-body .document-readonly { padding: 0; }
+.qdb-feed-body img { max-width: 100%; }
+
+.qdb-feed-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 10px;
+}
+.qdb-feed-reaction,
+.qdb-feed-react-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: .82rem;
+}
+.qdb-feed-reaction {
+  border: 1px solid var(--border-color);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+button.qdb-feed-reaction[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-primary));
+}
+.qdb-feed-react-button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+button.qdb-feed-reaction,
+.qdb-feed-react-button { cursor: pointer; }
+.qdb-feed-react-button:hover { background: var(--bg-hover); color: var(--text-primary); }
+.qdb-feed-emoji-popover {
+  position: fixed;
+  inset: auto;
+  top: calc(var(--qdb-feed-picker-bottom, 0px) + 5px);
+  left: clamp(8px, var(--qdb-feed-picker-x, 8px), calc(100vw - 328px));
+  max-width: calc(100vw - 16px);
+  margin: 0;
+  padding: 0;
+  border: none;
+  overflow: visible;
+  background: transparent;
+  color: inherit;
+}
+.qdb-feed-emoji-popover[data-side='above'] {
+  top: auto;
+  bottom: calc(100vh - var(--qdb-feed-picker-top, 0px) + 5px);
+}
+.qdb-feed-emoji-popover .emoji-picker { position: static; max-width: calc(100vw - 16px); }
+.qdb-feed-reactions .thread-action-error { flex-basis: 100%; margin-block: 0; }
+
+.qdb-feed .thread-inline {
+  margin-top: 14px;
+  border-top: 1px solid var(--border-color);
+}
+.qdb-feed .thread-inline .thread-messages { padding: 8px 0 0; }
+.qdb-feed .thread-inline .thread-input { padding: 10px 0 0; border: 0; }
+
+.qdb-feed-start-comment,
+.qdb-feed-add {
+  display: flex;
+  align-items: center;
+  justify-self: start;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.qdb-feed-start-comment { margin-top: 12px; font-size: .85rem; }
+.qdb-feed-start-comment:hover,
+.qdb-feed-add:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+@media (max-width: 640px) {
+  .qdb-feed { gap: 12px; }
+  .qdb-feed-card { padding: 14px; }
+}

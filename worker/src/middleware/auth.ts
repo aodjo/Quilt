@@ -1,36 +1,49 @@
 /**
  * Authentication gate for /api/*.
  *
- * Ports server/middleware/auth.js. Two properties from that file are
- * load-bearing and are preserved exactly:
+ * Ports server/middleware/auth.js. One property from that file is load-bearing
+ * and is preserved exactly: a user row that has since been deleted invalidates
+ * the session on the spot, which is how an admin removing an account revokes it
+ * everywhere.
  *
- *   - A user row that has since been deleted invalidates the session on the
- *     spot, which is how an admin removing an account revokes it everywhere.
- *   - mustChangePassword is enforced HERE, on the server. The Express version
- *     originally enforced it only in React, so a client that never ran the app
- *     — curl, a script, anything — walked straight past the default-credential
- *     screen. Client-side enforcement of a credential rule is decoration.
+ * A temporary local password must be replaced before a session is issued.
  */
 import type { Context, MiddlewareHandler, Next } from 'hono';
 import type { AppEnv, User } from '../types';
 import { getUserById } from '../db/users';
 import { readSession, endSession } from '../lib/session';
+import { getSsoConfig, onboardingAdminEmail } from '../db/config';
+import { isBlockedIdentity } from '../lib/access-policy';
+import { authorizeLinkVisitor } from '../lib/link-visitor';
 
-/** Username that identifies the single default admin. */
-export const DEFAULT_ADMIN_USERNAME = 'admin';
+// Never mutate a shared Worker or self-host bindings object across requests.
+export const resolveAdminEmail: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (!c.env.ADMIN_EMAIL?.trim()) {
+    const email = await onboardingAdminEmail(c.env.DB);
+    if (email) c.env = { ...c.env, ADMIN_EMAIL: email };
+  }
+  return next();
+};
 
 /**
- * Whether a user is the default admin.
+ * Whether a user is the administrator.
  *
- * A username comparison, not a role column. That is the convention the client
- * also uses (client/src/App.tsx routes on it), so it is kept rather than
- * silently diverging.
+ * ADMIN_EMAIL identifies the deployment operator. The account is activated
+ * either at first local setup or via verified Google
+ * email. An invitation alone never confers administrator access.
  *
  * @param user User to test.
- * @return True for the default admin.
+ * @param adminEmail The configured administrator address.
+ * @return True when this user administers the deployment.
  */
-export function isDefaultAdmin(user: User | null | undefined): boolean {
-  return String(user?.username ?? '').toLowerCase() === DEFAULT_ADMIN_USERNAME;
+export function isDefaultAdmin(
+  user: User | null | undefined,
+  adminEmail: string | undefined,
+): boolean {
+  const configured = (adminEmail ?? '').trim().toLowerCase();
+  if (!configured) return false;
+  if (!user?.emailVerified) return false;
+  return String(user.email ?? '').toLowerCase() === configured;
 }
 
 /**
@@ -44,21 +57,20 @@ export async function requireAuth(c: Context<AppEnv>, next: Next) {
   const t = c.get('t');
   const session = await readSession(c);
   if (!session) {
+    const visitor = await authorizeLinkVisitor(c);
+    if (visitor) {
+      c.set('userId', visitor.id);
+      c.set('user', visitor);
+      return next();
+    }
     return c.json({ error: t('errors.unauthorized') }, 401);
   }
 
   const user = await getUserById(c.env.DB, session.data.userId);
-  if (!user) {
-    // The account is gone; the session must not outlive it.
+  if (!user || isBlockedIdentity(user, await getSsoConfig(c.env.DB), c.env.ADMIN_EMAIL)) {
+    // Deleted or blocked accounts must not retain a working session.
     await endSession(c, session.sid);
     return c.json({ error: t('errors.unauthorized') }, 401);
-  }
-
-  if (user.mustChangePassword) {
-    // Read from the user row rather than the session copy, so an admin reset
-    // takes effect on the victim's next request instead of when they next log
-    // in. The flag is echoed so the client can route to the change screen.
-    return c.json({ error: t('auth.passwordChangeRequired'), mustChangePassword: true }, 403);
   }
 
   c.set('sessionId', session.sid);
@@ -71,7 +83,7 @@ export async function requireAuth(c: Context<AppEnv>, next: Next) {
  * Attaches the caller when there is one, without requiring it.
  *
  * Used by the routes under /api/auth that must work both signed in and signed
- * out, and by those that stay reachable while mustChangePassword is set.
+ * out — the sign-in flow itself, and the branding the login page renders.
  *
  * @return Hono middleware.
  */
@@ -80,10 +92,12 @@ export function attachUser(): MiddlewareHandler<AppEnv> {
     const session = await readSession(c);
     if (session) {
       const user = await getUserById(c.env.DB, session.data.userId);
-      if (user) {
+      if (user && !isBlockedIdentity(user, await getSsoConfig(c.env.DB), c.env.ADMIN_EMAIL)) {
         c.set('sessionId', session.sid);
         c.set('userId', user.id);
         c.set('user', user);
+      } else {
+        await endSession(c, session.sid);
       }
     }
     return next();
@@ -91,7 +105,7 @@ export function attachUser(): MiddlewareHandler<AppEnv> {
 }
 
 /**
- * Resolves the caller, requiring that they are the default admin.
+ * Resolves the caller, requiring that they are the administrator.
  *
  * Returns the response to send when the caller is not an admin, so handlers
  * can `const gate = await requireDefaultAdmin(c); if (gate) return gate;`
@@ -105,6 +119,7 @@ export async function requireDefaultAdmin(c: Context<AppEnv>): Promise<Response 
   const t = c.get('t');
   const user = c.get('user');
   if (!user) return c.json({ error: t('errors.unauthorized') }, 401);
-  if (!isDefaultAdmin(user)) return c.json({ error: t('errors.forbidden') }, 403);
+  if (!isDefaultAdmin(user, c.env.ADMIN_EMAIL))
+    return c.json({ error: t('errors.forbidden') }, 403);
   return null;
 }

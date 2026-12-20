@@ -7,8 +7,10 @@
  * rewrote the entire table to change one title — on D1 that would blow the
  * per-invocation query budget on a medium workspace.
  */
-import type { HistoryVersion, Page, PageContent, PageType } from '../types';
-import { buildAssignments, chunk, likeContains, placeholders, toInt } from './util';
+import type { HistoryVersion, Page, PageContent, PageType, User } from '../types';
+import { buildAssignments, chunk, placeholders, toInt } from './util';
+import { recordPageEditor } from './page-editors';
+import { recordWorkspaceActivity, workspaceActivityActor } from './workspace-activity';
 
 export { canAccessPage, canAccessTrashMeta } from './access';
 
@@ -23,14 +25,11 @@ interface PageRow {
   scope: string | null;
   owner_id: string | null;
   team_id: string | null;
-  sort_order: number;
+  workspace_id: string | null;
+  sort_order: number | null;
+  wrapped_key: string | null;
   created_at: number;
   updated_at: number;
-}
-
-/** A page row joined with its content, used by search. */
-interface PageWithContentRow extends PageRow {
-  content: string | null;
 }
 
 /** Raw page_content row. */
@@ -59,25 +58,11 @@ const PAGE_COLUMNS = `
   scope,
   owner_id,
   team_id,
+  workspace_id,
   sort_order,
+  wrapped_key,
   created_at,
   updated_at
-`;
-
-/** Same list, table-qualified, for the statement that joins page_content. */
-const PAGE_COLUMNS_JOINED = `
-  p.id,
-  p.title,
-  p.parent_id,
-  p.type,
-  p.icon,
-  p.cover,
-  p.scope,
-  p.owner_id,
-  p.team_id,
-  p.sort_order,
-  p.created_at,
-  p.updated_at
 `;
 
 /** Patch key to column name, the single place the mapping is written down. */
@@ -91,21 +76,15 @@ const PAGE_COLUMNS_BY_FIELD: Record<keyof Page, string> = {
   scope: 'scope',
   ownerId: 'owner_id',
   teamId: 'team_id',
+  workspaceId: 'workspace_id',
   order: 'sort_order',
+  wrappedKey: 'wrapped_key',
   createdAt: 'created_at',
   updatedAt: 'updated_at',
 };
 
 /** Default number of history versions kept per page. */
 export const HISTORY_KEEP_DEFAULT = 20;
-
-/** Default and maximum result counts for a search. */
-const SEARCH_LIMIT_DEFAULT = 50;
-const SEARCH_LIMIT_MAX = 200;
-
-/** Snippet window around a content match, copied from the Express original. */
-const SNIPPET_LEAD = 30;
-const SNIPPET_TRAIL = 50;
 
 /**
  * Maps one pages_meta row to the application shape.
@@ -126,7 +105,9 @@ export function rowToPage(row: PageRow): Page {
     scope: row.scope === 'personal' || row.scope === 'team' ? row.scope : null,
     ownerId: row.owner_id ?? null,
     teamId: row.team_id ?? null,
+    workspaceId: row.workspace_id ?? null,
     order: toInt(row.sort_order, 0),
+    wrappedKey: row.wrapped_key ?? null,
     createdAt: toInt(row.created_at, 0),
     updatedAt: toInt(row.updated_at, 0),
   };
@@ -177,28 +158,37 @@ export async function listPagesForUser(
   db: D1Database,
   userId: string,
   teamIds: readonly string[] = [],
+  workspaceId?: string,
 ): Promise<Page[]> {
   const statements: D1PreparedStatement[] = [
     db
-      .prepare(`
+      .prepare(
+        `
         SELECT ${PAGE_COLUMNS}
         FROM pages_meta
         WHERE scope = 'personal' AND owner_id = ?
+          AND (workspace_id IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=pages_meta.workspace_id AND wm.user_id=?))
+          AND (? IS NULL OR workspace_id=?)
         ORDER BY created_at ASC, id ASC
-      `)
-      .bind(userId),
+      `,
+      )
+      .bind(userId, userId, workspaceId ?? null, workspaceId ?? null),
   ];
 
   for (const ids of chunk(teamIds)) {
     statements.push(
       db
-        .prepare(`
+        .prepare(
+          `
           SELECT ${PAGE_COLUMNS}
           FROM pages_meta
           WHERE scope = 'team' AND team_id IN (${placeholders(ids.length)})
+            AND (workspace_id IS NULL OR EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=pages_meta.workspace_id AND wm.user_id=?))
+            AND (? IS NULL OR workspace_id=?)
           ORDER BY created_at ASC, id ASC
-        `)
-        .bind(...ids),
+        `,
+        )
+        .bind(...ids, userId, workspaceId ?? null, workspaceId ?? null),
     );
   }
 
@@ -224,12 +214,14 @@ export async function listPagesForUser(
  */
 export async function listChildPages(db: D1Database, parentId: string): Promise<Page[]> {
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT ${PAGE_COLUMNS}
       FROM pages_meta
       WHERE parent_id = ?
       ORDER BY sort_order ASC, created_at ASC, id ASC
-    `)
+    `,
+    )
     .bind(parentId)
     .all<PageRow>();
   return results.map(rowToPage);
@@ -249,7 +241,8 @@ export async function listChildPages(db: D1Database, parentId: string): Promise<
  */
 export async function listPageTree(db: D1Database, rootId: string): Promise<Page[]> {
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       WITH RECURSIVE tree(id) AS (
         SELECT id FROM pages_meta WHERE id = ?
         UNION
@@ -259,7 +252,8 @@ export async function listPageTree(db: D1Database, rootId: string): Promise<Page
       FROM pages_meta
       WHERE id IN (SELECT id FROM tree)
       ORDER BY created_at ASC, id ASC
-    `)
+    `,
+    )
     .bind(rootId)
     .all<PageRow>();
   return results.map(rowToPage);
@@ -267,6 +261,7 @@ export async function listPageTree(db: D1Database, rootId: string): Promise<Page
 
 /** Sibling selector for ordering a new or moved page. */
 export interface SiblingQuery {
+  workspaceId?: string | null;
   parentId: string | null;
   scope: string | null;
   ownerId: string | null;
@@ -287,18 +282,23 @@ export interface SiblingQuery {
 export async function listSiblingPages(db: D1Database, query: SiblingQuery): Promise<Page[]> {
   const isTeam = query.scope === 'team';
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT ${PAGE_COLUMNS}
       FROM pages_meta
       WHERE parent_id IS ?
         AND scope IS ?
         AND ${isTeam ? 'team_id IS ?' : 'owner_id IS ?'}
+        AND (? IS NULL OR workspace_id=?)
       ORDER BY sort_order ASC, created_at ASC, id ASC
-    `)
+    `,
+    )
     .bind(
       query.parentId ?? null,
       query.scope ?? null,
       (isTeam ? query.teamId : query.ownerId) ?? null,
+      query.workspaceId ?? null,
+      query.workspaceId ?? null,
     )
     .all<PageRow>();
   return results.map(rowToPage);
@@ -312,7 +312,10 @@ export async function listSiblingPages(db: D1Database, query: SiblingQuery): Pro
  * @return Nothing.
  */
 export async function insertPage(db: D1Database, page: Page): Promise<void> {
-  await db.prepare(insertPageSql()).bind(...insertPageValues(page)).run();
+  await db
+    .prepare(insertPageSql())
+    .bind(...insertPageValues(page))
+    .run();
 }
 
 /**
@@ -324,8 +327,8 @@ function insertPageSql(): string {
   return `
     INSERT INTO pages_meta(
       id, title, parent_id, type, icon, cover, scope, owner_id, team_id,
-      sort_order, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sort_order, wrapped_key, created_at, updated_at, workspace_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
 }
 
@@ -347,8 +350,10 @@ function insertPageValues(page: Page): unknown[] {
     page.ownerId ?? null,
     page.teamId ?? null,
     toInt(page.order, page.createdAt),
+    page.wrappedKey ?? null,
     page.createdAt,
     page.updatedAt,
+    page.workspaceId ?? null,
   ];
 }
 
@@ -359,28 +364,40 @@ export const pageStatements = {
 };
 
 /**
- * Updates only the given columns of one page row.
- *
- * `updated_at` is refreshed automatically unless the caller supplies it.
- * `id` is never writable.
- *
- * @param db D1 binding.
- * @param id Page id.
- * @param fields Partial patch; absent keys are left untouched.
- * @return Nothing.
+ * Commit a page's metadata and its editor together. Compare against stored
+ * values at write time so repeated or concurrent saves of the same data
+ * preserve the actual editor.
  */
-export async function updatePage(db: D1Database, id: string, fields: Partial<Page>): Promise<void> {
-  const patch: Partial<Page> = { ...fields };
-  if (patch.updatedAt === undefined) patch.updatedAt = Date.now();
-
-  const { sql, values } = buildAssignments(
-    patch as Record<string, unknown>,
-    PAGE_COLUMNS_BY_FIELD,
-    ['id'],
-  );
-  if (!sql) return;
-
-  await db.prepare(`UPDATE pages_meta SET ${sql} WHERE id = ?`).bind(...values, id).run();
+export async function updatePage(
+  db: D1Database,
+  id: string,
+  { title, icon, cover, wrappedKey }: Partial<Pick<Page, 'title' | 'icon' | 'cover' | 'wrappedKey'>>,
+  actor: User,
+): Promise<void> {
+  const now = Date.now();
+  const fields = { title, icon, cover };
+  const changes = (['title', 'icon', 'cover'] as const).flatMap((key) => {
+    const value = fields[key];
+    return value === undefined ? [] : [[PAGE_COLUMNS_BY_FIELD[key], value] as const];
+  });
+  const statements: D1PreparedStatement[] = [];
+  if (changes.length) {
+    const { sql, values } = buildAssignments(fields, PAGE_COLUMNS_BY_FIELD);
+    const different = changes.map(([column]) => `${column} IS NOT ?`).join(' OR ');
+    const keyGuard = wrappedKey ? " AND (COALESCE(wrapped_key,'')='' OR wrapped_key=?)" : '';
+    statements.push(
+      db.prepare(`UPDATE pages_meta SET ${sql},updated_at=MAX(updated_at,?) WHERE id=? AND (${different})${keyGuard}`)
+        .bind(...values, now, id, ...changes.map(([, value]) => value), ...(wrappedKey ? [wrappedKey] : [])),
+      recordPageEditor(db, id, actor.id, now, true),
+      recordWorkspaceActivity(db, {
+        ...workspaceActivityActor(actor), pageId: id, kind: 'pageEdited', createdAt: now, requireChange: true,
+      }),
+    );
+  }
+  if (wrappedKey) statements.push(db.prepare(
+    "UPDATE pages_meta SET wrapped_key=?,updated_at=MAX(updated_at,?) WHERE id=? AND COALESCE(wrapped_key,'')=''",
+  ).bind(wrappedKey, now, id));
+  if (statements.length) await db.batch(statements);
 }
 
 /**
@@ -390,20 +407,21 @@ export async function updatePage(db: D1Database, id: string, fields: Partial<Pag
  * rows; each row is still its own single-row UPDATE.
  *
  * @param db D1 binding.
- * @param orders Page id and its new position.
+ * @param orders Observed page placement and its new position.
  * @return Nothing.
  */
 export async function setPageOrders(
   db: D1Database,
-  orders: ReadonlyArray<{ id: string; order: number }>,
+  orders: ReadonlyArray<{ page: Page; order: number }>,
 ): Promise<void> {
   if (orders.length === 0) return;
   const now = Date.now();
   await db.batch(
-    orders.map((entry) =>
+    orders.map(({ page, order }) =>
       db
-        .prepare('UPDATE pages_meta SET sort_order = ?, updated_at = ? WHERE id = ?')
-        .bind(entry.order, now, entry.id),
+        .prepare(`UPDATE pages_meta SET sort_order=?,updated_at=MAX(updated_at,?)
+          WHERE id=? AND created_at=? AND parent_id IS ? AND workspace_id IS ? AND sort_order=?`)
+        .bind(order, now, page.id, page.createdAt, page.parentId, page.workspaceId ?? null, page.order),
     ),
   );
 }
@@ -422,164 +440,6 @@ export async function setPageOrders(
  */
 export async function deletePage(db: D1Database, id: string): Promise<void> {
   await db.prepare('DELETE FROM pages_meta WHERE id = ?').bind(id).run();
-}
-
-// ── Search ──
-
-/**
- * Converts raw stored page content to searchable plain text.
- *
- * Ported verbatim from server/lib/pages.js so snippets look identical.
- *
- * @param type Page type.
- * @param raw Stored content.
- * @return Plain text to search and slice snippets from.
- */
-function toSearchText(type: PageType, raw: string): string {
-  if (!raw) return '';
-  if (type === 'database') return raw;
-
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const record = parsed as Record<string, unknown>;
-      if (record.format === 'markdown' && typeof record.content === 'string') {
-        return record.content;
-      }
-    }
-  } catch {
-    // Not JSON: fall through to the structural strip below.
-  }
-
-  return raw
-    .replace(/"type":"[^"]*"/g, '')
-    .replace(/"text":"([^"]*)"/g, '$1')
-    .replace(/[{}[\]",:]/g, ' ');
-}
-
-/**
- * Builds the snippet for one candidate row, or null when it does not match.
- *
- * The predicate is the Express one, character for character: title match wins
- * and uses the title as the snippet, otherwise the normalised content is
- * searched and a window around the hit is returned.
- *
- * @param page Candidate page.
- * @param rawContent Stored content for that page.
- * @param query Raw user query.
- * @return Snippet, or null when the row does not really match.
- */
-function buildSnippet(page: Page, rawContent: string, query: string): string | null {
-  const q = query.toLowerCase();
-
-  if (page.title.toLowerCase().includes(q)) return page.title;
-
-  const searchText = toSearchText(page.type, rawContent);
-  const idx = searchText.toLowerCase().indexOf(q);
-  if (idx === -1) return null;
-
-  const start = Math.max(0, idx - SNIPPET_LEAD);
-  const end = Math.min(searchText.length, idx + query.length + SNIPPET_TRAIL);
-  return (
-    (start > 0 ? '...' : '') +
-    searchText.slice(start, end) +
-    (end < searchText.length ? '...' : '')
-  );
-}
-
-/** One search hit: the page plus the text fragment that matched. */
-export interface PageSearchResult {
-  page: Page;
-  snippet: string;
-}
-
-/**
- * Searches pages by title and content, scoped to what the user may see.
- *
- * Scoping and matching both happen in SQL — one statement joining page_content,
- * with the personal/team predicate inlined — so the Worker never reads a page
- * it is not allowed to return and never issues one query per page. Only the
- * rows that survive that filter are normalised in JS to produce the snippet.
- *
- * Two documented consequences of pushing the match into SQL:
- *  - D1 caps a LIKE pattern at 50 bytes, so a longer query is truncated to its
- *    first characters (see likeContains) and therefore matches more broadly
- *    than an exact substring test would; the JS pass drops the extra rows.
- *  - The SQL pass matches the *stored* content, while the snippet pass matches
- *    the *normalised* content. A query that only appears after normalisation
- *    (for example spanning a stripped `"type":"…"` attribute, or containing a
- *    character that is backslash-escaped inside the stored JSON) is missed.
- *    The Express version found those; the trade is not reading every page's
- *    content into the Worker on every keystroke.
- *
- * @param db D1 binding.
- * @param query Raw search text; empty returns no rows.
- * @param userId Caller's user id.
- * @param teamIds Teams the caller belongs to.
- * @param limit Maximum results.
- * @return Matching pages with their snippets, oldest first.
- */
-export async function searchPages(
-  db: D1Database,
-  query: string,
-  userId: string,
-  teamIds: readonly string[] = [],
-  limit = SEARCH_LIMIT_DEFAULT,
-): Promise<PageSearchResult[]> {
-  const trimmed = (query || '').trim();
-  if (!trimmed) return [];
-
-  const pattern = likeContains(trimmed);
-  const safeLimit = Math.max(1, Math.min(toInt(limit, SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX));
-
-  // One statement is the normal case. A user in more than 50 teams needs the
-  // team list chunked to stay under D1's 100-parameter cap, which costs one
-  // extra statement per chunk; the results are merged and de-duplicated below.
-  const teamChunks = chunk(teamIds);
-  const scopeVariants: Array<{ sql: string; values: unknown[] }> =
-    teamChunks.length === 0
-      ? [{ sql: "(p.scope = 'personal' AND p.owner_id = ?)", values: [userId] }]
-      : teamChunks.map((ids) => ({
-          sql:
-            "((p.scope = 'personal' AND p.owner_id = ?) OR " +
-            `(p.scope = 'team' AND p.team_id IN (${placeholders(ids.length)})))`,
-          values: [userId, ...ids],
-        }));
-
-  const statements = scopeVariants.map((variant) =>
-    db
-      .prepare(`
-        SELECT ${PAGE_COLUMNS_JOINED}, c.content AS content
-        FROM pages_meta p
-        LEFT JOIN page_content c ON c.page_id = p.id
-        WHERE ${variant.sql}
-          AND (p.title LIKE ? ESCAPE '\\' OR c.content LIKE ? ESCAPE '\\')
-        ORDER BY p.created_at ASC, p.id ASC
-        LIMIT ?
-      `)
-      .bind(...variant.values, pattern, pattern, safeLimit),
-  );
-
-  const batches = await db.batch<PageWithContentRow>(statements);
-  const seen = new Set<string>();
-  const hits: PageSearchResult[] = [];
-
-  for (const result of batches) {
-    for (const row of result.results ?? []) {
-      if (seen.has(row.id)) continue;
-      seen.add(row.id);
-      const page = rowToPage(row);
-      const snippet = buildSnippet(page, row.content ?? '', trimmed);
-      if (snippet === null) continue;
-      hits.push({ page, snippet });
-    }
-  }
-
-  hits.sort((a, b) => byCreatedAt(a.page, b.page));
-  return hits.slice(0, safeLimit);
 }
 
 // ── Content ──
@@ -624,14 +484,16 @@ export async function setPageContent(
   content: string,
 ): Promise<void> {
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO page_content(page_id, type, content, updated_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(page_id) DO UPDATE SET
         type = excluded.type,
         content = excluded.content,
         updated_at = excluded.updated_at
-    `)
+    `,
+    )
     .bind(pageId, type === 'database' ? 'database' : 'doc', content ?? '', Date.now())
     .run();
 }
@@ -650,12 +512,14 @@ export async function setPageContent(
  */
 export async function listHistory(db: D1Database, pageId: string): Promise<HistoryVersion[]> {
   const { results } = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT page_id, filename, created_at
       FROM page_history
       WHERE page_id = ?
-      ORDER BY filename DESC
-    `)
+      ORDER BY created_at DESC, filename DESC
+    `,
+    )
     .bind(pageId)
     .all<PageHistoryRow>();
   return results.map((row) => ({
@@ -679,11 +543,13 @@ export async function getHistoryVersion(
   filename: string,
 ): Promise<(HistoryVersion & { content: string }) | null> {
   const row = await db
-    .prepare(`
+    .prepare(
+      `
       SELECT page_id, filename, content, created_at
       FROM page_history
       WHERE page_id = ? AND filename = ?
-    `)
+    `,
+    )
     .bind(pageId, filename)
     .first<PageHistoryRow & { content: string }>();
   if (!row) return null;
@@ -714,13 +580,15 @@ export async function addHistoryVersion(
   createdAt: number = Date.now(),
 ): Promise<void> {
   await db
-    .prepare(`
+    .prepare(
+      `
       INSERT INTO page_history(page_id, filename, content, created_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(page_id, filename) DO UPDATE SET
         content = excluded.content,
         created_at = excluded.created_at
-    `)
+    `,
+    )
     .bind(pageId, filename, content ?? '', createdAt)
     .run();
 }
@@ -744,16 +612,18 @@ export async function pruneHistory(
 ): Promise<void> {
   const safeKeep = Math.max(0, toInt(keep, HISTORY_KEEP_DEFAULT));
   await db
-    .prepare(`
+    .prepare(
+      `
       DELETE FROM page_history
       WHERE page_id = ?
         AND filename NOT IN (
           SELECT filename FROM page_history
           WHERE page_id = ?
-          ORDER BY filename DESC
+          ORDER BY created_at DESC, filename DESC
           LIMIT ?
         )
-    `)
+    `,
+    )
     .bind(pageId, pageId, safeKeep)
     .run();
 }

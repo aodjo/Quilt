@@ -15,16 +15,23 @@
  *  - Process-level shutdown handling. There is no process and no WAL to
  *    checkpoint; D1 is the durable boundary.
  */
+import { CONTENT_SECURITY_POLICY } from './lib/content-security-policy';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { Context } from 'hono';
 import type { AppEnv, Locale } from './types';
 import { i18nMiddleware, resolveLocale, translatorFor } from './middleware/i18n';
-import { requireAuth } from './middleware/auth';
+import { requireAuth, resolveAdminEmail } from './middleware/auth';
+import { joinRoom, refreshRoom } from './lib/live-routing';
 import { authRouter } from './routes/auth';
+import { registerPublications } from './routes/publications';
 import { apiRouter } from './routes/api';
 import { aiRouter } from './routes/ai';
-import { serveUpload } from './lib/r2';
+import { serveAuthorizedUpload } from './lib/upload-access';
+import { linkPagesRouter } from './routes/link-pages';
+import { publicDatabaseFormRouter } from './routes/databases';
+import { searchPlaces } from './lib/place-search';
+import { runScheduledMaintenance } from './lib/scheduled-maintenance';
 
 /**
  * Placeholder secret that used to ship as the Express fallback.
@@ -33,37 +40,6 @@ import { serveUpload } from './lib/r2';
  * a cookie signed with it is forgeable by anyone who has read it.
  */
 const DEFAULT_SESSION_SECRET = 'notes-app-secret-change-me';
-
-/**
- * Conservative Content-Security-Policy, copied from server/index.js.
- *
- * Allowances the running app genuinely needs:
- * - style-src 'unsafe-inline' + jsDelivr: Vite emits inline styles and
- *   client/src/index.css @imports the Pretendard webfont CSS from jsDelivr.
- * - font-src jsDelivr: the font files that stylesheet pulls in.
- * - img-src data:/blob:/https:: uploads, pasted cover image URLs and Open
- *   Graph preview images fetched from arbitrary sites.
- * Scripts stay locked to 'self' — no 'unsafe-inline', no 'unsafe-eval'.
- *
- * NOTE: with the SPA served by the assets binding, this header only reaches
- * responses the Worker itself produces (every /api/* response). The HTML
- * document is served by the asset server, which needs its own header rule —
- * see the report accompanying this migration.
- */
-const CONTENT_SECURITY_POLICY = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
-  "font-src 'self' data: https://cdn.jsdelivr.net",
-  "img-src 'self' data: blob: https:",
-  "connect-src 'self'",
-  "media-src 'self' data: blob:",
-  "object-src 'none'",
-  "frame-src 'none'",
-  "frame-ancestors 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-].join('; ');
 
 /** Headers applied to every response this Worker produces. */
 const SECURITY_HEADERS: Record<string, string> = {
@@ -124,7 +100,9 @@ function applySecurityHeaders(c: Context<AppEnv>): void {
  * @param c Request context.
  * @return Translator function.
  */
-function translatorOf(c: Context<AppEnv>): (key: string, params?: Record<string, string | number>) => string {
+function translatorOf(
+  c: Context<AppEnv>,
+): (key: string, params?: Record<string, string | number>) => string {
   const existing = c.get('t') as AppEnv['Variables']['t'] | undefined;
   if (existing) return existing;
   const locale: Locale = resolveLocale(c.req.raw);
@@ -153,7 +131,7 @@ function jsonError(status: number, message: string): Response {
 
 app.use('*', async (c, next) => {
   await next();
-  applySecurityHeaders(c);
+  if (c.res.status !== 101) applySecurityHeaders(c);
 });
 
 app.use('*', i18nMiddleware);
@@ -177,10 +155,24 @@ app.use('*', async (c, next) => {
 // ── API routes ──
 //
 // Ordering mirrors server/index.js and matters: /api/auth is mounted BEFORE the
-// authentication gate, because login, the login branding shown on the signed-out
-// screen and the forced password change all have to be reachable without a
-// session. Everything mounted after the gate is unreachable without one.
+// authentication gate, because the Google sign-in round trip and the branding
+// shown on the signed-out screen both have to be reachable without a session.
+// Everything mounted after the gate is unreachable without one.
+app.get('/api/auth/host-capabilities', (c) =>
+  c.json({ selfHosted: false, collaboration: !!c.env.DOCUMENT_ROOMS, publishing: true }),
+);
+app.use('*', resolveAdminEmail);
+app.get('/api/collaboration/:id', joinRoom);
+app.use('/api/*', async (c, next) => {
+  await next();
+  if (!c.env.DOCUMENT_ROOMS || !c.res.ok || c.req.method === 'GET') return;
+  const match = /^\/api\/(?:pages|history)\/([^/]+)(?:\/(?:sharing|content|database-block|database|version)(?:\/.*)?)?$/.exec(c.req.path);
+  if (match?.[1]) await refreshRoom(c.env, decodeURIComponent(match[1]));
+});
 app.route('/api/auth', authRouter);
+app.route('/api/link-pages', linkPagesRouter);
+app.route('/api/form-responses', publicDatabaseFormRouter);
+registerPublications(app);
 
 app.use('/api/*', async (c, next) => {
   // Unmatched /api/auth/* paths fall through to here; they must reach the 404
@@ -191,6 +183,7 @@ app.use('/api/*', async (c, next) => {
 });
 
 app.route('/api/ai', aiRouter);
+app.get('/api/places', searchPlaces);
 app.route('/api', apiRouter);
 
 // An unmatched /api path must not fall through to the SPA, which would answer
@@ -203,7 +196,7 @@ app.all('/api/*', (c) => jsonError(404, translatorOf(c)('errors.notFound')));
 // headers serveUpload sets, plus the server-chosen file extension.
 // wrangler.jsonc must list /uploads/* in run_worker_first, or the static asset
 // handler answers first and this never runs.
-app.get('/uploads/:key', (c) => serveUpload(c.env.BUCKET, c.req.param('key')));
+app.get('/uploads/:key', (c) => serveAuthorizedUpload(c, c.req.param('key')));
 
 app.notFound((c) => jsonError(404, translatorOf(c)('errors.notFound')));
 
@@ -221,11 +214,12 @@ app.notFound((c) => jsonError(404, translatorOf(c)('errors.notFound')));
 function resolveErrorStatus(err: unknown): number {
   if (err instanceof HTTPException) return err.status;
   const tagged = err as { status?: unknown; statusCode?: unknown } | null;
-  const raw = typeof tagged?.status === 'number'
-    ? tagged.status
-    : typeof tagged?.statusCode === 'number'
-      ? tagged.statusCode
-      : 500;
+  const raw =
+    typeof tagged?.status === 'number'
+      ? tagged.status
+      : typeof tagged?.statusCode === 'number'
+        ? tagged.statusCode
+        : 500;
   return Number.isInteger(raw) && raw >= 400 && raw <= 599 ? raw : 500;
 }
 
@@ -244,4 +238,8 @@ app.onError((err, c) => {
   return jsonError(status, message);
 });
 
-export default app;
+export default Object.assign(app, {
+  async scheduled(controller: ScheduledController, env: AppEnv['Bindings']): Promise<void> {
+    await runScheduledMaintenance(env, Math.max(controller.scheduledTime, Date.now()));
+  },
+});

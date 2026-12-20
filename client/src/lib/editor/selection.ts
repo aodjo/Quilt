@@ -19,66 +19,51 @@
  * @param position - Where to place the cursor (default: 'end')
  */
 export function focusBlock(blockId: string, position: 'start' | 'end' | number = 'end') {
-  requestAnimationFrame(() => {
-    const el = document.querySelector(
-      `[data-block-id="${blockId}"] [contenteditable="true"]`
-    ) as HTMLElement | null;
-    if (!el) return;
-    el.focus();
-
-    const sel = window.getSelection();
-    if (!sel) return;
-    const range = document.createRange();
-
-    if (typeof position === 'number') {
-      // Set cursor at specific text offset
-      setCursorAtOffset(el, position, range, sel);
-    } else if (position === 'start') {
-      range.setStart(el, 0);
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    } else {
-      // end
-      range.selectNodeContents(el);
-      range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
-  });
+  requestAnimationFrame(() => focusBlockNow(blockId, position));
 }
 
-/**
- * Sets cursor at a specific character offset within an element.
- *
- * Walks through all text nodes counting characters until reaching
- * the target offset, then positions the cursor there.
- * Falls back to end of element if offset exceeds content length.
- *
- * @param el - The container element
- * @param offset - Target character offset
- * @param range - Range object to modify
- * @param sel - Selection object to update
- */
-function setCursorAtOffset(el: HTMLElement, offset: number, range: Range, sel: Selection) {
-  let remaining = offset;
+export function focusBlockNow(blockId: string, position: 'start' | 'end' | number) {
+  const el = document.querySelector(
+    `[data-block-id="${blockId}"] [contenteditable="true"]`,
+  ) as HTMLElement | null;
+  if (!el) {
+    document.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(blockId)}"] > .quilt-child-link`)?.focus();
+    return;
+  }
+  el.focus();
+
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+
+  if (typeof position === 'number') {
+    // Set cursor at specific text offset
+    const point = textPoint(el, position);
+    sel.collapse(point.node, point.offset);
+  } else if (position === 'start') {
+    range.setStart(el, 0);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } else {
+    // end
+    range.selectNodeContents(el);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+}
+
+/** Resolve a rendered character offset after styled text nodes are replaced. */
+export function textPoint(el: HTMLElement, offset: number) {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   let node: Node | null;
   while ((node = walker.nextNode())) {
     const len = node.textContent?.length || 0;
-    if (remaining <= len) {
-      range.setStart(node, remaining);
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      return;
-    }
-    remaining -= len;
+    if (offset <= len) return { node, offset };
+    offset -= len;
   }
-  range.selectNodeContents(el);
-  range.collapse(false);
-  sel.removeAllRanges();
-  sel.addRange(range);
+  return { node: el, offset: el.childNodes.length };
 }
 
 /**

@@ -40,7 +40,6 @@ export {
   updatePage,
   setPageOrders,
   deletePage,
-  searchPages,
   getPageContent,
   setPageContent,
   listHistory,
@@ -50,7 +49,7 @@ export {
   rowToPage,
   HISTORY_KEEP_DEFAULT,
 } from './pages';
-export type { PageSearchResult, SiblingQuery } from './pages';
+export type { SiblingQuery } from './pages';
 
 export {
   listComments,
@@ -108,8 +107,25 @@ export {
 } from './config';
 export type { AiProviderKey } from './config';
 
+export { getKeyMaterial, getPublicKey, createKeyMaterial } from './keys';
+export {
+  listWrappers,
+  addWrapper,
+  deleteWrapper,
+  touchWrapper,
+  isWrapperMethod,
+} from './vault-wrappers';
+
+export {
+  getShare,
+  listSharesForPage,
+  listPagesMissingShare,
+  putShares,
+  revokeTeamShares,
+} from './page-shares';
+
+export { replacePageTokens, searchByTokens, clearPageTokens } from './search-index';
+export type { SearchHit } from './search-index';
+
 export { putOAuthState, consumeOAuthState, pruneOAuthStates } from './oauth';
 export type { OAuthStateRecord } from './oauth';
-
-export { recordLoginFailure, clearLoginFailures, isLoginLocked } from './throttle';
-export type { ThrottleState } from './throttle';

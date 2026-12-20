@@ -79,3 +79,17 @@ export const BG_COLOR_MAP_DARK: Record<string, string> = {
   purple: 'rgba(150, 100, 200, 0.55)',
   pink: 'rgba(220, 100, 150, 0.55)',
 };
+
+// Shared by the text toolbar and the block menu. Only reuse palette entries.
+let recentColor: { kind: 'textColor' | 'backgroundColor'; name: string } | undefined;
+
+export function rememberColor(kind: 'textColor' | 'backgroundColor', name: string) {
+  if (name !== 'default') recentColor = { kind, name };
+}
+
+export function lastColorStyle() {
+  if (!recentColor) return;
+  if (recentColor.kind === 'textColor') return { textColor: COLOR_MAP[recentColor.name] };
+  const dark = document.documentElement.dataset.theme === 'dark' || document.body.dataset.theme === 'dark';
+  return { backgroundColor: (dark ? BG_COLOR_MAP_DARK : BG_COLOR_MAP)[recentColor.name] };
+}

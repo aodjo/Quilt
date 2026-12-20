@@ -1,0 +1,55 @@
+.sidebar-toggle {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.sidebar-toggle:focus-visible .nav-chevron-icon {
+  opacity: 1;
+  visibility: visible;
+}
+
+.sidebar-toggle:focus-visible .nav-page-icon {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.sidebar-database-view {
+  display: flex;
+  align-items: center;
+  min-height: var(--sidebar-row-height);
+  gap: 6px;
+  border-radius: 4px;
+  padding-right: 10px;
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+
+.sidebar-database-view:hover {
+  background: var(--bg-hover);
+}
+
+.sidebar-database-view[aria-current='step'] {
+  background: var(--bg-active);
+}
+
+.sidebar-database-view-marker {
+  width: 20px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+
+.sidebar-database-view-marker::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.sidebar-database-view-status {
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding-block: 4px;
+}

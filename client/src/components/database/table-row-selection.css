@@ -1,0 +1,44 @@
+.qdb-table.qdb-table-selectable .qdb-table-selection-cell {
+  --qdb-row-selector-gutter: 21px;
+}
+
+.qdb-table td.qdb-table-selection-cell[aria-readonly='false'] > :is(.qdb-title-cell, .qdb-value-cell) {
+  padding-inline-start: var(--qdb-row-selector-gutter, 0px);
+}
+
+.qdb-table.qdb-table-selectable .qdb-table-selection-cell > .qdb-table-row-selector {
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: 8px;
+  top: 10px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--text-secondary);
+  border-radius: 4px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.qdb-table.qdb-table-selectable :is(tr:hover, tr:focus-within) .qdb-table-row-selector,
+.qdb-table.qdb-table-selectable.qdb-table-has-selection .qdb-table-row-selector,
+.qdb-table.qdb-table-selectable .qdb-table-row-selector:focus-visible {
+  opacity: 1;
+}
+
+.qdb-table.qdb-table-selectable .qdb-table-selection-cell > .qdb-table-row-selector[aria-checked='true'],
+.qdb-table.qdb-table-selectable .qdb-table-selection-cell > .qdb-table-row-selector[aria-checked='mixed'] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.qdb-table.qdb-table-selectable tr[data-table-row-selected] > td {
+  --qdb-row-selection-tint: color-mix(in srgb, var(--accent) 12%, transparent);
+  background-image: linear-gradient(var(--qdb-row-selection-tint), var(--qdb-row-selection-tint));
+}

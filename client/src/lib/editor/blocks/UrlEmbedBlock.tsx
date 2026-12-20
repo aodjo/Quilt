@@ -5,6 +5,8 @@
  * fetches OG metadata from server and displays a rich preview card.
  */
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { isSafeDocumentLink } from '../../../../../worker/src/lib/document-blocks';
+import { UPLOAD_IMAGE_PATH } from '../../../../../worker/src/lib/upload-format';
 import type { Block } from '../types';
 import { useI18n } from '../../../i18n';
 
@@ -38,6 +40,17 @@ interface Props {
   onPropsChange: (props: Partial<Block['props']>) => void;
 }
 
+type Preview = { url: string } & ({ data: OgData } | { error: string });
+
+function parseBookmark(value: string | undefined) {
+  if (!isSafeDocumentLink(value)) return;
+  try {
+    return new URL(value, window.location.origin);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Renders a URL embed with input form or OG preview card.
  *
@@ -53,35 +66,34 @@ interface Props {
 export function UrlEmbedBlock({ block, onPropsChange }: Props) {
   const { t } = useI18n();
   const [url, setUrl] = useState(block.props.url || '');
-  const [ogData, setOgData] = useState<OgData | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const storedUrl = block.props.url;
+  const bookmark = parseBookmark(storedUrl);
+  const href = bookmark ? storedUrl : undefined;
+  const webUrl = href && /^https?:\/\//i.test(href) ? href : undefined;
 
-  const fetchOg = useCallback(async (targetUrl: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/og?url=${encodeURIComponent(targetUrl)}`);
-      if (!res.ok) {
-        setError(t('urlEmbed.loadFailed'));
-        setLoading(false);
-        return;
-      }
-      const data = await res.json();
-      setOgData(data);
-    } catch {
-      setError(t('urlEmbed.networkError'));
-    }
-    setLoading(false);
-  }, [t]);
-
-  // Fetch OG data when URL is set
   useEffect(() => {
-    if (block.props.url) {
-      fetchOg(block.props.url);
+    if (!webUrl) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const targetUrl = webUrl;
+    async function fetchOg() {
+      try {
+        const res = await fetch(`/api/og?url=${encodeURIComponent(targetUrl)}`, { signal });
+        if (!res.ok) {
+          if (!signal.aborted) setPreview({ url: targetUrl, error: t('urlEmbed.loadFailed') });
+          return;
+        }
+        const data: OgData = await res.json();
+        if (!signal.aborted) setPreview({ url: targetUrl, data });
+      } catch {
+        if (!signal.aborted) setPreview({ url: targetUrl, error: t('urlEmbed.networkError') });
+      }
     }
-  }, [block.props.url, fetchOg]);
+    void fetchOg();
+    return () => controller.abort();
+  }, [webUrl, t]);
 
   // Focus input on mount if no URL
   useEffect(() => {
@@ -93,10 +105,10 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
   const handleSubmit = useCallback(() => {
     let finalUrl = url.trim();
     if (!finalUrl) return;
-    if (!/^https?:\/\//i.test(finalUrl)) {
+    if (!isSafeDocumentLink(finalUrl)) {
       finalUrl = 'https://' + finalUrl;
     }
-    onPropsChange({ url: finalUrl });
+    if (parseBookmark(finalUrl)) onPropsChange({ url: finalUrl });
   }, [url, onPropsChange]);
 
   // URL input form
@@ -108,8 +120,8 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
           type="text"
           className="quilt-url-input"
           value={url}
-          onChange={e => setUrl(e.target.value)}
-          onKeyDown={e => {
+          onChange={(e) => setUrl(e.target.value)}
+          onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
               handleSubmit();
@@ -117,44 +129,53 @@ export function UrlEmbedBlock({ block, onPropsChange }: Props) {
           }}
           placeholder={t('urlEmbed.placeholder')}
         />
-        <button className="quilt-url-submit" onClick={handleSubmit}>{t('urlEmbed.submit')}</button>
+        <button className="quilt-url-submit" onClick={handleSubmit}>
+          {t('urlEmbed.submit')}
+        </button>
       </div>
     );
   }
 
-  if (loading) {
-    return (
-      <div className="quilt-url-embed quilt-url-embed-loading">
-        {t('urlEmbed.loading')}
-      </div>
-    );
+  if (!webUrl) {
+    if (!href) return <div className="quilt-url-embed">{storedUrl}</div>;
+    const image = UPLOAD_IMAGE_PATH.exec(href);
+    return <a className="quilt-url-embed" href={href} target="_blank" rel="noopener noreferrer">
+      {image ? <img className="quilt-upload-embed" src={href} alt={`${image[1]}.${image[2]}`} /> : href}
+    </a>;
   }
 
-  if (error) {
+  if (preview?.url !== webUrl) {
+    return <div className="quilt-url-embed quilt-url-embed-loading">{t('urlEmbed.loading')}</div>;
+  }
+
+  if ('error' in preview) {
     return (
       <div className="quilt-url-embed quilt-url-embed-error">
-        <a href={block.props.url} target="_blank" rel="noopener noreferrer">{block.props.url}</a>
-        <span className="quilt-url-error-msg">{error}</span>
+        <a href={webUrl} target="_blank" rel="noopener noreferrer">
+          {webUrl}
+        </a>
+        <span className="quilt-url-error-msg">{preview.error}</span>
       </div>
     );
   }
 
+  const ogData = preview.data;
   // OG preview card
   return (
     <a
       className="quilt-url-embed quilt-url-card"
-      href={block.props.url}
+      href={webUrl}
       target="_blank"
       rel="noopener noreferrer"
     >
       <div className="quilt-url-card-body">
-        <div className="quilt-url-card-title">{ogData?.title || block.props.url}</div>
-        {ogData?.description && (
-          <div className="quilt-url-card-desc">{ogData.description}</div>
-        )}
+        <div className="quilt-url-card-title">{ogData?.title || webUrl}</div>
+        {ogData?.description && <div className="quilt-url-card-desc">{ogData.description}</div>}
         <div className="quilt-url-card-meta">
-          {ogData?.favicon && <img className="quilt-url-card-favicon" src={ogData.favicon} alt="" />}
-          <span>{ogData?.siteName || new URL(block.props.url).hostname}</span>
+          {ogData?.favicon && (
+            <img className="quilt-url-card-favicon" src={ogData.favicon} alt="" />
+          )}
+          <span>{ogData?.siteName || bookmark?.hostname}</span>
         </div>
       </div>
       {ogData?.image && (

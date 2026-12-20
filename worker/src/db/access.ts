@@ -1,21 +1,22 @@
 /**
  * Page and trash access checks.
  *
- * Ported from server/lib/pages.js (canAccessPage, canAccessTrashMeta). These
- * two functions are the single source of truth for who may see a page: read,
- * write, trash, restore, permanently delete and empty all route through them,
- * so those paths can never disagree with each other.
+ * Page reads use the permission resolver. Mutations additionally require the
+ * relevant edit, comment or full-access level in the route handler.
  *
  * They live in their own module so both db/pages.ts and db/trash.ts can
  * re-export them without an import cycle.
  */
 import type { Page } from '../types';
+import { pagePermission } from './permissions';
 
 /** The subset of page metadata an access decision actually depends on. */
 export interface AccessiblePageMeta {
+  id?: string;
   scope?: string | null;
   ownerId?: string | null;
   teamId?: string | null;
+  workspaceId?: string | null;
 }
 
 /**
@@ -40,6 +41,15 @@ export async function canAccessPage(
   page: Page | AccessiblePageMeta | null | undefined,
 ): Promise<boolean> {
   if (!page || !userId) return false;
+  if (page.id) return !!(await pagePermission(db, userId, page as Page));
+  if (
+    page.workspaceId &&
+    !(await db
+      .prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id=? AND user_id=?')
+      .bind(page.workspaceId, userId)
+      .first())
+  )
+    return false;
 
   if (page.scope === 'personal') {
     return !!page.ownerId && page.ownerId === userId;
@@ -86,13 +96,34 @@ export async function canAccessTrashMeta(
 ): Promise<boolean> {
   const meta: AccessiblePageMeta = pageMeta && typeof pageMeta === 'object' ? pageMeta : {};
   if (!userId) return false;
+  if (
+    meta.workspaceId &&
+    !(await db
+      .prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id=? AND user_id=?')
+      .bind(meta.workspaceId, userId)
+      .first())
+  )
+    return false;
+  if (
+    meta.id &&
+    (await db
+      .prepare(
+        'SELECT 1 FROM page_access_settings WHERE page_id=? UNION ALL SELECT 1 FROM page_permissions WHERE page_id=? LIMIT 1',
+      )
+      .bind(meta.id, meta.id)
+      .first())
+  )
+    return meta.ownerId === userId;
 
   if (meta.scope === 'personal') return meta.ownerId === userId;
 
   if (meta.scope === 'team') {
     if (meta.teamId && teamIds.includes(meta.teamId)) return true;
     const team = meta.teamId
-      ? await db.prepare('SELECT 1 AS ok FROM teams WHERE id = ?').bind(meta.teamId).first<{ ok: number }>()
+      ? await db
+          .prepare('SELECT 1 AS ok FROM teams WHERE id = ?')
+          .bind(meta.teamId)
+          .first<{ ok: number }>()
       : null;
     if (!team) return meta.ownerId === userId;
     return false;

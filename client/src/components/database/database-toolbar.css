@@ -1,0 +1,348 @@
+.qdb-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  margin-inline-start: auto;
+  padding-block: 3px;
+}
+
+.qdb-tools button.qdb-tool-icon {
+  display: inline-grid;
+  position: relative;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.qdb-tools button.qdb-tool-icon:hover,
+.qdb-tools button.qdb-tool-icon:focus-visible,
+.qdb-tools button.qdb-tool-icon[aria-expanded='true'] {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.qdb-tools button.qdb-tool-icon[data-active] {
+  color: var(--accent);
+}
+
+.qdb-tools button.qdb-tool-icon[data-active]::after {
+  content: '';
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.qdb-tools > .qdb-new-split {
+  margin-inline-start: 5px;
+}
+
+.qdb-search {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.qdb-search-expansion {
+  --qdb-search-duration: 180ms;
+  min-width: 0;
+  width: 0;
+  max-width: calc(100% - 28px);
+  overflow: clip;
+  opacity: 0;
+  visibility: hidden;
+  transition: width var(--qdb-search-duration) cubic-bezier(0.2, 0.65, 0.3, 1),
+    opacity 140ms ease-out, visibility 0s linear var(--qdb-search-duration);
+}
+
+.qdb-search-expansion[data-open] {
+  width: min(212px, 53vw);
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qdb-search-expansion {
+    transition: none;
+  }
+}
+
+.qdb-search-field {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding-inline: 5px 2px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.qdb-search-field:focus-within {
+  border-color: var(--accent);
+}
+
+.qdb-search input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 2px 3px;
+  border: 0;
+  outline: none;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+}
+
+.qdb-search-field button.qdb-tool-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.qdb-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.qdb-property-popover,
+.qdb-advanced-filter {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 8px 28px var(--shadow-color);
+  font-size: 13px;
+}
+
+.qdb-property-popover {
+  --qdb-popover-width: min(264px, calc(100vw - 16px));
+  width: var(--qdb-popover-width);
+  left: clamp(8px, var(--qdb-popover-anchor, 8px), calc(100vw - var(--qdb-popover-width) - 8px));
+}
+
+.qdb-property-popover:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qdb-property-popover > input,
+.qdb-property-picker-name input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 5px;
+  background: var(--bg-secondary);
+  color: inherit;
+  font: inherit;
+  outline-offset: -1px;
+}
+
+.qdb-property-popover > input:focus-visible,
+.qdb-property-picker-name input:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.qdb-property-choices,
+.qdb-sort-rules {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.qdb-property-popover > button,
+.qdb-property-choices button,
+.qdb-sort-rule button,
+.qdb-sort-actions button,
+.qdb-property-type-group button,
+.qdb-property-picker-icon {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.qdb-property-popover button:hover,
+.qdb-property-popover button[aria-selected='true'] {
+  background: var(--bg-hover);
+}
+
+.qdb-property-choices [role='option'] > :first-child {
+  flex: 0 0 18px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.qdb-property-choices [role='option'] > :last-child {
+  overflow-wrap: anywhere;
+}
+
+.qdb-property-popover p {
+  margin: 0;
+  padding: 4px 7px;
+  color: var(--text-secondary);
+}
+
+.qdb-filter-picker-advanced {
+  box-shadow: 0 -1px var(--border-color);
+}
+
+.qdb-property-type-picker {
+  --qdb-popover-width: min(352px, calc(100vw - 16px));
+}
+
+.qdb-property-picker-name,
+.qdb-property-picker-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.qdb-property-picker-name > input {
+  flex: 1;
+}
+
+.qdb-property-picker-heading {
+  justify-content: space-between;
+  padding-inline-start: 3px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.qdb-property-picker-icon {
+  width: 30px;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+.qdb-property-type-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+
+.qdb-property-type-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.qdb-property-type-group + .qdb-property-type-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+
+.qdb-property-type-group button {
+  min-height: 30px;
+}
+
+.qdb-property-type-icon {
+  flex: 0 0 18px;
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+}
+
+.qdb-sort-popover[data-sort-rules] {
+  --qdb-popover-width: min(340px, calc(100vw - 16px));
+}
+
+.qdb-sort-rules {
+  display: grid;
+  gap: 4px;
+}
+
+.qdb-sort-rule,
+.qdb-sort-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.qdb-sort-rule select {
+  min-width: 0;
+  min-height: 28px;
+  padding-inline: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  color: inherit;
+  font: inherit;
+}
+
+.qdb-sort-rule select:first-of-type {
+  flex: 1;
+}
+
+.qdb-sort-rule button {
+  width: 26px;
+  flex: none;
+  justify-content: center;
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+.qdb-sort-rule .qdb-sort-handle {
+  cursor: grab;
+}
+
+.qdb-sort-actions {
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-color);
+}
+
+.qdb-sort-actions button {
+  width: auto;
+  color: var(--text-secondary);
+}
+
+.qdb-advanced-filter {
+  width: min(540px, calc(100vw - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.qdb-advanced-filter > .qdb-filter-group {
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+}

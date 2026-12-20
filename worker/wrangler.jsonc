@@ -1,15 +1,25 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "quilt",
-  "main": "src/index.ts",
+  "main": "src/entry.ts",
 
-  // node:crypto and node:buffer are needed by bcryptjs, which we keep so the
-  // password hashes from the SQLite deployment stay valid. bcrypt costs ~100ms
-  // of CPU, which fits the Workers Paid budget but would blow the free tier.
+  "durable_objects": {
+    "bindings": [
+      { "name": "DOCUMENT_ROOMS", "class_name": "DocumentRoom" },
+      { "name": "ATTACHMENTS", "class_name": "Attachment" },
+    ],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DocumentRoom", "Attachment"] }],
+
+  // Hono and local password hashing use Node compatibility APIs.
   "compatibility_date": "2026-08-01",
   "compatibility_flags": ["nodejs_compat"],
 
   "observability": { "enabled": true },
+  "triggers": { "crons": ["* * * * *"] },
+
+  // The product site is managed separately. Keep this app on workers.dev.
+  "workers_dev": true,
 
   // The SPA is served from the same origin as the API, so there is no CORS
   // preflight and no cross-site cookie problem. run_worker_first keeps /api/*
@@ -19,7 +29,7 @@
     "directory": "../client/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/uploads/*"]
+    "run_worker_first": ["/api/*", "/uploads/*"],
   },
 
   "d1_databases": [
@@ -27,27 +37,24 @@
       "binding": "DB",
       "database_name": "quilt",
       "database_id": "00000000-0000-0000-0000-000000000000",
-      "migrations_dir": "migrations"
-    }
+      "migrations_dir": "migrations",
+    },
   ],
 
-  "r2_buckets": [
-    {
-      "binding": "BUCKET",
-      "bucket_name": "quilt-uploads"
-    }
-  ],
+  // Existing R2 installs must keep their BUCKET binding. It takes precedence.
+  // "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "quilt-uploads" }],
 
   "vars": {
     // Comma-separated Google Workspace domains allowed to auto-provision a new
     // account via SSO. Empty means SSO can only sign in to accounts that
     // already exist -- see worker/src/lib/google-oauth.ts.
     "SSO_ALLOWED_DOMAINS": "",
-    "NODE_ENV": "production"
-  }
+    "NODE_ENV": "production",
+  },
 
   // Secrets (set with `npx wrangler secret put <NAME>`, never in this file):
   //   SESSION_SECRET        signs the session cookie; the Worker refuses to start without it
   //   GOOGLE_CLIENT_ID      Google OAuth client id
   //   GOOGLE_CLIENT_SECRET  Google OAuth client secret
+  //   ADMIN_EMAIL           optional administrator email override
 }

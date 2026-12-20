@@ -1,0 +1,61 @@
+.qdb-row-dependencies {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0 18px;
+  font-size: 13px;
+}
+.qdb-row-dependency-group,
+.qdb-row-dependency-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.qdb-row-dependency-group > span {
+  min-width: 80px;
+  color: var(--text-secondary);
+}
+.qdb-row-dependency-group ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.qdb-row-dependency-group li {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+}
+.qdb-row-dependencies button,
+.qdb-row-dependencies select {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.qdb-row-dependency-add button,
+.qdb-row-dependencies select {
+  border: 1px solid var(--border-color);
+}
+.qdb-row-dependencies button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.qdb-row-dependencies button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.qdb-row-dependencies [role="alert"] {
+  margin: 0;
+  color: var(--danger);
+}

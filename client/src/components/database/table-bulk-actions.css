@@ -1,0 +1,166 @@
+.qdb-table-bulk {
+  align-self: flex-start;
+  display: grid;
+  gap: 6px;
+  max-width: 100%;
+  margin-block: 4px 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.qdb-table-bulk-controls,
+.qdb-table-bulk-properties,
+.qdb-table-bulk-mode,
+.qdb-table-bulk-panel footer,
+.qdb-table-bulk-trash footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.qdb-table-bulk-controls {
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-primary);
+}
+
+.qdb-table-bulk button,
+.qdb-table-bulk-trash button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.qdb-table-bulk button:hover:not(:disabled),
+.qdb-table-bulk button[aria-pressed='true'],
+.qdb-table-bulk-trash button:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+}
+
+.qdb-table-bulk button:disabled,
+.qdb-table-bulk-trash button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.qdb-table-bulk .qdb-table-bulk-count {
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.qdb-table-bulk-properties > button {
+  display: block;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qdb-table-bulk-more,
+.qdb-table-bulk-panel {
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  box-shadow: 0 4px 16px var(--shadow-color);
+}
+
+.qdb-table-bulk-more {
+  display: flex;
+  flex-wrap: wrap;
+  width: fit-content;
+}
+
+.qdb-table-bulk-panel {
+  display: grid;
+  gap: 8px;
+  width: min(340px, 100%);
+  padding: 10px;
+}
+
+.qdb-table-bulk-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qdb-table-bulk-value {
+  min-height: 30px;
+  padding: 3px 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+}
+
+.qdb-table-bulk-value .qdb-cell-placeholder {
+  display: inline;
+}
+
+.qdb-table-bulk-mixed {
+  color: var(--text-secondary);
+}
+
+.qdb-table-bulk-panel footer,
+.qdb-table-bulk-trash footer {
+  justify-content: flex-end;
+}
+
+.qdb-table-bulk .qdb-table-bulk-primary {
+  background: var(--accent);
+  color: white;
+}
+
+.qdb-table-bulk .qdb-table-bulk-primary:hover:not(:disabled) {
+  background: var(--accent-hover, var(--accent));
+}
+
+.qdb-table-bulk-trash {
+  width: min(360px, calc(100vw - 32px));
+  margin: auto;
+  padding: 18px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 10px 30px var(--shadow-color);
+}
+
+.qdb-table-bulk-trash::backdrop {
+  background: rgb(0 0 0 / 24%);
+}
+
+.qdb-table-bulk-trash h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.qdb-table-bulk-trash p {
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+}
+
+.qdb-table-bulk-error,
+.qdb-table-bulk-trash p[role='alert'],
+.qdb-table-bulk-trash .qdb-table-bulk-danger {
+  color: var(--danger);
+}
+
+.qdb-table-bulk-error {
+  margin: 0;
+}

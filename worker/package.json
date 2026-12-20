@@ -5,18 +5,19 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p test --noEmit",
     "migrate:local": "wrangler d1 migrations apply quilt --local",
     "migrate:remote": "wrangler d1 migrations apply quilt --remote",
-    "test": "echo 'No Worker test suite yet. The behavioural spec is server/test (npm test in server/), which still needs a wrangler-dev variant. See quilt.md > Remaining work.' && exit 1"
+    "test": "node --test --experimental-strip-types \"test/**/*.test.ts\""
   },
   "dependencies": {
-    "bcryptjs": "^3.0.3",
-    "hono": "^4.13.3",
-    "nanoid": "^5.1.6"
+    "hono": "^4.13.14",
+    "nanoid": "^5.1.6",
+    "yjs": "^13.6.33"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260820.1",
+    "@types/node": "^26.2.0",
     "typescript": "~5.9.3",
     "wrangler": "^4.124.0"
   }

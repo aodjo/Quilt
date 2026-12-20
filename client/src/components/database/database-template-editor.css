@@ -1,0 +1,89 @@
+.qdb-template-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  background: rgba(0, 0, 0, 0.38);
+  overscroll-behavior: contain;
+}
+
+.qdb-template-editor {
+  width: min(720px, 100%);
+  height: auto;
+  max-height: min(800px, calc(100dvh - 24px));
+  overflow: hidden;
+}
+
+.qdb-template-editor > header,
+.qdb-template-editor > footer {
+  flex: none;
+}
+
+.qdb-template-editor h2 {
+  margin: 0;
+}
+
+.qdb-template-editor > header button {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+}
+
+.qdb-template-content {
+  min-height: 0;
+  padding: 20px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.qdb-template-field {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 14px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.qdb-template-content .qdb-row-properties {
+  margin-bottom: 20px;
+}
+
+.qdb-template-body {
+  min-height: 150px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+.qdb-template-body h3 {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.qdb-template-body .quilt-editor {
+  min-height: 118px;
+  padding: 3px 0 8px;
+}
+
+.qdb-template-error {
+  flex: none;
+  margin: 0;
+  padding: 8px 18px;
+  color: var(--danger);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.qdb-template-editor [disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@media (max-width: 560px) {
+  .qdb-template-content {
+    padding: 16px;
+  }
+}
