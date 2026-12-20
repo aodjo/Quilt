@@ -12,7 +12,7 @@ import type { AppEnv, Bindings } from '../../worker/src/types';
 import { startSession } from '../../worker/src/lib/session';
 import { createHost } from '../src/app';
 import { SqliteDatabase, FileBucket } from '../src/storage';
-import { Y, applyBlocks, captureDocument, readBlocks } from '../shared/document';
+import { Y, applyBlocks, captureDocument, readBlocks } from '../../worker/shared/document';
 
 const SECRET = 'integration-test-secret-32-characters-long';
 const blocks = [

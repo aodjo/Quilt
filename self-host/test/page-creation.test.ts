@@ -14,7 +14,7 @@ import { isEmptyDocumentBlocks, isEmptyDocumentContent } from '../../worker/src/
 import { startSession } from '../../worker/src/lib/session';
 import { createHost } from '../src/app';
 import { SqliteDatabase, FileBucket } from '../src/storage';
-import { Y, initializeDocument } from '../shared/document';
+import { Y, initializeDocument } from '../../worker/shared/document';
 
 const blank = [{ id: 'blank', type: 'paragraph', props: {}, content: [], children: [] }];
 const text = [

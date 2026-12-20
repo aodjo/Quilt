@@ -7,7 +7,7 @@ import {
   applyBlocks,
   captureDocument,
   readBlocks,
-} from '../../self-host/shared/document';
+} from '../../worker/shared/document';
 import type { Block } from '../src/lib/editor/types';
 
 const blocks = (text: string): Block[] => [

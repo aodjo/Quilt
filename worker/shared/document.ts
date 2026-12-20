@@ -1,8 +1,8 @@
 import * as Y from 'yjs';
-import type { Block, InlineContent, TextStyle } from '../../client/src/lib/editor/types';
+import type { Block, InlineContent, TextStyle } from '../../client/src/lib/editor/block-types';
 import {
   DOCUMENT_BLOCK_TYPES, flattenDocumentBlocks, isLinkedDatabaseBlock, isSafeDocumentLink,
-} from '../../worker/src/lib/document-blocks';
+} from '../src/lib/document-blocks';
 export { Y };
 
 export const LOCAL_EDIT = Symbol('quilt-local-edit');

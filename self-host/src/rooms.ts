@@ -18,7 +18,7 @@ import {
   readBlocks,
   applyBlocks,
   captureDocument,
-} from '../shared/document';
+} from '../../worker/shared/document';
 import type { SqliteDatabase } from './storage';
 import type { Block } from '../../client/src/lib/editor/types';
 import {

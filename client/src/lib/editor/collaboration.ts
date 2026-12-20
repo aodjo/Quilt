@@ -6,7 +6,7 @@ import {
   captureDocument,
   readBlocks,
   type DocumentSnapshot,
-} from '../../../../self-host/shared/document';
+} from '../../../../worker/shared/document';
 
 const REMOTE = Symbol('remote');
 export interface CollaborationState {

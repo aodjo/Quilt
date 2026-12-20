@@ -29,7 +29,7 @@ import { restoreExpiredTrash, restoreFromTrash, DatabaseRowRestoreConflict } fro
 import { startSession } from '../../worker/src/lib/session';
 import { createHost } from '../src/app';
 import { SqliteDatabase, FileBucket } from '../src/storage';
-import { captureDocument, initializeDocument, Y } from '../shared/document';
+import { captureDocument, initializeDocument, Y } from '../../worker/shared/document';
 
 const templateBody = (value: string) => JSON.stringify([{
   id: 'heading',
