@@ -15,7 +15,8 @@
   - [외부 공개 및 선택 설정](#외부-공개-및-선택-설정)
   - [로그인 방식 변경](#로그인-방식-변경)
 - [Cloudflare Workers](#cloudflare-workers)
-- [백업과 업데이트](#백업과-업데이트)
+- [서버 업데이트](#서버-업데이트)
+- [수동 백업과 복구](#수동-백업과-복구)
 
 ## 배포 환경 비교
 
@@ -114,7 +115,45 @@ npm run deploy
 
 이 저장소의 GitHub Actions는 `main`에 병합하면 자동 배포합니다. production 환경에 `CLOUDFLARE_API_TOKEN`이 필요합니다. CI에서 양쪽 런타임과 브라우저를 검사한 뒤 D1 마이그레이션, Worker 배포, 버전 태그 생성을 순서대로 진행합니다. Docker 서버 업데이트는 별도로 실행합니다.
 
-## 백업과 업데이트
+## 서버 업데이트
+
+**관리자 → 서버 업데이트**에서 현재 버전과 릴리스 노트를 확인하세요. 새 정식 버전이 있으면 **서버 업데이트**를 한 번 누릅니다. 작업이 끝나면 **새로고침**을 눌러 새 화면을 불러옵니다.
+
+Docker는 설치 파일을 검증하고 서버를 잠시 중지한 뒤 데이터를 백업합니다. 새 서버가 시작되지 않으면 이전 버전과 데이터베이스로 돌아갑니다. 기존 설치는 이 기능이 포함된 소스를 받은 뒤 처음 한 번만 `docker compose up -d --build`를 실행하세요.
+
+<details>
+<summary>Docker 업데이트 저장소와 백업 위치</summary>
+
+기본 저장소는 `aodjo/Quilt`입니다. 자체 배포판을 쓰면 신뢰하는 공개 저장소를 `.env`에 `QUILT_UPDATE_REPOSITORY=소유자/저장소`로 지정하세요. 값을 비우면 서버 업데이트가 꺼집니다. 저장소를 변경하면 컨테이너를 다시 생성하세요.
+
+자동 백업은 같은 볼륨의 `/data/.quilt-updates/backup-*`에 남습니다. 백업 공간을 확인하고 오래된 백업은 별도로 보관하세요. 서버 업데이트는 앱과 마이그레이션을 교체합니다. Node.js나 기본 이미지 변경에는 Docker 이미지를 다시 빌드해야 합니다.
+
+</details>
+
+<details>
+<summary>Cloudflare Workers 업데이트 연결</summary>
+
+운영에 사용하는 GitHub 저장소에 `deploy.yml`과 검증된 버전 태그가 있어야 합니다. 태그의 `worker/wrangler.jsonc`가 내 배포 대상을 가리키는지 확인하세요. GitHub Actions의 production 환경에는 기존 배포용 `CLOUDFLARE_API_TOKEN`이 필요합니다.
+
+`worker`에서 아래 명령으로 Worker에 저장소 이름과 해당 저장소의 [워크플로 실행 권한](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)이 있는 토큰을 각각 등록합니다.
+
+```sh
+npx wrangler secret put QUILT_UPDATE_REPOSITORY
+npx wrangler secret put QUILT_UPDATE_TOKEN
+```
+
+첫 번째 값은 `소유자/저장소`입니다. 두 번째 값은 해당 저장소에만 접근할 수 있고 Actions 읽기·쓰기와 Contents 읽기가 허용된 GitHub 토큰입니다. 버튼을 누르면 정식 릴리스 태그에서 CI, D1 마이그레이션, Worker 배포가 실행됩니다. 이 경로에서는 D1을 자동으로 되돌리지 않습니다.
+
+</details>
+
+<details>
+<summary>릴리스 발행자용 안내</summary>
+
+`client/package.json`과 일치하는 버전 태그를 만든 뒤 해당 태그에서 GitHub Actions의 **Publish Quilt release**를 실행합니다. 예를 들어 `gh workflow run release.yml --ref v1.0.1`을 실행하면 CI를 통과한 `quilt-node24.json.gz`가 정식 릴리스에 첨부됩니다. 같은 버전의 재빌드나 사전 릴리스는 업데이트 대상으로 표시되지 않습니다.
+
+</details>
+
+## 수동 백업과 복구
 
 - Docker는 컨테이너를 중지하고 `/data` 전체를 백업합니다. SQLite 본체와 WAL, 첨부파일, 자동 생성된 세션 키가 포함되므로 백업 파일도 비밀값처럼 보호하세요. 직접 설정한 `.env`와 `SESSION_SECRET`은 별도로 보관하세요. `docker compose down -v`는 영구 볼륨도 삭제하므로 업데이트에 사용하지 않습니다.
 - Worker 배포 전에는 D1 복구 지점과 이전 배포 버전을 기록하고 첨부파일 저장소의 복구 방법을 확인합니다. D1 복구 범위에는 Durable Objects와 R2의 파일이 포함되지 않습니다.
@@ -127,7 +166,7 @@ docker compose run --rm --no-deps --user root -v "$PWD/../quilt-backups:/backup"
 docker compose up -d --build
 ```
 
-업데이트하려면 백업 후 새 코드를 내려받고 기존 프로젝트에서 `docker compose up -d --build`를 실행합니다. 공개 프로필로 실행 중이면 `docker compose --profile public up -d --build`를 사용하세요. 컨테이너를 교체해도 같은 볼륨의 계정과 문서, 자동 생성된 키를 유지합니다.
+공개 프로필로 실행 중이면 마지막 명령에 `docker compose --profile public up -d --build`를 사용하세요. 컨테이너를 교체해도 같은 볼륨의 계정과 문서, 자동 생성된 키를 유지합니다.
 
 Docker 복구 시 이전 버전의 소스와 설정을 준비하고 별도 Compose 프로젝트의 빈 볼륨에 백업을 풉니다. 기존 볼륨은 정상 동작을 확인할 때까지 유지하세요. 원본과 동일한 포트를 쓰므로 이전 서버는 중지합니다.
 
