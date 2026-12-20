@@ -5734,18 +5734,30 @@ try {
   const nextBlockAnchor: ExactCommentRange = {
     blockId: otherDiscussionBlockId, start: 0, end: nextRangeQuote.length, quote: nextRangeQuote,
   };
-  const textCaretPoint = (blockId: string, offset: number) =>
-    editableRangeBlock(textCommentPage, blockId).evaluate((editable, position) => {
+  const textCaretPoint = (blockId: string, offset: number, end: boolean) =>
+    editableRangeBlock(textCommentPage, blockId).evaluate((editable, point) => {
       const node = document.createTreeWalker(editable, NodeFilter.SHOW_TEXT).nextNode();
       if (!node || !node.textContent) throw new Error('Editable text missing');
-      const caret = document.createRange();
-      caret.setStart(node, position);
-      caret.collapse(true);
-      const bounds = caret.getBoundingClientRect();
-      return { x: bounds.x, y: bounds.y + bounds.height / 2 };
-    }, offset);
+      const glyph = document.createRange();
+      const position = point.end ? point.offset - 1 : point.offset;
+      glyph.setStart(node, position);
+      glyph.setEnd(node, position + 1);
+      const bounds = glyph.getBoundingClientRect();
+      return { x: bounds.x + bounds.width * (point.end ? 0.8 : 0.2), y: bounds.y + bounds.height / 2 };
+    }, { offset, end });
   const dragDiscussionText = async (from: ExactCommentRange, to = from) => {
-    const [start, end] = await Promise.all([textCaretPoint(from.blockId, from.start), textCaretPoint(to.blockId, to.end)]);
+    // The initial sync can replace the row body after it first becomes visible.
+    await textCommentPage.locator('.document-presence[data-state="saved"]').waitFor({ state: 'attached' });
+    const surface = editableRangeBlock(textCommentPage, from.blockId);
+    await surface.scrollIntoViewIfNeeded();
+    await surface.evaluate(async editable => {
+      const animations = editable.closest('.main')?.getAnimations() ?? [];
+      await Promise.allSettled(animations.map(animation => animation.finished));
+      await document.fonts.ready;
+    });
+    const [start, end] = await Promise.all([
+      textCaretPoint(from.blockId, from.start, false), textCaretPoint(to.blockId, to.end, true),
+    ]);
     await textCommentPage.mouse.move(start.x, start.y);
     await textCommentPage.mouse.down();
     await textCommentPage.mouse.move(end.x, end.y, { steps: 16 });
