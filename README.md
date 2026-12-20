@@ -5,6 +5,7 @@
 [![Quilt v1.0.0](https://img.shields.io/badge/Quilt-v1.0.0-6554C0?style=flat)](client/package.json)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-1967C2?style=flat&logo=docker&logoColor=white)](#docker로-시작하기)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-C45113?style=flat&logo=cloudflare&logoColor=white)](#cloudflare-workers)
+[![GitHub Stars](https://img.shields.io/github/stars/aodjo/Quilt?style=flat&logo=github&label=Stars&color=E3B341)](https://github.com/aodjo/Quilt)
 
 | 기능 | Docker 단일 서버 | Cloudflare Workers |
 |---|---|---|
