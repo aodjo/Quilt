@@ -232,7 +232,15 @@ try {
   await at(2, 'paragraph', 'child');
   await press('Shift+Tab');
   assert.equal(await blocks.last().getAttribute('data-depth'), '0');
-  await blocks.last().locator('.quilt-drag-handle').dragTo(body.locator('.quilt-toggle-empty'));
+  // The grip uses mouse movement past a threshold, with native dragging disabled.
+  const grip = blocks.last().locator('.quilt-drag-handle');
+  await grip.hover();
+  const drop = await body.locator('.quilt-toggle-empty').boundingBox();
+  assert.ok(drop);
+  await page.mouse.down();
+  await page.mouse.move(drop.x + drop.width / 2, drop.y + drop.height / 2, { steps: 8 });
+  await body.locator('.quilt-block.drop-inside').waitFor();
+  await page.mouse.up();
   assert.equal(await blocks.last().getAttribute('data-depth'), '1');
   await editable.last().press('End');
   await type('!');
@@ -794,6 +802,8 @@ try {
     assert.equal(await blocks.count(), 1);
   }
   await link.click();
+  await page.waitForURL(`${origin}/${treeId}`);
+  await editable.first().filter({ hasText: 'Body' }).waitFor();
   await at(0, 'numberedListItem', 'Body');
   await at(1, 'numberedListItem', 'Nested');
   assert.equal(await blocks.nth(1).getAttribute('data-depth'), '1');
