@@ -64,7 +64,7 @@ export function recordLibraryNestedMove(
     snapshot.parents,snapshot.pages,${neighborsSnapshot('snapshot')},snapshot.sharing,request.stamp
   FROM nested_snapshot snapshot JOIN root_moves root ON root.id=snapshot.id CROSS JOIN request
   LEFT JOIN pages_meta previous ON previous.id=root.parent_id
-  WHERE ${eligibleLocation('snapshot.old_location')}
+  WHERE (SELECT fault FROM decision) IS NULL AND ${eligibleLocation('snapshot.old_location')}
     AND (previous.id IS NULL OR (
       previous.type='doc' AND NULLIF(previous.wrapped_key,'') IS NULL
       AND previous.scope IS root.scope AND previous.team_id IS root.team_id

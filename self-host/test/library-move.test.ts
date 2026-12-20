@@ -126,6 +126,9 @@ test('Library rejects an entire unauthorized move and clears only live page shar
     const child = await f.page('Owner child', { parentId: source.id });
     const other = await f.page('Other workspace', undefined, 'owner', f.alternate.id);
     const ownMember = await f.page('Member-owned source', undefined, 'member');
+    assert.equal((await f.move([ownMember.id, source.id], f.team, 'member')).status, 404);
+    assert.equal((await f.read(ownMember.id, 'member')).scope, 'personal');
+    assert.deepEqual(f.activity(), []);
     await f.addGrant(source.id, 'member', 'edit');
     await f.addGrant(child.id, 'guest');
     await f.json('owner', `/api/pages/${child.id}/sharing`, 'PUT', { access: 'link', permission: 'view' });

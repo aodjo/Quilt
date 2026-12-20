@@ -129,15 +129,15 @@ const isRowDestination = `grandparent.type='database' AND grandparent.workspace_
   )`;
 
 // Every leg of the SQL batch evaluates the same policy in one transaction.
-// The materialized update set keeps its original ancestry while moving roots.
+// SQLite expands references even to materialized CTEs during preparation.
+// Check inherited access once in decision and scan the moving subtree once
+// for all three faults, keeping the original error priority.
 const moveQuery = `WITH RECURSIVE
   request(actor_id,workspace_id,kind,target_id,ids,stamp,actor_name,row_source_id) AS (VALUES (?,?,?,?,?,?,?,?)),
-  wanted AS (SELECT CAST(item.key AS INTEGER) AS position,item.value ->> '$.id' AS id,
-    item.value ->> '$.activityId' AS activity_id FROM request,json_each(request.ids) item),
   selected AS MATERIALIZED (
-    SELECT page.*,wanted.position,wanted.activity_id FROM wanted JOIN pages_meta page ON page.id=wanted.id
-    CROSS JOIN request WHERE page.workspace_id=request.workspace_id AND page.scope IN ('personal','team')
-      AND ${actorRank('page.id')}>=1
+    SELECT page.*,CAST(item.key AS INTEGER) AS position,item.value ->> '$.activityId' AS activity_id
+    FROM request JOIN json_each(request.ids) item JOIN pages_meta page ON page.id=(item.value ->> '$.id')
+    WHERE page.workspace_id=request.workspace_id AND page.scope IN ('personal','team')
   ),
   ancestors(root_id,id,parent_id) AS (
     SELECT id,id,parent_id FROM selected
@@ -202,11 +202,22 @@ const moveQuery = `WITH RECURSIVE
   root_moves AS MATERIALIZED (
     SELECT * FROM move_intents WHERE changes_location OR id IN (SELECT root_id FROM clear_sharing)
   ),
+  subtree_checks AS MATERIALIZED (
+    SELECT MAX(root.next_scope='personal' AND page.owner_id IS NOT request.actor_id) AS wrong_owner,
+      MAX(root.changes_scope AND (
+        NULLIF(page.wrapped_key,'') IS NOT NULL OR page.scope IS NOT root.scope OR page.team_id IS NOT root.team_id
+        OR (root.scope='personal' AND page.owner_id IS NOT root.owner_id))) AS protected_page,
+      MAX(EXISTS(SELECT 1 FROM pages_meta child WHERE child.parent_id=branch.id
+        AND child.workspace_id IS NOT request.workspace_id)) AS invalid_tree
+    FROM subtree branch JOIN root_moves root ON root.id=branch.root_id
+    JOIN pages_meta page ON page.id=branch.id CROSS JOIN request
+  ),
   decision AS MATERIALIZED (
     SELECT CASE
       WHEN NOT EXISTS (SELECT 1 FROM workspace_members member
         WHERE member.workspace_id=request.workspace_id AND member.user_id=request.actor_id) THEN 'forbidden'
-      WHEN (SELECT COUNT(*) FROM selected)<>(SELECT COUNT(*) FROM wanted) THEN 'notFound'
+      WHEN (SELECT COUNT(*) FROM selected)<>json_array_length(request.ids)
+        OR EXISTS (SELECT 1 FROM selected page WHERE ${actorRank('page.id')}<1) THEN 'notFound'
       WHEN NOT EXISTS (SELECT 1 FROM destination) THEN 'destinationUnavailable'
       WHEN EXISTS (SELECT 1 FROM destination WHERE parent_id IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM destination_path WHERE parent_id IS NULL) THEN 'invalidTree'
@@ -225,17 +236,10 @@ const moveQuery = `WITH RECURSIVE
       WHEN request.row_source_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM roots root WHERE root.parent_id IS NOT request.row_source_id
       ) THEN 'protected'
-      WHEN EXISTS (SELECT 1 FROM subtree branch JOIN pages_meta page ON page.id=branch.id
-        JOIN root_moves root ON root.id=branch.root_id
-        WHERE root.next_scope='personal' AND page.owner_id IS NOT request.actor_id) THEN 'ownership'
-      WHEN EXISTS (SELECT 1 FROM subtree branch JOIN pages_meta page ON page.id=branch.id
-        JOIN root_moves root ON root.id=branch.root_id
-        WHERE root.changes_scope AND (
-          NULLIF(page.wrapped_key,'') IS NOT NULL OR page.scope IS NOT root.scope OR page.team_id IS NOT root.team_id
-          OR (root.scope='personal' AND page.owner_id IS NOT root.owner_id))) THEN 'protected'
-      WHEN EXISTS (SELECT 1 FROM subtree branch JOIN root_moves root ON root.id=branch.root_id
-        JOIN pages_meta child ON child.parent_id=branch.id WHERE child.workspace_id IS NOT request.workspace_id) THEN 'invalidTree'
-    END AS fault FROM request
+      WHEN wrong_owner THEN 'ownership'
+      WHEN protected_page THEN 'protected'
+      WHEN invalid_tree THEN 'invalidTree'
+    END AS fault FROM request CROSS JOIN subtree_checks
   ),
   destination_order AS MATERIALIZED (
     SELECT COALESCE(MAX(sibling.sort_order),-1) AS last_position
@@ -254,7 +258,7 @@ const moveQuery = `WITH RECURSIVE
       CASE WHEN branch.id=root.id AND root.changes_location THEN placements.position ELSE page.sort_order END AS next_position
     FROM subtree branch JOIN root_moves root ON root.id=branch.root_id JOIN pages_meta page ON page.id=branch.id
     LEFT JOIN placements ON placements.id=root.id
-    WHERE (branch.id=root.id OR root.changes_scope) AND (SELECT fault FROM decision) IS NULL
+    WHERE branch.id=root.id OR root.changes_scope
   )`;
 
 // The original plan authorized these exact roots before any inherited access
@@ -288,12 +292,13 @@ export function moveStatements(db: D1Database, parameters: MoveParameters, commi
   const activity = db.prepare(`${moveQuery}
     INSERT INTO workspace_activity(id,workspace_id,page_id,kind,actor_id,author_name,created_at)
     SELECT root.activity_id,request.workspace_id,root.id,'pageMoved',request.actor_id,request.actor_name,request.stamp
-    FROM root_moves root CROSS JOIN request WHERE (SELECT fault FROM decision) IS NULL ${guard}`)
+    FROM root_moves root CROSS JOIN request WHERE (SELECT fault FROM decision) IS NULL ${guard}
+    ORDER BY root.position`)
     .bind(...parameters, ...bindings);
   const update = db.prepare(`${moveQuery}
     UPDATE pages_meta AS page SET parent_id=next.next_parent_id,scope=next.next_scope,team_id=next.next_team_id,
       sort_order=next.next_position,updated_at=MAX(page.updated_at,(SELECT stamp FROM request))
-    FROM updates next WHERE page.id=next.id ${guard}`)
+    FROM updates next WHERE page.id=next.id AND (SELECT fault FROM decision) IS NULL ${guard}`)
     .bind(...parameters, ...bindings);
   return [activity, update];
 }
