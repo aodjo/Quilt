@@ -104,6 +104,16 @@ jobs:
           name: client-dist
           path: client/dist
       - run: ./scripts/check-worker.sh
+      - name: Package and exercise the Cloudflare Worker update in workerd
+        working-directory: worker
+        run: node scripts/package-release.mjs && node scripts/test-release.mjs
+      - uses: actions/upload-artifact@v4
+        if: inputs.package_update
+        with:
+          name: quilt-worker
+          path: worker/quilt-worker.bin
+          if-no-files-found: error
+          retention-days: 1
 
   docker:
     name: Docker — clean install and login redirect

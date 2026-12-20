@@ -66,7 +66,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: quilt-node24
-      - name: Publish the exact bundle tested by CI
+      - uses: actions/download-artifact@v4
+        with:
+          name: quilt-worker
+      - name: Publish the exact bundles tested by CI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -76,11 +79,12 @@ jobs:
           fi
           tag="v$(node -p "require('./client/package.json').version")"
           asset=quilt-node24.json.gz
+          test "$tag" = "v$(node -p "JSON.parse(require('node:fs').readFileSync('quilt-worker.bin').toString('utf8', 0, 1048576).split('\n')[0]).version")"
           test "$tag" = "v$(gzip -dc "$asset" | jq -er .version)"
           if git show-ref --verify --quiet "refs/tags/$tag"; then
             test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$(git rev-parse HEAD)"
             if gh release view "$tag" --json isDraft,isPrerelease,assets | jq -e '
-              .isDraft == false and .isPrerelease == false and any(.assets[]; .name == "quilt-node24.json.gz")'; then
+              .isDraft == false and .isPrerelease == false and any(.assets[]; .name == "quilt-node24.json.gz") and any(.assets[]; .name == "quilt-worker.bin")'; then
               echo "$tag is already published."
               exit 0
             fi
@@ -96,4 +100,4 @@ jobs:
             jq -r '.ko[] | "- " + .' client/release-notes.json > "$RUNNER_TEMP/notes.md"
             notes=(--notes-file "$RUNNER_TEMP/notes.md")
           fi
-          gh release create "$tag" "$asset" --verify-tag --latest --title "Quilt $tag" --generate-notes "${notes[@]}"
+          gh release create "$tag" "$asset" quilt-worker.bin --verify-tag --latest --title "Quilt $tag" --generate-notes "${notes[@]}"

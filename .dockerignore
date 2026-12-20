@@ -10,3 +10,4 @@
 dumps
 server
 *.sqlite*
+worker/quilt-worker.bin
