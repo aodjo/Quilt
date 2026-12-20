@@ -7,6 +7,18 @@
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-C45113?style=flat&logo=cloudflare&logoColor=white)](#cloudflare-workers)
 [![GitHub Stars](https://img.shields.io/github/stars/aodjo/Quilt?style=flat&logo=github&label=Stars&color=E3B341)](https://github.com/aodjo/Quilt)
 
+## 목차
+
+- [배포 환경 비교](#배포-환경-비교)
+- [Docker로 시작하기](#docker로-시작하기)
+- [처음 로그인하기](#처음-로그인하기)
+  - [외부 공개 및 선택 설정](#외부-공개-및-선택-설정)
+  - [로그인 방식 변경](#로그인-방식-변경)
+- [Cloudflare Workers](#cloudflare-workers)
+- [백업과 업데이트](#백업과-업데이트)
+
+## 배포 환경 비교
+
 | 기능 | Docker 단일 서버 | Cloudflare Workers |
 |---|---|---|
 | 데이터 | SQLite와 로컬 파일 | D1과 Durable Objects, 선택 사항으로 R2 |
