@@ -1424,15 +1424,18 @@ try {
     const [from, to] = await surface.evaluate(async (editable, selected) => {
       const animations = editable.closest('.main')?.getAnimations() ?? [];
       await Promise.allSettled(animations.map((animation) => animation.finished));
+      await document.fonts.ready;
       const node = document.createTreeWalker(editable, NodeFilter.SHOW_TEXT).nextNode();
       const index = node?.textContent?.indexOf(selected) ?? -1;
       if (!node || index < 0) throw new Error('Comment fixture quote missing');
-      return [index, index + selected.length].map((offset) => {
-        const caret = document.createRange();
-        caret.setStart(node, offset);
-        caret.collapse(true);
-        const { x, y, height } = caret.getBoundingClientRect();
-        return { x, y: y + height / 2 };
+      // Aim inside the outer quarters of the two glyphs. A collapsed caret
+      // on the exact boundary can round into adjacent punctuation in Chromium.
+      return [index, index + selected.length - 1].map((offset, end) => {
+        const glyph = document.createRange();
+        glyph.setStart(node, offset);
+        glyph.setEnd(node, offset + 1);
+        const { x, y, width, height } = glyph.getBoundingClientRect();
+        return { x: x + width * (end ? 0.8 : 0.2), y: y + height / 2 };
       });
     }, quote);
     await current.mouse.move(from.x, from.y);
