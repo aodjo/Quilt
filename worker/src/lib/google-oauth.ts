@@ -63,8 +63,7 @@ export function createState(): string {
  * The origin Google should send the browser back to.
  *
  * PUBLIC_ORIGIN wins when set. `wrangler dev` rewrites the request URL to the
- * first configured route, so locally the request claims to be quilt.md and every
- * derived URL points at production.
+ * first configured route if a custom domain is configured.
  *
  * @param env Worker bindings.
  * @param requestUrl Current request URL, the fallback.
