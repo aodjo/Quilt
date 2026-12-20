@@ -27,6 +27,7 @@ if [[ ${1:-} == --collaboration ]]; then
   touch "$state/empty.env"
   "$wrangler" dev --local --ip 127.0.0.1 --port "$port" --inspector-port 0 --persist-to "$state" \
     --env-file "$state/empty.env" --var "SESSION_SECRET:$(openssl rand -hex 32)" \
+    --var QUILT_UPDATE_TOKEN: --var QUILT_UPDATE_REPOSITORY: \
     --var PUBLIC_ORIGIN: --var ADMIN_EMAIL: --var GOOGLE_CLIENT_ID: --var GOOGLE_CLIENT_SECRET: \
     > "$state/worker.log" 2>&1 &
   pid=$!

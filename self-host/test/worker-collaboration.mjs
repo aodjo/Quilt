@@ -30,6 +30,17 @@ try {
   await post(owner, 'auth/login', account);
   const { user } = await post(owner, 'auth/admin/users', editor);
   await post(guest, 'auth/login', { ...editor, newPassword: crypto.randomUUID() });
+  const updatePath = '/api/auth/admin/server-update';
+  const updateStatus = await (await owner.request.get(updatePath)).json();
+  assert.equal(updateStatus.host, 'workers');
+  assert.equal(updateStatus.phase, 'disabled');
+  assert.equal((await guest.request.get(updatePath)).status(), 403);
+  const admin = await owner.newPage();
+  await admin.goto('/admin#updates');
+  await admin.locator('.admin-update-row').filter({ hasText: 'QUILT_UPDATE_REPOSITORY' }).waitFor();
+  assert.equal(await admin.locator('.admin-update-row .admin-primary').count(), 0);
+  await admin.close();
+  console.log('Workers update panel identifies missing configuration and enforces admin access');
   const { workspace } = await post(owner, 'workspaces', { name: 'Live' });
   const bytes = Buffer.alloc(10 * 1024 * 1024);
   for (let offset = 0; offset < bytes.length; offset += 4096) bytes.writeUInt32BE(offset, offset);

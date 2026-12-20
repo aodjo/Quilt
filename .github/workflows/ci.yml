@@ -122,6 +122,16 @@ jobs:
       - run: npx playwright install --with-deps chromium
         working-directory: self-host
       - run: ./scripts/check-worker.sh --collaboration
+      - name: Verify one-click upgrade and rollback
+        working-directory: self-host
+        run: node scripts/package-update.mjs && node test/server-update.e2e.mjs
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: quilt-node24
+          path: self-host/dist/quilt-node24.json.gz
+          if-no-files-found: error
+          retention-days: 1
       - name: Run all Chromium suites
         working-directory: self-host
         run: |
