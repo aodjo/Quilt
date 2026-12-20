@@ -22,6 +22,7 @@ import type { Context } from 'hono';
 import type { AppEnv, Locale } from './types';
 import { i18nMiddleware, resolveLocale, translatorFor } from './middleware/i18n';
 import { requireAuth, resolveAdminEmail } from './middleware/auth';
+import { joinRoom, refreshRoom } from './lib/live-routing';
 import { authRouter } from './routes/auth';
 import { registerPublications } from './routes/publications';
 import { apiRouter } from './routes/api';
@@ -130,7 +131,7 @@ function jsonError(status: number, message: string): Response {
 
 app.use('*', async (c, next) => {
   await next();
-  applySecurityHeaders(c);
+  if (c.res.status !== 101) applySecurityHeaders(c);
 });
 
 app.use('*', i18nMiddleware);
@@ -158,9 +159,16 @@ app.use('*', async (c, next) => {
 // shown on the signed-out screen both have to be reachable without a session.
 // Everything mounted after the gate is unreachable without one.
 app.get('/api/auth/host-capabilities', (c) =>
-  c.json({ selfHosted: false, collaboration: false, publishing: true }),
+  c.json({ selfHosted: false, collaboration: !!c.env.DOCUMENT_ROOMS, publishing: true }),
 );
 app.use('*', resolveAdminEmail);
+app.get('/api/collaboration/:id', joinRoom);
+app.use('/api/*', async (c, next) => {
+  await next();
+  if (!c.env.DOCUMENT_ROOMS || !c.res.ok || c.req.method === 'GET') return;
+  const match = /^\/api\/(?:pages|history)\/([^/]+)(?:\/(?:sharing|content|database-block|database|version)(?:\/.*)?)?$/.exec(c.req.path);
+  if (match?.[1]) await refreshRoom(c.env, decodeURIComponent(match[1]));
+});
 app.route('/api/auth', authRouter);
 app.route('/api/link-pages', linkPagesRouter);
 app.route('/api/form-responses', publicDatabaseFormRouter);

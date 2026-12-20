@@ -168,17 +168,17 @@ function patchText(doc: Y.Doc, previous: LeafSnapshot, next: InlineContent[]) {
   while (
     prefix < old.length &&
     prefix < value.length &&
-    same(old[prefix].value, value[prefix].value)
+    same(old[prefix]!.value, value[prefix]!.value)
   )
     prefix++;
   while (
     suffix < old.length - prefix &&
     suffix < value.length - prefix &&
-    same(old[old.length - suffix - 1].value, value[value.length - suffix - 1].value)
+    same(old[old.length - suffix - 1]!.value, value[value.length - suffix - 1]!.value)
   )
     suffix++;
   const locate = (i: number, exact: boolean) => {
-    const relative = previous.positions[i],
+    const relative = previous.positions[i]!,
       absolute = Y.createAbsolutePositionFromRelativePosition(relative, doc);
     if (!absolute || absolute.type !== text) return null;
     if (
@@ -193,22 +193,22 @@ function patchText(doc: Y.Doc, previous: LeafSnapshot, next: InlineContent[]) {
   };
   for (let i = old.length - suffix - 1; i >= prefix; i--) {
     const at = locate(i, true);
-    if (at !== null) text.delete(at, old[i].length);
+    if (at !== null) text.delete(at, old[i]!.length);
   }
   const at = locate(prefix, false) ?? text.length;
   insertUnits(text, at, value.slice(prefix, value.length - suffix));
   for (let i = 0; i < old.length; i++) {
     const nextIndex =
       i < prefix ? i : i >= old.length - suffix ? value.length - (old.length - i) : -1;
-    if (nextIndex < 0 || same(old[i].attributes, value[nextIndex].attributes)) continue;
+    if (nextIndex < 0 || same(old[i]!.attributes, value[nextIndex]!.attributes)) continue;
     const at = locate(i, true);
     if (at === null) continue;
     const changed = Object.fromEntries(
-      [...new Set([...Object.keys(old[i].attributes), ...Object.keys(value[nextIndex].attributes)])]
-        .filter((key) => !same(old[i].attributes[key], value[nextIndex].attributes[key]))
-        .map((key) => [key, value[nextIndex].attributes[key] ?? null]),
+      [...new Set([...Object.keys(old[i]!.attributes), ...Object.keys(value[nextIndex]!.attributes)])]
+        .filter((key) => !same(old[i]!.attributes[key], value[nextIndex]!.attributes[key]))
+        .map((key) => [key, value[nextIndex]!.attributes[key] ?? null]),
     );
-    text.format(at, old[i].length, changed);
+    text.format(at, old[i]!.length, changed);
   }
 }
 export function applyBlocks(

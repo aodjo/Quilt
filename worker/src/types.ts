@@ -18,6 +18,8 @@ export type { TrashListItem, TrashPreview } from './lib/trash-types';
 export interface Bindings {
   /** D1 database holding every table in worker/migrations. */
   DB: D1Database;
+  /** Cloudflare assigns one room to each plaintext document. */
+  DOCUMENT_ROOMS?: DurableObjectNamespace;
   /** R2 bucket holding uploaded images. Replaces the old on-disk uploads dir. */
   BUCKET: R2Bucket;
   /** Static asset binding serving the built SPA from client/dist. */

@@ -19,6 +19,7 @@ import { DatabaseMoveError, moveDatabase } from '../db/database-move';
 import { committedDatabaseBlock, planDatabaseBlock, saveDatabaseBlockToDocument } from '../db/database-blocks';
 import { isLinkedViewId } from '../lib/database-linked';
 import { chartSafeDatabaseContent, normalizeDatabase } from '../lib/database';
+import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { customAlphabet } from 'nanoid';
@@ -282,12 +283,16 @@ apiRouter.get('/pages', async (c) => {
   });
 });
 
+const contentTag = (content: string) => `"${createHash('sha256').update(content).digest('hex')}"`;
+
 /** GET /api/pages/:id */
 apiRouter.get('/pages/:id', async (c) => {
   const got = await accessPage(c, c.req.param('id'));
   if ('response' in got) return got.response;
   const userId = c.get('userId');
   const content = await getPageContent(c.env.DB, got.page.id);
+  if (c.env.DOCUMENT_ROOMS && !got.page.wrappedKey && got.page.type === 'doc')
+    c.header('ETag', contentTag(content?.content ?? ''));
   const includeReactions = c.req.query('feedReactions') === 'true' && got.page.type === 'doc';
   if (includeReactions) c.header('Cache-Control', 'private, no-store');
 
@@ -708,9 +713,16 @@ async function savePageContent(c: Context<AppEnv>, id: string): Promise<Response
   const previous = await getPageContent(c.env.DB, got.page.id),
     now = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1);
   const content = String(body.content);
+  // A stale fallback save (including a beacon) must never replace a live edit.
+  // Check the existence of the room state inside the write, including first join.
+  const live = c.env.DOCUMENT_ROOMS && !got.page.wrappedKey;
+  const requireInactive = live && previous && c.req.header('If-Match') !== contentTag(previous.content);
+  if (live && !isRestorableDocument(content))
+    return c.json({ error: 'Invalid document' }, 422);
   const write = previous
     ? c.env.DB.prepare(
-        "UPDATE page_content SET type='doc',content=?,updated_at=? WHERE page_id=? AND type='doc' AND content=? AND updated_at=? AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc')",
+        "UPDATE page_content SET type='doc',content=?,updated_at=? WHERE page_id=? AND type='doc' AND content=? AND updated_at=? AND EXISTS(SELECT 1 FROM pages_meta WHERE id=? AND type='doc')" +
+        (requireInactive ? ' AND NOT EXISTS(SELECT 1 FROM live_document_state WHERE page_id=page_content.page_id)' : ''),
       ).bind(content, now, got.page.id, previous.content, previous.updatedAt, got.page.id)
     : c.env.DB.prepare(
         "INSERT INTO page_content(page_id,type,content,updated_at) SELECT id,'doc',?,? FROM pages_meta WHERE id=? AND type='doc'",
@@ -740,7 +752,9 @@ async function savePageContent(c: Context<AppEnv>, id: string): Promise<Response
       page.type !== 'doc' ||
       current?.content !== previous?.content ||
       current?.updatedAt !== previous?.updatedAt ||
-      current?.type !== 'doc'
+      current?.type !== 'doc' ||
+      (requireInactive && await c.env.DB.prepare('SELECT 1 FROM live_document_state WHERE page_id=?')
+        .bind(got.page.id).first())
     )
       return c.json({ error: 'The page changed. Reload before saving this content.' }, 409);
     throw error;
@@ -757,6 +771,7 @@ async function savePageContent(c: Context<AppEnv>, id: string): Promise<Response
     );
   }
 
+  if (live) c.header('ETag', contentTag(content));
   return c.json({ success: true });
 }
 

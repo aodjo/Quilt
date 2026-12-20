@@ -1,3 +1,4 @@
+import { refreshRoom } from '../lib/live-routing';
 import { DatabaseRowMoveError, moveDatabaseRows, parseDatabaseRowMove, redoDatabaseRowMove } from '../db/database-row-move';
 import { undoDatabaseRowMove } from '../db/database-row-move-undo';
 import { databaseGroupingPeople, unavailableDatabasePeople } from '../db/database-people';
@@ -2031,6 +2032,7 @@ databaseRouter.post('/:id/owned-sources/:sourceId/move', async (c) => {
       if (write.destinationBlocks && c.env.MOVE_DATABASE_SOURCE_TO_DOCUMENT)
         c.env.MOVE_DATABASE_SOURCE_TO_DOCUMENT(write, actor);
       else await commitDatabaseSourceMove(db, write, actor);
+      if (write.destinationBlocks) await refreshRoom(c.env, write.destination.id);
     } catch (error) {
       const replay = await receipt();
       if (replay) return replay;
@@ -2491,7 +2493,10 @@ databaseRouter.post('/:id/linked', async (c) => {
       if (body.insertInEditor)
         await c.env.DB.prepare(LINKED_VIEW_INSERT).bind(...linkedViewInsertValues(write)).run();
       else if (c.env.APPEND_LINKED_DATABASE_VIEW) c.env.APPEND_LINKED_DATABASE_VIEW(write, c.get('userId'));
-      else await appendLinkedViewToDocument(c.env.DB, write, c.get('userId'));
+      else {
+        await appendLinkedViewToDocument(c.env.DB, write, c.get('userId'));
+        await refreshRoom(c.env, write.pageId);
+      }
     } catch (error) {
       const committed = await linkedView(c.env.DB, id);
       if (!committed || !matches(committed)) {

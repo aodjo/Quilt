@@ -1,7 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "quilt",
-  "main": "src/index.ts",
+  "main": "src/entry.ts",
+
+  "durable_objects": {
+    "bindings": [{ "name": "DOCUMENT_ROOMS", "class_name": "DocumentRoom" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DocumentRoom"] }],
 
   // Hono and local password hashing use Node compatibility APIs.
   "compatibility_date": "2026-08-01",
