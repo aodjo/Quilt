@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "deploy:connected": "node scripts/deploy-connected.mjs",
     "typecheck": "tsc --noEmit && tsc -p test --noEmit",
     "migrate:local": "wrangler d1 migrations apply quilt --local",
     "migrate:remote": "wrangler d1 migrations apply quilt --remote",
@@ -18,6 +19,8 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260820.1",
     "@types/node": "^26.2.0",
+    "esbuild": "0.28.1",
+    "miniflare": "5.20260815.0-alpha",
     "typescript": "~5.9.3",
     "wrangler": "^4.124.0"
   }

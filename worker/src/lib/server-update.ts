@@ -7,6 +7,7 @@ export interface UpdateStatus {
   phase: 'disabled' | 'unpublished' | 'current' | 'available' | 'downloading' |
     'backup' | 'restarting' | 'deploying' | 'installed' | 'failed' | 'unreachable';
   url?: string;
+  direct?: boolean;
 }
 export interface ServerUpdates {
   check(background?: boolean): Promise<UpdateStatus>;
@@ -24,7 +25,7 @@ export function newer(version: string, current: string) {
 export function github(repo: string, path: string, token?: string, body?: object) {
   if (!/^[\w-]+\/[\w-][\w.-]*$/.test(repo)) throw new Error('Invalid update repository');
   return fetch(`https://api.github.com/repos/${repo}/${path}`, {
-    method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(12000),
+    method: body ? 'POST' : 'GET', redirect: 'manual', signal: AbortSignal.timeout(12000),
     headers: {
       'User-Agent': 'Quilt-Server-Update', Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2026-03-10',
@@ -57,6 +58,7 @@ async function fetchRelease(repo: string, token?: string) {
     throw new Error('Invalid release');
   return {
     version, url: `https://github.com/${repo}/releases/tag/v${version}`,
+    workerAsset: release.assets.find(asset => asset.name === 'quilt-worker.bin'),
     asset: release.assets.find(asset => asset.name === 'quilt-node24.json.gz'),
   };
 }

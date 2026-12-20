@@ -22,7 +22,7 @@ test('Worker deployment pins the published tag and shares one run across admin r
   let starts = 0, failed = false;
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
     assert.equal((options.headers as Record<string, string>).Authorization, 'Bearer test-only');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     if (url === 'https://api.github.com/repos/test/quilt/releases/latest')
       return Response.json({ tag_name: 'v' + target, assets: [] });
     if (url === 'https://api.github.com/repos/test/quilt/actions/runs/456')
