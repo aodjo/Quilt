@@ -31,6 +31,19 @@ try {
   const { user } = await post(owner, 'auth/admin/users', editor);
   await post(guest, 'auth/login', { ...editor, newPassword: crypto.randomUUID() });
   const { workspace } = await post(owner, 'workspaces', { name: 'Live' });
+  const bytes = Buffer.alloc(10 * 1024 * 1024);
+  for (let offset = 0; offset < bytes.length; offset += 4096) bytes.writeUInt32BE(offset, offset);
+  const upload = await owner.request.post('/api/upload', {
+    headers: { 'X-Workspace-Id': workspace.id },
+    multipart: { file: { name: 'attachment.png', mimeType: 'image/png', buffer: bytes } },
+  });
+  assert.equal(upload.status(), 200);
+  const { url } = await upload.json();
+  const fileResponse = await owner.request.get(url);
+  assert.equal(fileResponse.headers()['content-type'], 'image/png');
+  assert.ok(bytes.equals(await fileResponse.body()));
+  assert.equal((await guest.request.get(url)).status(), 404);
+  console.log('Private 10 MiB attachment round-tripped and remained private');
   const doc = await post(owner, 'pages', { title: 'Shared', type: 'doc', scope: 'personal' },
     { 'X-Workspace-Id': workspace.id });
   const path = '/api/pages/' + doc.id;

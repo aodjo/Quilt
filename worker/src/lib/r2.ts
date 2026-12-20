@@ -1,3 +1,4 @@
+import type { UploadBucket } from '../types';
 /**
  * Image uploads, backed by R2.
  *
@@ -27,7 +28,7 @@ export { MAX_UPLOAD_BYTES, uploadExtension } from './upload-format';
  * @param key Object key.
  * @return The object response, or a 404.
  */
-export async function serveUpload(bucket: R2Bucket, key: string): Promise<Response> {
+export async function serveUpload(bucket: UploadBucket, key: string): Promise<Response> {
   // A key is a flat nanoid plus an extension; anything with a slash or a dot
   // segment is not one this server wrote.
   if (!key || key.includes('/') || key.includes('..')) {

@@ -4,9 +4,12 @@
   "main": "src/entry.ts",
 
   "durable_objects": {
-    "bindings": [{ "name": "DOCUMENT_ROOMS", "class_name": "DocumentRoom" }],
+    "bindings": [
+      { "name": "DOCUMENT_ROOMS", "class_name": "DocumentRoom" },
+      { "name": "ATTACHMENTS", "class_name": "Attachment" },
+    ],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DocumentRoom"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DocumentRoom", "Attachment"] }],
 
   // Hono and local password hashing use Node compatibility APIs.
   "compatibility_date": "2026-08-01",
@@ -52,12 +55,8 @@
     },
   ],
 
-  "r2_buckets": [
-    {
-      "binding": "BUCKET",
-      "bucket_name": "quilt-uploads",
-    },
-  ],
+  // Existing R2 installs must keep their BUCKET binding. It takes precedence.
+  // "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "quilt-uploads" }],
 
   "vars": {
     // Comma-separated Google Workspace domains allowed to auto-provision a new

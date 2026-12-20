@@ -15,15 +15,24 @@ export type { TrashListItem, TrashPreview } from './lib/trash-types';
 
 // ── Cloudflare bindings ──
 
+/** Storage operations shared by R2, Durable Objects and self-hosted files. */
+export interface UploadBucket {
+  get(key: string): Promise<{
+    body: ReadableStream; size: number; httpMetadata?: { contentType?: string }; httpEtag?: string;
+  } | null>;
+  put(key: string, body: ReadableStream | ArrayBuffer | Uint8Array<ArrayBuffer>,
+    options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  delete(keys: string | string[]): Promise<void>;
+}
+
 export interface Bindings {
   /** D1 database holding every table in worker/migrations. */
   DB: D1Database;
   /** Cloudflare assigns one room to each plaintext document. */
   DOCUMENT_ROOMS?: DurableObjectNamespace;
-  /** R2 bucket holding uploaded images. Replaces the old on-disk uploads dir. */
-  BUCKET: R2Bucket;
+  BUCKET: UploadBucket;
   /** Static asset binding serving the built SPA from client/dist. */
-  ASSETS: Fetcher;
+  ASSETS?: Fetcher;
   APPEND_LINKED_DATABASE_VIEW?: (write: LinkedDatabaseViewWrite, editorId: string) => void;
   INSERT_DATABASE_BLOCK?: (write: DatabaseBlockWrite, actor: User) => void;
   MOVE_DATABASE_SOURCE_TO_DOCUMENT?: (write: import('./db/database-source-move').DatabaseSourceMoveWrite, actor: User) => void;

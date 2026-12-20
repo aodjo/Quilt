@@ -1,4 +1,4 @@
-import type { Page } from '../types';
+import type { Page, UploadBucket } from '../types';
 import { MAX_FORM_FILES_PER_QUESTION } from '../lib/database-form-files';
 
 const stagingNames = 'database_id=? AND database_created_at=? AND view_id=?';
@@ -81,7 +81,7 @@ export function formFilePlacement(db: D1Database, key: string) {
     LIMIT 1`).bind(`/uploads/${key}`, key).first<{ pageId: string; databaseId: string; propertyId: string }>();
 }
 
-export async function discardExpiredFormUploads(db: D1Database, bucket: R2Bucket, now: number) {
+export async function discardExpiredFormUploads(db: D1Database, bucket: UploadBucket, now: number) {
   const expires = now - stagedLifetime;
   const { results } = await db.prepare(`UPDATE database_form_uploads SET ready=-1 WHERE asset_key IN (
     SELECT asset_key FROM database_form_uploads WHERE response_page_id IS NULL AND created_at<=?

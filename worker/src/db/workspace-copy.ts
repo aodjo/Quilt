@@ -7,7 +7,7 @@ import {
 } from '../lib/workspace-copy-content';
 import type { WorkspaceCopyRequest, WorkspaceCopyResult } from '../lib/workspace-copy-types';
 import { parseContent } from '../../../client/src/lib/editor/serialization';
-import type { User } from '../types';
+import type { User, UploadBucket } from '../types';
 import { DatabaseRowMoveError, snapshot, type DatabaseSnapshot } from './database-row-move';
 import { parseLibraryMove, readLibraryDestination, type MoveParameters } from './library-move';
 import { copyWorkspaceAssets, discardWorkspaceCopyAssets, usedWorkspaceCopyAssets, workspaceCopyAssetMap } from './workspace-copy-assets';
@@ -142,7 +142,7 @@ function compatibleTarget(previous: DatabaseSnapshot, fresh: DatabaseSnapshot) {
 }
 
 export async function copyWorkspacePages(
-  db: D1Database, bucket: R2Bucket, sourceWorkspace: string, user: User, request: WorkspaceCopyRequest, webOrigin?: string,
+  db: D1Database, bucket: UploadBucket, sourceWorkspace: string, user: User, request: WorkspaceCopyRequest, webOrigin?: string,
 ): Promise<WorkspaceCopyResult> {
   const { actorId, authorName } = workspaceActivityActor(user);
   const { targetWorkspaceId, destination } = request;

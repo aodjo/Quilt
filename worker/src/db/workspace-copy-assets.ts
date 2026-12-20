@@ -1,3 +1,4 @@
+import type { UploadBucket } from '../types';
 import { MAX_UPLOAD_BYTES, UPLOAD_IMAGE_PATH } from '../lib/upload-format';
 
 const assetKeys = (content: string) => [...content.matchAll(/\/uploads\/([A-Za-z0-9_-]+\.(?:png|jpg|gif|webp))\b/g)]
@@ -19,7 +20,7 @@ export async function workspaceCopyAssetMap(db: D1Database, sourceWorkspaceId: s
 
 /** Register private metadata before writing the fresh object: unregistered uploads are public. */
 export async function copyWorkspaceAssets(
-  db: D1Database, bucket: R2Bucket, actorId: string, workspaceId: string, pairs: ReadonlyMap<string, string>,
+  db: D1Database, bucket: UploadBucket, actorId: string, workspaceId: string, pairs: ReadonlyMap<string, string>,
 ) {
   if (!pairs.size) return;
   const stagedKeys = [...pairs.values()];
@@ -41,7 +42,7 @@ export async function copyWorkspaceAssets(
   }
 }
 
-export async function discardWorkspaceCopyAssets(db: D1Database, bucket: R2Bucket, keys: string[], actorId: string, workspaceId: string) {
+export async function discardWorkspaceCopyAssets(db: D1Database, bucket: UploadBucket, keys: string[], actorId: string, workspaceId: string) {
   if (!keys.length) return;
   const { results } = await db.prepare(`SELECT asset_key FROM uploaded_assets WHERE asset_key IN (
     SELECT value FROM json_each(?)) AND workspace_id=? AND created_by=?`).bind(JSON.stringify(keys), workspaceId, actorId)
