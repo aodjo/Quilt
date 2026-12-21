@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import notes from './release-notes.json';
@@ -6,6 +7,16 @@ import pkg from './package.json';
 export default defineConfig({
   plugins: [
     react(),
+    {
+      name: 'quilt-license',
+      generateBundle() {
+        this.emitFile({
+          type: 'asset',
+          fileName: 'LICENSE.txt',
+          source: readFileSync(new URL('../LICENSE', import.meta.url)),
+        });
+      },
+    },
     {
       name: 'quilt-update-manifest',
       generateBundle(_, bundle) {

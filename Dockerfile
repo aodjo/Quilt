@@ -7,9 +7,11 @@ RUN npm --prefix self-host ci && npm --prefix worker ci && npm --prefix client c
 COPY self-host ./self-host
 COPY worker ./worker
 COPY client ./client
+COPY LICENSE ./
 RUN npm --prefix client run build && npm --prefix self-host run build
 
 FROM node:24-bookworm-slim
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 WORKDIR /app/self-host
 ENV NODE_ENV=production PORT=8788 DATA_DIR=/data MIGRATIONS_DIR=/app/worker/migrations CLIENT_DIR=/app/client/dist
 COPY self-host/package*.json ./

@@ -3,6 +3,7 @@
 우리 서버에서 쓰는 팀 워크스페이스, Quilt. 문서를 함께 쓰고 업무를 보드와 캘린더로 관리하세요.
 
 [![Quilt 최신 릴리스](https://img.shields.io/github/v/release/aodjo/Quilt?label=Quilt&color=6554C0)](https://github.com/aodjo/Quilt/releases/latest)
+[![AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-2E7D32)](LICENSE)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-1967C2?style=flat&logo=docker&logoColor=white)](#docker로-시작하기)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-C45113?style=flat&logo=cloudflare&logoColor=white)](#cloudflare-workers)
 [![GitHub Stars](https://img.shields.io/github/stars/aodjo/Quilt?style=flat&logo=github&label=Stars&color=E3B341)](https://github.com/aodjo/Quilt)
@@ -18,6 +19,7 @@
   - [처음 배포할 때 업데이트 연결하기](#처음-배포할-때-업데이트-연결하기)
 - [서버 업데이트](#서버-업데이트)
 - [수동 백업과 복구](#수동-백업과-복구)
+- [라이선스](#라이선스)
 
 ## 배포 환경 비교
 
@@ -204,3 +206,11 @@ docker compose -p quilt-restore up -d --build
 ```
 
 복구 후 로그인, 문서 본문, 첨부파일, 게시 링크를 확인합니다. 실제 서비스를 열기 전에 별도 환경에서 복구를 연습하세요.
+
+## 라이선스
+
+Quilt는 [GNU Affero General Public License 버전 3 (`AGPL-3.0-only`)](LICENSE)으로 배포합니다. 개인과 기업 모두 무료로 직접 설치해 사용할 수 있습니다.
+
+Quilt를 수정해 네트워크로 제공할 경우, 모든 원격 사용자가 해당 버전의 소스 코드를 무료로 받을 수 있도록 눈에 잘 띄는 곳에 다운로드 방법을 안내해야 합니다. 자세한 내용은 [라이선스 제13조](LICENSE#L540-L550)를 참고하세요.
+
+함께 배포하는 외부 라이브러리와 글꼴에는 각각의 라이선스가 적용됩니다.
